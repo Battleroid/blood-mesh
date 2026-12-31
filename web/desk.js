@@ -3,7 +3,7 @@ import { Renderer } from './gpu.js';
 import { UiPass, SHAPE } from './ui.js';
 
 const INFO = ['count', 'letters_w', 'letters_h', 'letters_lo', 'letters_hi', 'cursor', 'vert', 'idx', 'range', 'parts', 'line', 'shot', 'shots', 'sky', 'sky_w', 'side', 'x0', 'y0', 'x1', 'y1', 'errands', 'uploads', 'copy', 'saved'];
-const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9;
+const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9, SHELF = 10;
 
 export class Desk {
   /** `load(name)`: the bytes of a file of this folder. `format`: what `frame` draws into. */
@@ -22,6 +22,7 @@ export class Desk {
     try { return f(); } catch (e) {
       if (!(e instanceof WebAssembly.RuntimeError)) throw e; this.fault = e; console.error(e); this.start();
       if (this.habits) try { this.pass('bm_file', [this.words('window'), this.habits], HABITS); } catch { this.start(); }
+      if (this.shelf) try { this.pass('bm_file', [this.words('palettes'), this.shelf], SHELF); } catch { this.start(); }
       if (this.kept) try { this.pass('bm_file', [this.words('restore.bmesh'), this.kept], RESTORE); } catch { this.start(); }
       this.pass('bm_say', [this.words('Something went wrong. Back to a moment ago.')]); return or;
     }
@@ -74,6 +75,6 @@ export class Desk {
   }
   run() {
     const [kind, about, n, m] = this.take(Uint32Array, 'bm_errand', 4), p = this.hold(n + m || 4); this.x.bm_errand_take(this.h, p, n, p + n, m);
-    const all = new Uint8Array(this.x.memory.buffer, p, n + m).slice(), name = new TextDecoder().decode(all.subarray(0, n)), bytes = all.subarray(n); if (kind === 3) this.kept = bytes; if (kind === 6) this.habits = bytes; this.errand(kind, about, name, bytes);
+    const all = new Uint8Array(this.x.memory.buffer, p, n + m).slice(), name = new TextDecoder().decode(all.subarray(0, n)), bytes = all.subarray(n); if (kind === 3) this.kept = bytes; if (kind === 6) this.habits = bytes; if (kind === 7) this.shelf = bytes; this.errand(kind, about, name, bytes);
   }
 }

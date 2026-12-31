@@ -433,8 +433,10 @@ pub fn App.texture_panel(mut a: App) {
         if a.u.heading("Color") {
             let pal: Vec<[u8; 3]> = a.colors()
             if a.u.color_picker("color", mut a.brush.stuff.color, pal).live { a.brush.stuff.on |= 1 }
-            let k: u64 = a.palette
-            if a.u.dropdown("Palette", a.palette_items(false), mut k) { a.palette = k }
+            let k: u32 = a.palette
+            let c: Change = a.palette_row("swatches", mut k, false)
+            if c.live { a.palette = k }
+            a.done_layers(c, "Palette")
         }
         if a.pen == PEN_WORDS {
             if a.u.heading("Text") {
@@ -491,23 +493,7 @@ pub fn App.symmetry(mut a: App) {
     let _ = a.u.toggle("Only selected faces", mut a.brush.only)
 }
 /// The colors of the palette at hand.
-pub fn App.colors(a: App) -> Vec<[u8; 3]> {
-    let n: u64 = palette_count() - 2
-    let p: Palette = if a.palette < n { palette_at(a.palette + 2) } else if a.palette - n < a.s.own.len() { let k: u64 = a.palette - n; Palette { name: "", c: a.s.own[k].c.clone() } } else { palette_at(3) }
-    if p.c.len() > 96 { p.c.truncate(96) }
-    p.c
-}
-/// `all`: with "None" first and the two computed ones, for the pixelizer.
-pub fn App.palette_items(a: App, all: bool) -> Vec<Item> {
-    let v: Vec<Item> = []
-    if all { v.push(Item { name: "None" }) }
-    let n: u64 = palette_count()
-    for i in (if all { 0u64 } else { 2 })..n + a.s.own.len() {
-        let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 8.0)
-        v.push(Item { name: if i < n { palette_name(i) } else { a.s.own[i - n].name.clone() }, image: if i < 128 { 23 } else { 0 }, u0: x, v0: y, u1: x + 1.0 / 16.0, v1: y + 0.125, line: i == n })
-    }
-    v
-}
+pub fn App.colors(a: App) -> Vec<[u8; 3]> { let p: Palette = palette_of(a.palette, a.s.own); if p.c.len() == 0 { return palette_at(3).c }; if p.c.len() > 256 { p.c.truncate(256) }; p.c }
 
 pub fn App.paint_panel(mut a: App) {
     if a.u.heading("Material") {
@@ -885,12 +871,11 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         let was: Head = a.s.head()
         let pic: Picture = a.s.below(i)
         let q: Palette = pick_colors(pic, 32)
-        q.name = "Texture colors"
+        q.name = a.palette_free("Texture colors")
         a.s.own.push(q)
-        l.tune.palette = (palette_count() + a.s.own.len()).to_u32()
+        l.tune.palette = PAL_OWN + (a.s.own.len() - 1).to_u32()
         put_settings(mut a.s.layers[i], move l)
         a.did_layers("Pick colors", was)
-        a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
         return
     }
     if wants >= 3 {
@@ -915,6 +900,8 @@ pub fn App.layer_panel(mut a: App, i: u64) {
     if c.live { put_settings(mut a.s.layers[i], move l) }
     a.done_layers(c, "Layer")
 }
+/// In the order they are listed. The numbers are `Tune.dither`.
+const DITHERS: [(u8, str); 11] = [(0, "None"), (1, "Fine squares"), (2, "Squares"), (3, "Wide squares"), (4, "Lines across"), (8, "Lines down"), (10, "Slanted lines"), (9, "Crosses"), (5, "Checks"), (6, "Noise"), (7, "Spread")]
 /// The pixelizer's controls. `live`: works on the finished texture, so without the ones that need the whole picture.
 pub fn App.tune_rows(mut a: App, mut t: Tune, live: bool) -> Change {
     let c: Change = Change {}
@@ -927,8 +914,7 @@ pub fn App.tune_rows(mut a: App, mut t: Tune, live: bool) -> Change {
         for i in 0..9u64 { if sizes[i] == t.size { k = i } }
         if a.u.choice("Size", ["Like the texture", "16", "32", "48", "64", "96", "128", "256", "512"], mut k) { t.size = sizes[std.num.min(k, 8)]; c = c.or(DONE) }
     }
-    let p: u64 = t.palette.to_u64()
-    if a.u.dropdown("Palette", a.palette_items(true), mut p) { t.palette = p.to_u32(); c = c.or(DONE) }
+    c = c.or(a.palette_row("tune", mut t.palette, true))
     if t.palette == 0 {
         let n: f32 = t.colors.to_f32()
         let e: Change = a.u.slider("Colors", mut n, lo: 0.0, hi: 128.0, step: 1.0, reset: 32.0, curve: 2.0)
@@ -937,10 +923,14 @@ pub fn App.tune_rows(mut a: App, mut t: Tune, live: bool) -> Change {
     }
     if t.palette > 0 || t.colors > 0 {
         c = c.or(a.u.slider("Strength", mut t.strength, reset: 1.0, mul: 100.0, unit: "%"))
-        let d: u64 = t.dither.to_u64()
-        if a.u.choice("Dither", ["None", "Fine squares", "Squares", "Wide squares", "Lines", "Checks", "Noise", "Spread"], mut d) { t.dither = d.to_u8(); c = c.or(DONE) }
+        let d: u64 = 0
+        for i in 0..11u64 { if DITHERS[i].0 == t.dither { d = i } }
+        let names: Vec<str> = []
+        for q in DITHERS { names.push(q.1.clone()) }
+        if a.u.choice("Dither", names, mut d) { t.dither = DITHERS[std.num.min(d, 10)].0; c = c.or(DONE) }
         if t.dither > 0 { c = c.or(a.u.slider("Dither amount", mut t.spread, reset: 0.5, mul: 100.0, unit: "%")) }
     }
+    c = c.or(a.lut_rows(mut t))
     c = c.or(a.u.slider("Exposure", mut t.exposure, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
     c = c.or(a.u.slider("Brightness", mut t.bright, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
     c = c.or(a.u.slider("Contrast", mut t.contrast, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))

@@ -8,7 +8,7 @@ pub fn App.file_menu(mut a: App, i: u64) {
         1 => { if a.saved { a.errands.push(Errand { kind: 2, about: FOR_PROJECT, name: ".bmesh" }) } else { a.asking = 2 } }
         2 => { a.save(4) }
         3 => { a.save(1) }
-        4 => { a.errands.push(Errand { kind: 2, about: FOR_IMPORT, name: ".glb,.gltf,.obj,.pipe,.sculta,.forma" }) }
+        4 => { a.errands.push(Errand { kind: 2, about: FOR_IMPORT, name: ".glb,.gltf,.fbx,.obj,.pipe,.sculta,.forma" }) }
         5 => { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
         6 => { a.export(0) }
         7 => { a.export(1) }
@@ -59,9 +59,10 @@ pub fn App.bag(mut a: App, mut b: Bag) {
     let g: u32 = a.grid.to_u32()
     b.whole("grid", mut g, 6)
     a.grid = g.to_u64()
-    let p: u32 = a.palette.to_u32()
-    b.whole("palette", mut p, 1000)
-    a.palette = p.to_u64()
+    // Files used to count from the third palette, and own ones from the 45th.
+    let p: u32 = 0
+    if b.reading { b.whole("palette", mut p, 1000); if p > 0 { a.palette = pal_from_old(p + 3) } }
+    b.whole("swatches", mut a.palette, PAL_OWN + 4096)
     b.num("export_scale", mut a.how.scale)
     a.how.scale = if a.how.scale > 0.0 { std.f32.clamp(a.how.scale, 0.0001, 1000.0) } else { 1.0 }
     a.stand.l.bag(mut b)
@@ -110,7 +111,7 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
     // Places on the texture came with the shape.
     a.old_places = false
     for o in a.m.objs { for f in o.f { if !f.mapped { a.old_places = true } } }
-    a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
+    a.thumbs = std.num.min(a.thumbs, THUMB_LUTS)
     a.fix()
 }
 
@@ -118,12 +119,19 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
 
 /// Takes in a file. `about`: what it was asked for.
 pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
+    if about == FOR_SHELF { a.shelf = Shelf.read(std.text.from_utf8_lossy(bytes)); return }
+    if about == FOR_COUNT { a.coming = std.num.clamp(std.num.parse_i64_bytes(std.bytes.of_str(name)) catch { _ => 0 }, 0, 100000).to_u64(); a.came = a.coming; a.got = 0; return }
+    a.coming = std.num.max(a.coming, 1) - 1
+    a.take_file(about, name, bytes)
+    if a.coming == 0 { if a.got > 0 { a.u.toast("${a.got} palettes are in the list under \"Loaded\".") }; a.came = 0; a.got = 0 }
+}
+priv fn App.take_file(mut a: App, about: u32, name: str, bytes: [u8]) {
     a.drop_grip()
     let dot: u64 = name.rfind(".") catch { _ => name.len() }
     let end: str = std.text.ascii_lower_str(name[dot..].clone())
     let base: str = name[..dot].clone()
     let what: u32 = about
-    if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" || script_of(end) { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
+    if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" || end == ".fbx" || script_of(end) { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" || end == ".ase" || end == ".act" || end == ".zip" { FOR_PALETTE } else if end == ".cube" || end == ".3dl" { FOR_LUT } else { FOR_PICTURE } }
     if what == FOR_HABITS { let b: Bag = Bag.of(std.text.from_utf8_lossy(bytes)); a.habit(mut b); a.side_w = std.f32.clamp(a.side_w, 240.0, 460.0); a.apart = std.f32.clamp(a.apart, 0.0, 8000.0); a.habits = a.habit_text(); return }
     if what == FOR_PROJECT || what == FOR_RESTORE {
         a.load(bytes) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
@@ -135,11 +143,12 @@ pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
         return
     }
     if what == FOR_IMPORT {
-        let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else { Glb.read(bytes)? } } catch { FileError { why } => { a.u.toast("$name: $why"); return } }
+        let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else if end == ".fbx" { Fbx.read(bytes)? } else { Glb.read(bytes)? } } catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         a.take_in(got, base)
         return
     }
-    if what == FOR_PALETTE { if Palette.read(bytes, base) is .Some(p) { a.add_palette(p) } else { a.u.toast("$name holds no colors.") }; return }
+    if what == FOR_PALETTE { let p: Vec<Palette> = palettes_in(bytes, base, end); if p.len() > 0 { a.got_palettes(p) } else { a.u.toast("$name holds no colors.") }; return }
+    if what == FOR_LUT { if Lut.read(bytes, base) is .Some(l) { a.got_lut(l) } else { a.u.toast("$name holds no color table.") }; return }
     if what == FOR_SKY && end == ".hdr" {
         if hdr_read(bytes) is .Some(s) { a.set_sky(s) } else { a.u.toast("$name can't be read.") }
         return
@@ -183,14 +192,6 @@ pub fn App.set_sky(mut a: App, move s: Sphere) {
     a.new_sky = 2
     a.did(Step { name: "Surroundings", stand: [was] })
 }
-pub fn App.add_palette(mut a: App, move p: Palette) {
-    let was: Head = a.s.head()
-    a.s.own.push(p)
-    a.palette = palette_count() - 2 + a.s.own.len() - 1
-    a.did_layers("Add palette", was)
-    a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
-}
-
 // ---------- Models from other programs ----------
 
 /// Nothing was made yet.
@@ -351,9 +352,9 @@ priv fn import_weights(t: [V2; 3], p: V2) -> V3 {
 
 // ---------- Small pictures ----------
 
-// The order they are made in: ready-made materials, lighting setups, palettes, the project's pictures.
+// The order they are made in: ready-made materials, lighting setups, color tables, the project's pictures.
 pub const THUMB_LIGHTS: u64 = 44
-pub const THUMB_PALETTES: u64 = 59
+pub const THUMB_LUTS: u64 = 59
 pub const THUMB_PICTURES: u64 = 60
 pub const THUMB_DONE: u64 = 61
 /// Makes a few of them. True if there are more to come.
@@ -366,12 +367,12 @@ pub fn App.make_thumbs(mut a: App) -> bool {
             if i == 0 { a.plate = Vec.filled(512 * 512 * 4, 0) }
             if i < stuff_count() { ball(mut a.plate, 512, (i % 8) * 64, (i / 8) * 64, 64, stuff_at(i)) }
             if i + 1 == THUMB_LIGHTS { a.uploads.push(Upload { id: 20, w: 512, h: 512, px: std.mem.take(mut a.plate) }) }
-        } else if i < THUMB_PALETTES {
+        } else if i < THUMB_LUTS {
             let n: u64 = i - THUMB_LIGHTS
             if n == 0 { a.plate = Vec.filled(384 * 384 * 4, 0) }
             if a.plate.len() == 384 * 384 * 4 && n < lights_count() { scene(mut a.plate, 384, (n % 4) * 96, (n / 4) * 96, 96, lights_at(n)) }
-            if i + 1 == THUMB_PALETTES { a.uploads.push(Upload { id: 22, w: 384, h: 384, px: std.mem.take(mut a.plate) }) }
-        } else if i == THUMB_PALETTES { a.palette_thumbs() }
+            if i + 1 == THUMB_LUTS { a.uploads.push(Upload { id: 22, w: 384, h: 384, px: std.mem.take(mut a.plate) }) }
+        } else if i == THUMB_LUTS { a.lut_thumbs() }
         else if i == THUMB_PICTURES { a.picture_thumbs() }
         a.thumbs += 1
         if a.thumbs >= THUMB_DONE { break }
@@ -447,20 +448,6 @@ priv fn scene(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, l: Lights) {
         }
         put_dot(mut o, w, x0 + x, y0 + y, pix_bytes(c.min(v3(1.0, 1.0, 1.0))), 1.0)
     } }
-}
-pub fn App.palette_thumbs(mut a: App) {
-    let o: Vec<u8> = Vec.filled(512 * 256 * 4, 0)
-    let n: u64 = palette_count()
-    for i in 0..std.num.min(n + a.s.own.len(), 128) {
-        let c: Vec<[u8; 3]> = if i < n { palette_at(i).c } else { a.s.own[i - n].c.clone() }
-        let wide: u64 = 1
-        while wide * wide < c.len() && wide < 16 { wide += 1 }
-        for y in 2..30u64 { for x in 2..30u64 {
-            let k: [u8; 3] = if c.len() == 0 { let (r, g): (u8, u8) = (((x - 2) * 255 / 27).to_u8(), ((y - 2) * 255 / 27).to_u8()); [r, g, 255 - r / 2 - g / 2] } else { let j: u64 = (y - 2) * wide / 28 * wide + (x - 2) * wide / 28; if j >= c.len() { continue }; c[j] }
-            put_dot(mut o, 512, (i % 16) * 32 + x, (i / 16) * 32 + y, k, 1.0)
-        } }
-    }
-    a.uploads.push(Upload { id: 23, w: 512, h: 256, px: o })
 }
 /// A picture made to fit into a square.
 priv fn put_picture(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, p: Picture) {

@@ -135,6 +135,55 @@ fn ui_chip(mut u: Ui, id: u64, q: Rect, v: [u8; 3], on: bool) -> bool {
     ui_ring(mut u, q, a)
     a.click
 }
+/// Colors in rows of twelve. A press picks one, a click opens the picker on it, dragging moves it: then the second answer is where it now belongs. `c`: the color that is picked. `most`: rows before it scrolls.
+pub fn Ui.chips(mut u: Ui, name: str, all: [[u8; 3]], mut at: u64, mut c: [u8; 3], most: u64 = 8) -> (Change, Option<u64>) {
+    let n: u64 = all.len()
+    let id: u64 = u.id(name)
+    let rows: u64 = std.num.max((n + 11) / 12, 1)
+    let wide: f32 = if u.cols.len() > 0 { u.cols[u.cols.len() - 1].w } else { 248.0 }
+    let k: f32 = (wide - 6.0) / 12.0
+    let r: Rect = u.next(std.num.min(rows, most).to_f32() * k + 6.0)
+    u.well(r)
+    let view: Rect = r.inset(3.0)
+    let in: Rect = u.scroll(name, view, rows.to_f32() * k)
+    let to: Option<u64> = .None
+    let gap: Option<u64> = .None
+    let pop: u64 = ui_mix(id, 9)
+    for i in 0..n {
+        let q: Rect = rect(in.x + (i % 12).to_f32() * in.w / 12.0, in.y + (i / 12).to_f32() * k, in.w / 12.0, k)
+        let cid: u64 = ui_mix(id, 100 + i)
+        if !u.seen(q) && u.active != cid { continue }
+        let a: Act = u.act(cid, q)
+        if a.begin { at = i; c = all[i] }
+        if a.held && u.pointer.pos.sub(u.grab).len() > 5.0 { u.moved = true }
+        if u.moved && (a.held || a.end) {
+            let x: u64 = pix_fit((u.pointer.pos.x - in.x) / in.w * 12.0 + 0.5, 0.0, 12.0).to_u64()
+            let y: u64 = pix_fit((u.pointer.pos.y - in.y) / k, 0.0, rows.to_f32() - 0.5).to_u64()
+            let g: u64 = std.num.min(y * 12 + x, n)
+            if a.held { gap = .Some(g); u.cursor = CURSOR_GRABBING } else { let j: u64 = if g > i { g - 1 } else { g }; if j != i { to = .Some(j) } }
+        } else if a.click { at = i; c = all[i]; u.pop_open(pop, q) }
+        let p: Rect = q.inset(1.0)
+        u.fill(p, if a.held && u.moved { faded(solid(all[i]), 0.4) } else { solid(all[i]) }, round: 2.0, edge: if a.over { u.t.text } else { 0x00000059 })
+        if at == i { u.fill(p.inset(-1.0), 0, round: 3.0, edge: u.t.text, wide: 2.0) }
+        ui_ring(mut u, p, a)
+    }
+    if gap is .Some(g) { let (x, y): (u64, u64) = if g > 0 && g % 12 == 0 { (12, g / 12 - 1) } else { (g % 12, g / 12) }; u.fill(rect(in.x + x.to_f32() * in.w / 12.0 - 1.5, in.y + y.to_f32() * k, 3.0, k), u.t.mark) }
+    u.end_scroll()
+    if at < n && u.pop_begin(pop, 248.0, 256.0) is .Some(p) {
+        u.at(p.inset(12.0))
+        let e: Change = u.color_picker("chip", mut c)
+        u.pop_end(pop)
+        return (e, to)
+    }
+    (Change {}, to)
+}
+/// A strip of colors, side by side. Many are thinned out.
+pub fn Ui.strip(mut u: Ui, r: Rect, c: [[u8; 3]]) {
+    if c.len() == 0 { for i in 0..6u64 { let x: f32 = r.w * i.to_f32() / 6.0; u.fill(rect(r.x + x, r.y, r.w / 6.0 + 0.5, r.h), solid(rgb_of([i.to_f32() / 6.0, 0.8, 0.9])), to: solid(rgb_of([(i + 1).to_f32() / 6.0, 0.8, 0.9])), across: true) } }
+    let n: u64 = std.num.min(c.len(), std.num.max((r.w / 3.0).to_u64(), 1))
+    for i in 0..n { let (x, y): (f32, f32) = (u.snap(r.x + r.w * i.to_f32() / n.to_f32()), u.snap(r.x + r.w * (i + 1).to_f32() / n.to_f32())); u.fill(rect(x, r.y, y - x, r.h), solid(c[i * c.len() / n])) }
+    u.fill(r, 0, edge: 0x00000059)
+}
 /// Puts a color first among the last few used.
 pub fn Ui.used_color(mut u: Ui, c: [u8; 3]) { u.recent.retain { r => !ui_same(r, c) }; u.recent.insert(0, c) catch { _ => () }; if u.recent.len() > 12 { let _ = try u.recent.pop() } }
 

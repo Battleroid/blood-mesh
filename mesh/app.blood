@@ -24,7 +24,7 @@ pub const POINTS: u8 = 3
 /// One step back. Every part that is there changes places with what is current, and so becomes the step forward.
 pub struct Step { pub name: str = "", pub shape: Vec<Model> = [], pub head: Vec<Head> = [], pub patch: Vec<Patch> = [], pub kept: Vec<Kept> = [], pub stand: Vec<Stand> = [], pub auto_places: bool = true, pub layer: u32 = 0 }
 
-/// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view, 6 keep `bytes` as how the person likes the window.
+/// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view, 6 keep `bytes` as how the person likes the window, 7 keep `bytes` as the palettes for every project.
 pub struct Errand { pub kind: u32, pub about: u32 = 0, pub name: str = "", pub bytes: Vec<u8> = [] }
 pub struct Upload { pub id: u32, pub w: u32, pub h: u32, pub px: Vec<u8> }
 
@@ -38,6 +38,10 @@ pub const FOR_STAMP: u32 = 6
 pub const FOR_ANYTHING: u32 = 7
 pub const FOR_RESTORE: u32 = 8
 pub const FOR_HABITS: u32 = 9
+pub const FOR_SHELF: u32 = 10
+/// Says how many files follow that were chosen together: the name is the number.
+pub const FOR_COUNT: u32 = 11
+pub const FOR_LUT: u32 = 12
 
 /// What the mouse is in the middle of. `what`: see `DO_*`. `shape`: as it was before.
 pub struct Grip {
@@ -111,7 +115,20 @@ pub struct App {
     pub snap: bool = true
     pub xray: bool = false
     pub cuts: f32 = 1.0
-    pub palette: u64 = 3
+    /// Colors are picked from it, numbered as `Tune.palette`.
+    pub palette: u32 = PAL_FIRST
+    pub shelf: Shelf = Shelf {}
+    /// Which palette row is open for changes, the color that is picked there, and what the list of palettes is narrowed to.
+    pub pal_edit: str = ""
+    pub pal_at: u64 = 0
+    pub pal_find: str = ""
+    pub pal_fresh: bool = false
+    pub pal_liked: bool = false
+    pub pal_group: u64 = 0
+    /// Files that were chosen together: how many are still to come, how many there were, how many palettes were in them.
+    pub coming: u64 = 0
+    pub came: u64 = 0
+    pub got: u64 = 0
     pub auto_places: bool = true
 
     pub ports: Vec<Port> = []
@@ -266,6 +283,7 @@ pub fn App.go_on(mut a: App) {
 /// Keeps what is picked within what is there.
 pub fn App.fix(mut a: App) {
     if a.active >= a.m.objs.len() { a.active = if a.m.objs.len() > 0 { a.m.objs.len() - 1 } else { 0 } }
+    if a.palette >= PAL_OWN && (a.palette - PAL_OWN).to_u64() >= a.s.own.len() { a.palette = PAL_FIRST }
     if a.s.find(a.layer) is .None { a.layer = if a.s.layers.len() > 0 { a.s.layers[a.s.layers.len() - 1].id } else { 0 } }
 }
 
