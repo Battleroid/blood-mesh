@@ -60,3 +60,7 @@ blood test
 ```
 
 `AGENTS.md` says how the code is laid out.
+
+## License
+
+[MIT](LICENSE). The Barlow fonts keep the [SIL Open Font License](web/Barlow-OFL.txt), and the test photos are CC0, see [their sources](tests/photos/README.md).

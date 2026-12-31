@@ -2,6 +2,8 @@
 
 A low-poly modeling, texturing and painting tool in the browser. All logic and the whole interface are in Blood (`mesh/`), JavaScript (`web/`) only passes input in and draws. `docs/contracts.md` says how the parts fit; read it first.
 
+The package is named `blood_mesh`, for [Blood Bank](https://bloodbank.console.so), which finds it by the `blood-lang` topic on GitHub. The namespace in the code is `mesh`.
+
 ## Commands
 
 | Command | Does |

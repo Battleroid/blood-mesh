@@ -1,5 +1,7 @@
+/// Low-poly modeling and painting tool for the browser: model on a grid, texture by hand or from photos, paint every material map, export GLB. Drawn with WebGPU. Clone the repository to run it.
 Package {
-    name: "mesh"
+    name: "blood_mesh"
+    version: "0.1.0"
     deps: [
         Dep { name: "image", source: .Blood, caps: [] },
         Dep { name: "text.font", source: .Blood, caps: [] },
