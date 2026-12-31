@@ -1,0 +1,51 @@
+namespace mesh
+// Settings by name, as lines of text. The same function writes and reads: a value that a file doesn't have stays as it is.
+
+pub struct Bag { pub reading: bool = false, pub text: str = "", at: Map<str, str> = Map.new(), room: str = "" }
+pub fn Bag.of(text: str) -> Bag {
+    let b: Bag = Bag { reading: true }
+    for l in text.split("\n") { if l.find("=") is .Some(i) { b.at.insert(l[..i].clone(), l[i + 1..].clone()) } }
+    b
+}
+/// The names that follow belong to `name`.
+pub fn Bag.inside(mut b: Bag, name: str) { b.room = name.clone() }
+pub fn Bag.word(mut b: Bag, name: str, mut v: str) {
+    let k: str = "${b.room}.$name"
+    if b.reading { if b.at.get(k) is .Some(s) { v = s.clone() }; return }
+    let s: str = v.replace("\n", " ").replace("\r", " ")
+    b.text = "${b.text}$k=$s\n"
+}
+pub fn Bag.num(mut b: Bag, name: str, mut v: f32) {
+    let s: str = "$v"
+    b.word(name, mut s)
+    if b.reading { let x: f32 = std.num.parse_f32_bytes(std.bytes.of_str(s)) catch { _ => return }; if std.f32.is_finite(x) && std.f32.abs(x) < 1e9 { v = x } }
+}
+pub fn Bag.whole(mut b: Bag, name: str, mut v: u32, most: u32) {
+    let s: str = "$v"
+    b.word(name, mut s)
+    if b.reading { let x: i64 = std.num.parse_i64_bytes(std.bytes.of_str(s)) catch { _ => return }; if x >= 0 && x <= most.to_i64() { v = x.to_u32() } }
+}
+pub fn Bag.byte(mut b: Bag, name: str, mut v: u8, most: u8) { let x: u32 = v.to_u32(); b.whole(name, mut x, most.to_u32()); v = x.to_u8() }
+pub fn Bag.flag(mut b: Bag, name: str, mut v: bool) { let x: u32 = if v { 1 } else { 0 }; b.whole(name, mut x, 1); v = x == 1 }
+pub fn Bag.color(mut b: Bag, name: str, mut v: [u8; 3]) { let x: u32 = (v[0].to_u32() << 16) | (v[1].to_u32() << 8) | v[2].to_u32(); b.whole(name, mut x, 0xffffff); v = [(x >> 16).to_u8(), ((x >> 8) & 255).to_u8(), (x & 255).to_u8()] }
+pub fn Bag.point(mut b: Bag, name: str, mut v: V3) { b.num("$name.x", mut v.x); b.num("$name.y", mut v.y); b.num("$name.z", mut v.z) }
+
+pub fn Lights.bag(mut l: Lights, mut b: Bag) {
+    b.inside("light")
+    b.flag("sun_on", mut l.sun_on); b.num("sun_turn", mut l.sun_turn); b.num("sun_height", mut l.sun_height); b.color("sun_color", mut l.sun_color); b.num("sun_power", mut l.sun_power); b.num("sun_soft", mut l.sun_soft)
+    b.color("sky", mut l.sky); b.color("horizon", mut l.horizon); b.color("ground", mut l.ground); b.num("sky_power", mut l.sky_power); b.num("haze", mut l.haze); b.byte("room", mut l.room, 30); b.num("room_power", mut l.room_power)
+    b.whole("picture", mut l.picture, 0xffffffff); b.num("picture_boost", mut l.picture_boost); b.num("turn", mut l.turn); b.num("exposure", mut l.exposure); b.byte("curve", mut l.curve, 2)
+    b.byte("back", mut l.back, 4); b.color("back_top", mut l.back_top); b.color("back_low", mut l.back_low); b.num("back_blur", mut l.back_blur); b.byte("floor", mut l.floor, 2); b.color("floor_color", mut l.floor_color); b.num("flicker", mut l.flicker)
+    for i in 0..3u64 {
+        b.inside("lamp$i")
+        let q: Lamp = l.lamps[i]
+        b.flag("on", mut q.on); b.point("at", mut q.at); b.color("color", mut q.color); b.num("power", mut q.power); b.num("size", mut q.size); b.point("aim", mut q.aim); b.num("cone", mut q.cone); b.flag("follow", mut q.follow)
+        l.lamps[i] = q
+    }
+}
+pub fn Shot.bag(mut k: Shot, mut b: Bag) {
+    b.inside("look")
+    b.byte("filter", mut k.filter, 2); b.byte("alpha", mut k.alpha, 2); b.flag("two_sided", mut k.two_sided); b.num("glow", mut k.glow); b.num("normal", mut k.normal); b.num("bloom", mut k.bloom); b.flag("shadows", mut k.shadows)
+    b.whole("low_height", mut k.low_height, 2160); b.flag("snap", mut k.snap); b.num("warp", mut k.warp); b.flag("dither", mut k.dither); b.byte("bits", mut k.bits, 8); b.flag("flat_shade", mut k.flat_shade); b.byte("steps", mut k.steps, 255); b.flag("corner_light", mut k.corner_light)
+}
+pub fn Camera.bag(mut c: Camera, mut b: Bag, name: str) { b.inside(name); b.point("target", mut c.target); b.num("yaw", mut c.yaw); b.num("pitch", mut c.pitch); b.num("dist", mut c.dist); b.flag("flat", mut c.flat); c = c.sane() }

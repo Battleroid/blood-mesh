@@ -33,7 +33,7 @@ priv fn gltf_put3(mut to: Vec<f32>, a: V3) { for k in 0..3u64 { let x: f32 = a.a
 /// The object as triangles. Points are split where the texture place or the shading differs. The mirrored half is made here.
 pub fn Obj.part(o: Obj) -> Part {
     let p: Part = Part { name: o.name.clone(), pivot: o.pivot, pos: [], nor: [], tan: [], uv: [], idx: [] }
-    let axis: u64 = if o.mirror >= 1 && o.mirror <= 3 { o.mirror.to_u64() - 1 } else { 3 }
+    if o.mirror >= 1 && o.mirror <= 3 { let both: Obj = o.mirrored(); both.mirror = 0; return both.part() }
     // Every corner, chained by the point it sits on.
     let dir: Vec<V3> = Vec.with_capacity(o.f.len())
     let head: Vec<u32> = Vec.filled(o.v.len(), GLTF_NONE)
@@ -68,13 +68,11 @@ pub fn Obj.part(o: Obj) -> Part {
             let s: V3 = me
             if o.smooth > 0.0 || !real {
                 s = V3 {}
-                let seam: bool = axis < 3 && std.f32.abs(o.pos(c.v).at(axis)) < 1e-5
                 let i: u32 = head[c.v.to_u64()]
                 while i != GLTF_NONE {
                     let n: V3 = dir[of[i.to_u64()].to_u64()]
                     let w: f32 = turn[i.to_u64()]
                     if !real || n.dot(me) >= lim { s = s.along(n, w) }
-                    if seam { let m: V3 = gltf_flip(n, axis); if !real || m.dot(me) >= lim { s = s.along(m, w) } }
                     i = next[i.to_u64()]
                 }
                 s = s.unit()
@@ -128,19 +126,6 @@ pub fn Obj.part(o: Obj) -> Part {
         if !(t.dot(t) > 0.5) { t = n.side() }
         gltf_put3(mut p.tan, t)
         p.tan.push(hand[i])
-    }
-    if axis < 3 {
-        let n: u64 = side.len()
-        for i in 0..n {
-            let a: V3 = v3(p.pos[i * 3], p.pos[i * 3 + 1], p.pos[i * 3 + 2]).add(o.pivot)
-            gltf_put3(mut p.pos, gltf_flip(a, axis).sub(o.pivot))
-            gltf_put3(mut p.nor, gltf_flip(v3(p.nor[i * 3], p.nor[i * 3 + 1], p.nor[i * 3 + 2]), axis))
-            gltf_put3(mut p.tan, gltf_flip(v3(p.tan[i * 4], p.tan[i * 4 + 1], p.tan[i * 4 + 2]), axis))
-            p.tan.push(-hand[i])
-            p.uv.push(p.uv[i * 2])
-            p.uv.push(p.uv[i * 2 + 1])
-        }
-        for t in 0..p.idx.len() / 3 { for k in [0u64, 2, 1] { p.idx.push(p.idx[t * 3 + k] + n.to_u32()) } }
     }
     p
 }

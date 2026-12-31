@@ -42,7 +42,9 @@ pub fn Ui.label(mut u: Ui, s: str, o: Type = Type {}) { let r: Rect = u.next(if 
 /// A line across the column.
 pub fn Ui.divider(mut u: Ui) { let r: Rect = u.next(9.0); u.rule(r.x, r.y + 4.0, r.w, u.t.rule); u.rule(r.x, r.y + 4.0 + u.hair(), r.w, u.t.shine) }
 /// Starts a section that can be folded away. False if it is: leave its contents out. Names below it belong to it.
-pub fn Ui.heading(mut u: Ui, name: str, open: bool = true) -> bool {
+pub fn Ui.heading(mut u: Ui, name: str, open: bool = true) -> bool { u.heading_as(name, name, open) }
+/// The same with words that change. `name` tells it apart, `title` is shown.
+pub fn Ui.heading_as(mut u: Ui, name: str, title: str, open: bool = true) -> bool {
     u.section = 0
     let first: bool = false
     if u.cols.len() > 0 { let c: UiCol = u.cols[u.cols.len() - 1]; first = c.y <= c.r.y + 12.0 - u.snap(u.mem_of(c.id).at) }
@@ -60,7 +62,7 @@ pub fn Ui.heading(mut u: Ui, name: str, open: bool = true) -> bool {
     let c: Rect = r
     u.icon(rect(r.x - 3.0, r.y, 16.0, r.h), if m.at > 0.5 { ICON_DOWN } else { ICON_RIGHT }, color: u.t.dim, size: 14.0)
     c.x += 18.0; c.w -= 18.0
-    u.text(c, name, bold: true)
+    u.text(c, title, bold: true)
     ui_ring(mut u, r.inset2(0.0, 3.0), a)
     u.section = ui_hash(name)
     m.at > 0.5

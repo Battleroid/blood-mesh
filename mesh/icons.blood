@@ -216,11 +216,11 @@ const ICON_ART: [str; 102] = [
 /// One line, arc, disc or filled patch of an icon.
 /// `kind`: 0 line from `a` to `b`, 1 arc around `a` with radius `b.x` from `c.x` to `c.y`, 2 disc around `a` with radius `b.x`, 3 filled `a b c d` (`d` may equal `c`).
 /// `rim`: which of the four sides are the outside of the patch, one bit each.
-@derive(Copy) pub struct Stroke { pub kind: u8, pub a: V2, pub b: V2, pub c: V2 = V2 {}, pub d: V2 = V2 {}, pub w: f32 = 1.6, pub faint: bool = false, pub rim: u32 = 15 }
+@derive(Copy) pub struct IconStroke { pub kind: u8, pub a: V2, pub b: V2, pub c: V2 = V2 {}, pub d: V2 = V2 {}, pub w: f32 = 1.6, pub faint: bool = false, pub rim: u32 = 15 }
 
 /// The icon as strokes. Nothing for a number that has none.
-pub fn icon_strokes(i: u32) -> Vec<Stroke> {
-    let o: Vec<Stroke> = []
+pub fn icon_strokes(i: u32) -> Vec<IconStroke> {
+    let o: Vec<IconStroke> = []
     if i == 0 || i > ICONS { return o }
     let s: str = ICON_ART[i.to_u64() - 1]
     let op: u8 = 0
@@ -247,12 +247,12 @@ pub fn icon_strokes(i: u32) -> Vec<Stroke> {
     }
     o
 }
-fn icon_op(mut o: Vec<Stroke>, op: u8, n: [f32], w: f32, faint: bool) {
+fn icon_op(mut o: Vec<IconStroke>, op: u8, n: [f32], w: f32, faint: bool) {
     let k: u64 = n.len()
     if op == 'L' || op == 'Z' {
         for i in 0..(if op == 'Z' { k / 2 } else { std.num.max(k / 2, 1) - 1 }) {
             let j: u64 = (i + 1) % (k / 2)
-            o.push(Stroke { kind: 0, a: v2(n[i * 2], n[i * 2 + 1]), b: v2(n[j * 2], n[j * 2 + 1]), w, faint })
+            o.push(IconStroke { kind: 0, a: v2(n[i * 2], n[i * 2 + 1]), b: v2(n[j * 2], n[j * 2 + 1]), w, faint })
         }
     } else if op == 'P' {
         let m: u64 = k / 2
@@ -260,18 +260,18 @@ fn icon_op(mut o: Vec<Stroke>, op: u8, n: [f32], w: f32, faint: bool) {
             if i % 2 == 0 { continue }
             let e: u64 = std.num.min(i + 2, m - 1)
             let rim: u32 = 2 | (if i == 1 { 1 } else { 0 }) | (if e == i + 2 { 4 } else { 0 }) | (if e == m - 1 { 8 } else { 0 })
-            o.push(Stroke { kind: 3, a: v2(n[0], n[1]), b: v2(n[i * 2], n[i * 2 + 1]), c: v2(n[i * 2 + 2], n[i * 2 + 3]), d: v2(n[e * 2], n[e * 2 + 1]), w, faint, rim })
+            o.push(IconStroke { kind: 3, a: v2(n[0], n[1]), b: v2(n[i * 2], n[i * 2 + 1]), c: v2(n[i * 2 + 2], n[i * 2 + 3]), d: v2(n[e * 2], n[e * 2 + 1]), w, faint, rim })
         }
-    } else if op == 'O' && k == 3 { o.push(Stroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(0.0, 360.0), w, faint }) }
-    else if op == 'D' && k == 3 { o.push(Stroke { kind: 2, a: v2(n[0], n[1]), b: v2(n[2], 0.0), w, faint }) }
-    else if op == 'A' && k == 5 { o.push(Stroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(n[3], n[4]), w, faint }) }
+    } else if op == 'O' && k == 3 { o.push(IconStroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(0.0, 360.0), w, faint }) }
+    else if op == 'D' && k == 3 { o.push(IconStroke { kind: 2, a: v2(n[0], n[1]), b: v2(n[2], 0.0), w, faint }) }
+    else if op == 'A' && k == 5 { o.push(IconStroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(n[3], n[4]), w, faint }) }
     else if op == 'E' && k == 6 {
         let m: u64 = std.num.max((std.f32.abs(n[5] - n[4]) / 15.0).to_u64(), 3)
         let p: V2 = V2 {}
         for i in 0..=m {
             let (y, x): (f32, f32) = std.f32.sin_cos((n[4] + (n[5] - n[4]) * i.to_f32() / m.to_f32()) * 0.017453293)
             let q: V2 = v2(n[0] + n[2] * x, n[1] + n[3] * y)
-            if i > 0 { o.push(Stroke { kind: 0, a: p, b: q, w, faint }) }
+            if i > 0 { o.push(IconStroke { kind: 0, a: p, b: q, w, faint }) }
             p = q
         }
     }

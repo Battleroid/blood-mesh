@@ -192,12 +192,13 @@ pub struct Ui {
     push: f32 = 1.0
     last_down: V2 = V2 { x: -1e6, y: -1e6 }
     last_time: f64 = -1e9
-    icons: Vec<Vec<Stroke>> = []
+    icons: Vec<Vec<IconStroke>> = []
     // Whose turn it is: held by the pointer, under it, reached by the keyboard.
     active: u64 = 0
     active_seen: bool = false
     hot: u64 = 0
     last: u64 = 0
+    last_r: Rect = Rect {}
     focus: u64 = 0
     ring: bool = false
     stops: Vec<(u64, u64)> = []
@@ -426,11 +427,14 @@ fn Ui.under(mut u: Ui, id: u64, r: Rect) -> bool {
     if on { u.hot = id }
     on
 }
+/// Where the widget before this one is, for opening something beside it.
+pub fn Ui.last_place(u: Ui) -> Rect { u.last_r }
 /// What every widget that can be pressed does. `off`: not now.
 pub fn Ui.act(mut u: Ui, id: u64, r: Rect, off: bool = false) -> Act {
     let a: Act = Act {}
     a.over = u.under(id, r)
     u.last = id
+    u.last_r = r
     if off { a.over = false; return a }
     u.stops.push((id, u.level))
     if u.reveal == id { u.reveal = 0; u.show = .Some(r) }
@@ -764,7 +768,7 @@ pub fn Ui.icon(mut u: Ui, r: Rect, i: u32, o: Ink = Ink {}) {
     let full: u32 = if o.color == 0 { u.t.text } else { o.color }
     let n: u64 = i.to_u64()
     for j in 0..u.icons[n].len() {
-        let s: Stroke = u.icons[n][j]
+        let s: IconStroke = u.icons[n][j]
         let color: u32 = if s.faint { faded(full, 0.34) } else { full }
         let a: V2 = q.add(s.a.scale(k))
         if s.kind == 0 { u.line(a, q.add(s.b.scale(k)), s.w * k, color) }

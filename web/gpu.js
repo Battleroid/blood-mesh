@@ -51,7 +51,7 @@ export class Renderer {
     this.sky = this.texture(HDR, 34, 144, T.TEXTURE_BINDING | T.COPY_DST);
     if (d.features.has('timestamp-query')) { this.clock = d.createQuerySet({ type: 'timestamp', count: 2 }); this.ticks = d.createBuffer({ size: 16, usage: u.QUERY_RESOLVE | u.COPY_SRC }); }
   }
-  dot(format, rgba) { const t = this.texture(format, 1, 1, GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST); this.device.queue.writeTexture({ texture: t }, Uint8Array.from(rgba), { bytesPerRow: 4 }, [1, 1]); return t; }
+  dot(format, rgba) { const t = this.texture(format, 1, 1, GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, { viewFormats: ['rgba8unorm'] }); this.device.queue.writeTexture({ texture: t }, Uint8Array.from(rgba), { bytesPerRow: 4 }, [1, 1]); return t; }
 
   // ---------- Pipelines ----------
 
@@ -110,15 +110,18 @@ export class Renderer {
     for (const k in MAPS) { const m = this.maps_[k]; if (k === 'bump') { m.tex.destroy(); Object.assign(m, { tex: this.dot(...MAPS.bump), side: 1, dirty: null }); continue; } this.grow(m, k, side); }
     this.map_groups = null;
   }
-  grow(m, k, side) { const T = GPUTextureUsage; m.tex.destroy(); m.tex = this.texture(MAPS[k][0], side, side, T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT, { mipLevelCount: 1 + Math.floor(Math.log2(side)) }); m.side = side; m.dirty = [0, 0, side, side]; }
-  /** Puts part of a map in place: dots x0 to x1, y0 to y1, ends not included, out of `bytes`, which holds the whole map. `which`: color, normal, orm, spec, glow, or bump (red is the height). */
+  grow(m, k, side) { const T = GPUTextureUsage; m.tex.destroy(); m.tex = this.texture(MAPS[k][0], side, side, T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT, { mipLevelCount: 1 + Math.floor(Math.log2(side)), viewFormats: ['rgba8unorm'] }); m.side = side; m.dirty = [0, 0, side, side]; }
+  /** Puts part of a map in place: dots x0 to x1, y0 to y1, ends not included, out of `bytes`, which holds the whole map or just that part. `which`: color, normal, orm, spec, glow, or bump (red is the height). */
   upload(which, bytes, side, x0 = 0, y0 = 0, x1 = side, y1 = side) {
     const m = this.maps_[which]; if (!m) return this.fault(`no map called ${which}`);
     if (this.maps_.color.side !== side) this.maps(side); if (m.side !== side) { this.grow(m, which, side); this.map_groups = null; }
     x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(side, x1); y1 = Math.min(side, y1); if (x1 <= x0 || y1 <= y0) return;
-    this.device.queue.writeTexture({ texture: m.tex, origin: [x0, y0] }, bytes, { offset: (y0 * side + x0) * 4, bytesPerRow: side * 4, rowsPerImage: side }, [x1 - x0, y1 - y0]);
+    const tight = bytes.length === (x1 - x0) * (y1 - y0) * 4, wide = tight ? x1 - x0 : side;
+    this.device.queue.writeTexture({ texture: m.tex, origin: [x0, y0] }, bytes, { offset: tight ? 0 : (y0 * side + x0) * 4, bytesPerRow: wide * 4 }, [x1 - x0, y1 - y0]);
     if (which === 'color') this.paint++; const b = m.dirty; m.dirty = b ? [Math.min(b[0], x0), Math.min(b[1], y0), Math.max(b[2], x1), Math.max(b[3], y1)] : [x0, y0, x1, y1];
   }
+  /** A map as it is stored, for the flat picture of the texture. */
+  flat(which) { return this.maps_[which].tex.createView({ format: 'rgba8unorm', mipLevelCount: 1 }); }
   /** The surroundings, as `Lights.env` makes them. */
   env(floats, w, h = w / 2, levels = 8) {
     let H = 0; const size = (i) => Math.max(w >> i, 32); for (let i = 0; i < levels; i++) H += size(i) / 2 + 2; const W = w + 2, o = new Uint16Array(W * H * 4); let from = 0, y0 = 1;

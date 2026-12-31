@@ -1,0 +1,445 @@
+namespace mesh
+// Files in and out, the copy that is kept in case the page closes, and the small pictures in lists.
+
+const PROJECT: str = "BMESH 1\n"
+pub fn App.file_menu(mut a: App, i: u64) {
+    match i {
+        0 => { if a.saved { a.start() } else { a.asking = 1 } }
+        1 => { if a.saved { a.errands.push(Errand { kind: 2, about: FOR_PROJECT, name: ".bmesh" }) } else { a.asking = 2 } }
+        2 => { a.save(4) }
+        3 => { a.save(1) }
+        4 => { a.errands.push(Errand { kind: 2, about: FOR_IMPORT, name: ".glb,.gltf,.obj" }) }
+        5 => { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
+        6 => { a.export(0) }
+        7 => { a.export(1) }
+        _ => { a.export(2) }
+    }
+}
+pub fn App.save(mut a: App, kind: u32) { a.drop_grip(); a.errands.push(Errand { kind, about: FOR_PROJECT, name: "${file_name(a.title)}.bmesh", bytes: a.project() }); a.saved = true }
+/// The title without what file systems don't take.
+fn file_name(s: str) -> str {
+    let b: Vec<u8> = []
+    for c in std.bytes.of_str(s) { if c < 32 || c == 127 || c == 34 || c == 42 || c == 47 || c == 58 || c == 60 || c == 62 || c == 63 || c == 92 || c == 124 { b.push(95) } else { b.push(c) } }
+    let t: str = std.text.from_utf8_lossy(b).trim()
+    if t.len() == 0 { "model" } else { t }
+}
+/// Finishes the maps, whatever it takes.
+pub fn App.finish(mut a: App) {
+    a.settle()
+    for _ in 0..100000u64 { if a.s.work(100_000_000) && a.s.bake(100_000_000) && a.s.work(100_000_000) { break } }
+}
+/// 0 GLB, 1 OBJ, 2 the maps.
+pub fn App.export(mut a: App, kind: u8) {
+    a.drop_grip()
+    a.finish()
+    let parts: Vec<Part> = []
+    for o in a.m.objs { if !o.hidden && o.f.len() > 0 { parts.push(o.part()) } }
+    if parts.len() == 0 { a.u.toast("There is nothing to export."); return }
+    let how: SaveAs = SaveAs { name: a.title.clone(), alpha: a.stand.k.alpha, two_sided: a.stand.k.two_sided, smooth: a.stand.k.filter == 1, glow: a.stand.k.glow, scale: a.how.scale, material: a.title.clone() }
+    let name: str = file_name(a.title)
+    match kind {
+        0 => { a.errands.push(Errand { kind: 1, name: "$name.glb", bytes: Glb.write(parts, a.s.out, how) }) }
+        1 => { a.errands.push(Errand { kind: 1, name: "$name-obj.zip", bytes: ObjFile.write(parts, a.s.out, how) }) }
+        _ => { a.errands.push(Errand { kind: 1, name: "$name-textures.zip", bytes: maps_zip(a.s.out, name) }) }
+    }
+}
+
+// ---------- Projects ----------
+
+priv fn file_int(mut o: Vec<u8>, x: u32) { for k in 0..4u32 { o.push(((x >> (k * 8)) & 255).to_u8()) } }
+priv fn file_get(b: [u8], mut at: u64) -> u32 { if at + 4 > b.len() { at = b.len(); return 0 }; let x: u32 = 0; for k in 0..4u64 { x |= b[at + k].to_u32() << (k * 8).to_u32() }; at += 4; x }
+pub fn App.bag(mut a: App, mut b: Bag) {
+    b.inside("app")
+    b.word("title", mut a.title)
+    b.flag("auto_places", mut a.auto_places)
+    let layer: u32 = a.layer
+    b.whole("layer", mut layer, 0xffffffff)
+    a.layer = layer
+    let g: u32 = a.grid.to_u32()
+    b.whole("grid", mut g, 6)
+    a.grid = g.to_u64()
+    let p: u32 = a.palette.to_u32()
+    b.whole("palette", mut p, 1000)
+    a.palette = p.to_u64()
+    a.stand.l.bag(mut b)
+    a.stand.k.bag(mut b)
+    a.ports[0].cam.bag(mut b, "camera")
+}
+/// Everything, as a file.
+pub fn App.project(mut a: App) -> Vec<u8> {
+    let o: Vec<u8> = std.bytes.of_str(PROJECT)
+    a.m.write(mut o)
+    a.s.write(mut o)
+    let b: Bag = Bag {}
+    a.bag(mut b)
+    let t: Vec<u8> = std.bytes.of_str(b.text)
+    file_int(mut o, t.len().to_u32())
+    o.push_bytes(t)
+    if a.sky.len() > 0 && a.stand.l.picture != 0 { let s: Vec<u8> = a.sky[0].bytes(); file_int(mut o, a.sky[0].w); file_int(mut o, a.sky[0].h); file_int(mut o, s.len().to_u32()); o.push_bytes(s) }
+    else { for _ in 0..3u64 { file_int(mut o, 0) } }
+    o
+}
+pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
+    let head: Vec<u8> = std.bytes.of_str(PROJECT)
+    if bytes.len() < head.len() || bytes[..head.len()].to_vec() != head { fail FileError { why: "This is not a blood-mesh project." } }
+    let at: u64 = head.len()
+    let m: Model = Model.read(bytes, mut at)?
+    let s: Surface = Surface.read(bytes, mut at)?
+    let n: u64 = file_get(bytes, mut at).to_u64()
+    let text: str = std.text.from_utf8_lossy(bytes[at..std.num.min(at + n, bytes.len())])
+    at = std.num.min(at + n, bytes.len())
+    let (w, h, z): (u32, u32, u64) = (file_get(bytes, mut at), file_get(bytes, mut at), file_get(bytes, mut at).to_u64())
+    a.start()
+    a.m = m
+    a.s = s
+    let b: Bag = Bag.of(text)
+    a.look_home(true)
+    a.bag(mut b)
+    if z > 0 && at + z <= bytes.len() { if Sphere.from_bytes(w, h, bytes[at..at + z]) is .Some(q) { a.sky = [q] } }
+    if a.sky.len() == 0 { a.stand.l.picture = 0 }
+    a.renew()
+    // Places on the texture came with the shape.
+    a.old_places = false
+    for o in a.m.objs { for f in o.f { if !f.mapped { a.old_places = true } } }
+    a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
+    a.fix()
+}
+
+// ---------- Files that were chosen or dropped ----------
+
+/// Takes in a file. `about`: what it was asked for.
+pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
+    a.drop_grip()
+    let end: str = std.text.ascii_lower_str(if name.rfind(".") is .Some(i) { name[i..].clone() } else { "" })
+    let base: str = if name.rfind(".") is .Some(i) { name[..i].clone() } else { name.clone() }
+    let what: u32 = about
+    if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
+    if what == FOR_PROJECT || what == FOR_RESTORE {
+        (try a.load(bytes)) catch { e => { a.u.toast("$name: ${e.why}"); return } }
+        if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project() }) } else { a.saved = false }
+        return
+    }
+    if what == FOR_IMPORT {
+        let got: Loaded = (if end == ".obj" { ObjFile.read(bytes) } else { Glb.read(bytes) }) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
+        a.take_in(got, base)
+        return
+    }
+    if what == FOR_PALETTE { if Palette.read(bytes, base) is .Some(p) { a.add_palette(p) } else { a.u.toast("$name holds no colors.") }; return }
+    if what == FOR_SKY && end == ".hdr" {
+        if hdr_read(bytes) is .Some(s) { a.set_sky(s) } else { a.u.toast("$name can't be read.") }
+        return
+    }
+    let caps: image.Caps = image.Caps { max_pixels: 40_000_000 }
+    let got: image.Image = image.decode(bytes, caps) catch { _ => { a.u.toast("$name can't be read."); return } }
+    if got.w == 0 || got.h == 0 { a.u.toast("$name is empty."); return }
+    let p: Picture = Picture { name: base, w: got.w, h: got.h, px: move got.pixels }
+    // More dots than a texture has are of no use.
+    while p.w > 2048 || p.h > 2048 { p = halved(p) }
+    if what == FOR_SKY { if Sphere.of(p, a.stand.l.picture_boost) is .Some(s) { a.set_sky(s) }; return }
+    if what == FOR_STAMP {
+        p.id = 1
+        for q in a.s.pictures { p.id = std.num.max(p.id, q.id + 1) }
+        a.brush.picture = p.id
+        a.s.pictures.push(p)
+        a.thumbs = std.num.min(a.thumbs, THUMB_PICTURES)
+        a.touched()
+        return
+    }
+    a.add_picture(p)
+}
+priv fn halved(p: Picture) -> Picture {
+    let o: Picture = Picture { id: p.id, name: p.name.clone(), w: std.num.max(p.w / 2, 1), h: std.num.max(p.h / 2, 1) }
+    let (w, h): (u64, u64) = (p.w.to_u64(), p.h.to_u64())
+    for y in 0..o.h.to_u64() { for x in 0..o.w.to_u64() {
+        let (x1, y1): (u64, u64) = (std.num.min(x * 2 + 1, w - 1), std.num.min(y * 2 + 1, h - 1))
+        let k: [u64; 4] = [(y * 2 * w + x * 2) * 4, (y * 2 * w + x1) * 4, (y1 * w + x * 2) * 4, (y1 * w + x1) * 4]
+        for c in 0..4u64 { o.px.push(((p.px[k[0] + c].to_u32() + p.px[k[1] + c].to_u32() + p.px[k[2] + c].to_u32() + p.px[k[3] + c].to_u32() + 2) / 4).to_u8()) }
+    } }
+    o
+}
+pub fn App.set_sky(mut a: App, move s: Sphere) {
+    let was: Stand = a.stand
+    a.sky = [s]
+    a.stand.l.picture = a.stand.l.picture.wrapping_add(1)
+    if a.stand.l.picture == 0 { a.stand.l.picture = 1 }
+    a.stand.l.back = 2
+    a.new_sky = 2
+    a.did(Step { name: "Surroundings", stand: [was] })
+}
+pub fn App.add_palette(mut a: App, move p: Palette) {
+    let was: Head = a.s.head()
+    a.s.own.push(p)
+    a.palette = palette_count() - 2 + a.s.own.len() - 1
+    a.did_layers("Add palette", was)
+    a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
+}
+
+// ---------- Models from other programs ----------
+
+/// Nothing was made yet.
+pub fn App.untouched(a: App) -> bool { a.undo.len() == 0 && a.redo.len() == 0 && a.s.layers.len() == 0 }
+/// Puts the shapes of a file into the project, and what they look like onto a layer.
+pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
+    let was: Model = a.m.clone()
+    let first: bool = a.untouched()
+    if first { a.m.objs = []; a.title = if name.len() > 0 { name.clone() } else { "Untitled" } }
+    a.pick_none()
+    let at: u64 = a.m.objs.len()
+    // The places on the texture can stay if there is one material, all of it is on the sheet, and nothing else is there.
+    let keep: bool = first && got.looks.len() <= 1
+    for o in got.model.objs { for f in o.f { if !f.mapped { keep = false }; for c in f.c { if !(c.uv.x > -0.001 && c.uv.y > -0.001 && c.uv.x < 1.001 && c.uv.y < 1.001) { keep = false } } } }
+    let most: u32 = 0
+    for l in got.looks { for q in [l.color_map, l.normal_map, l.metal_rough_map, l.glow_map, l.specular_map] { if q is .Some(i) && i.to_u64() < got.pictures.len() { most = std.num.max(most, std.num.max(got.pictures[i.to_u64()].w, got.pictures[i.to_u64()].h)) } } }
+    for o in got.model.objs { let k: Obj = o.clone(); a.m.next += 1; k.id = a.m.next; k.name = a.free_name(k.name); k.sel = true; a.m.objs.push(k) }
+    a.kind = OBJECTS
+    let before: Head = a.s.head()
+    let kept: Vec<Kept> = []
+    if first && most > 0 { let side: u32 = 32; while side < most && side < 2048 { side *= 2 }; kept.push(a.s.resize(side)) }
+    let old: Model = a.m.clone()
+    if keep { a.auto_places = false } else {
+        for i in at..a.m.objs.len() { for f in mut a.m.objs[i].f { f.mapped = false } }
+        if first || a.m.unwrap(a.s.side, 2, false) <= 0.0 { let m0: Model = a.m.clone(); let _ = a.m.unwrap(a.s.side, 2, true); if !first { kept.push(a.s.follow(m0, a.m)) } }
+    }
+    a.s.fit(a.m)
+    if most > 0 || got.looks.len() > 0 {
+        let l: Layer = import_layer(a.s.chart, got, old, at)
+        l.name = a.layer_name(if name.len() > 0 { name } else { "Imported" })
+        let i: u64 = a.s.add(l, if a.s.layers.len() > 0 { a.s.layers.len() - 1 } else { 0 })
+        a.layer = a.s.layers[i].id
+    }
+    for l in got.looks { if l.alpha > a.stand.k.alpha { a.stand.k.alpha = l.alpha }; if l.two_sided { a.stand.k.two_sided = true } }
+    a.shape_changed()
+    a.old_places = false
+    a.dots = a.m.density(a.s.side)
+    a.did(Step { name: "Import", shape: [was], head: [before], kept })
+    a.s.touch_all()
+    a.new_layers = true
+    a.active = at
+    a.look_home(true)
+    for n in got.notes { a.u.toast(n) }
+}
+/// Everything the materials of a file say, as paint. `old`: the shape with its places on the pictures, `at`: where the file's objects start.
+priv fn import_layer(c: Chart, got: Loaded, old: Model, at: u64) -> Layer {
+    let dots: u64 = c.side.to_u64() * c.side.to_u64()
+    let l: Layer = Layer { kind: PAINT }
+    for k in 0..MAPS { l.planes.push(Plane { parts: PARTS[k].to_u32() }) }
+    let on: [bool; 9] = [true, true, true, false, false, false, false, false, false]
+    for q in got.looks { if q.spec < 0.999 || q.specular_map is .Some(_) { on[SPEC] = true }; if q.normal_map is .Some(_) { on[NORMAL] = true }; if q.glow[0] + q.glow[1] + q.glow[2] > 0.0 { on[GLOW] = true }; if q.shade_map is .Some(_) { on[SHADE] = true }; if q.alpha > 0 { on[CLEAR] = true } }
+    for k in 0..MAPS { if on[k] { l.planes[k].px = Vec.filled(dots * PARTS[k], 0) } }
+    let ids: Vec<u32> = []
+    let last: u32 = 0
+    let uv: [V2; 3] = [V2 {}, V2 {}, V2 {}]
+    for i in 0..dots {
+        let t: u32 = c.face[i]
+        if t == 0 { continue }
+        let q: Tri = c.tris[t.to_u64() - 1]
+        let o: u64 = q.obj.to_u64()
+        if o < at { continue }
+        let f: u64 = q.face.to_u64()
+        if t != last {
+            // The same triangle on the file's own pictures.
+            last = t
+            ids.clear()
+            old.objs[o].triangles(f, mut ids)
+            let n: u64 = t.to_u64() - 1 - c.of(o, f).0
+            for k in 0..3u64 { if n * 3 + k < ids.len() { uv[k] = old.objs[o].f[f].c[ids[n * 3 + k].to_u64()].uv } }
+        }
+        let w: V3 = import_weights(q.uv, c.middle(i))
+        let p: V2 = uv[0].scale(w.x).add(uv[1].scale(w.y)).add(uv[2].scale(w.z))
+        let k: u64 = if o - at < got.face_look.len() && f < got.face_look[o - at].len() { got.face_look[o - at][f].to_u64() } else { 0 }
+        if k >= got.looks.len() { continue }
+        let s: view Look = got.looks[k]
+        let b: [u8; 4] = import_dot(got, s.color_map, p, 255)
+        for j in 0..3u64 { l.planes[COLOR].px[i * 4 + j] = import_tint(b[j], s.base[j]) }
+        l.planes[COLOR].px[i * 4 + 3] = 255
+        let g: [u8; 4] = import_dot(got, s.metal_rough_map, p, 255)
+        import_put(mut l, ROUGH, i, g[1].to_f32() * s.rough)
+        import_put(mut l, METAL, i, g[2].to_f32() * s.metal)
+        if on[SPEC] { let e: [u8; 4] = import_dot(got, s.specular_map, p, 255); import_put(mut l, SPEC, i, e[3].to_f32() * s.spec) }
+        if on[NORMAL] && s.normal_map is .Some(_) { let e: [u8; 4] = import_dot(got, s.normal_map, p, 128); l.planes[NORMAL].px[i * 3] = e[0]; l.planes[NORMAL].px[i * 3 + 1] = e[1]; l.planes[NORMAL].px[i * 3 + 2] = 255 }
+        if on[GLOW] { let e: [u8; 4] = import_dot(got, s.glow_map, p, 255); for j in 0..3u64 { l.planes[GLOW].px[i * 4 + j] = import_tint(e[j], s.glow[j]) }; l.planes[GLOW].px[i * 4 + 3] = 255 }
+        if on[SHADE] { let e: [u8; 4] = import_dot(got, s.shade_map, p, 255); import_put(mut l, SHADE, i, e[0].to_f32()) }
+        if on[CLEAR] { import_put(mut l, CLEAR, i, if s.alpha > 0 { b[3].to_f32() * s.base[3] } else { 255.0 }) }
+    }
+    l
+}
+priv fn import_put(mut l: Layer, map: u64, i: u64, v: f32) { l.planes[map].px[i * 2] = (std.f32.clamp(v, 0.0, 255.0) + 0.5).to_u8(); l.planes[map].px[i * 2 + 1] = 255 }
+/// An sRGB byte times a linear factor.
+priv fn import_tint(b: u8, k: f32) -> u8 { if k >= 0.999 && k <= 1.001 { b } else { pix_bytes(light_linear([b, b, b]).scale(std.f32.clamp(k, 0.0, 1.0)))[0] } }
+priv fn import_dot(got: Loaded, m: Option<u32>, p: V2, or: u8) -> [u8; 4] {
+    let .Some(i) = m else { return [or, or, or, 255] }
+    if i.to_u64() >= got.pictures.len() { return [or, or, or, 255] }
+    let q: view Picture = got.pictures[i.to_u64()]
+    let (w, h): (u64, u64) = (q.w.to_u64(), q.h.to_u64())
+    if w == 0 || h == 0 || q.px.len() < w * h * 4 || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return [or, or, or, 255] }
+    let x: u64 = std.num.min((std.f32.rem_euclid(p.x, 1.0) * w.to_f32()).to_u64(), w - 1)
+    let y: u64 = std.num.min((std.f32.rem_euclid(p.y, 1.0) * h.to_f32()).to_u64(), h - 1)
+    let k: u64 = (y * w + x) * 4
+    [q.px[k], q.px[k + 1], q.px[k + 2], q.px[k + 3]]
+}
+priv fn import_weights(t: [V2; 3], p: V2) -> V3 {
+    let (a, b, c): (V2, V2, V2) = (t[1].sub(t[0]), t[2].sub(t[0]), p.sub(t[0]))
+    let d: f32 = a.cross(b)
+    if std.f32.abs(d) < 1e-20 { return v3(1.0, 0.0, 0.0) }
+    let v: f32 = std.f32.clamp(c.cross(b) / d, 0.0, 1.0)
+    let w: f32 = std.f32.clamp(a.cross(c) / d, 0.0, 1.0 - v)
+    v3(1.0 - v - w, v, w)
+}
+
+// ---------- Small pictures ----------
+
+// The order they are made in: ready-made materials, lighting setups, palettes, the project's pictures.
+pub const THUMB_LIGHTS: u64 = 44
+pub const THUMB_PALETTES: u64 = 59
+pub const THUMB_PICTURES: u64 = 60
+pub const THUMB_DONE: u64 = 61
+/// Makes a few of them. True if there are more to come.
+pub fn App.make_thumbs(mut a: App) -> bool {
+    if a.new_layers && a.grip.what == 0 && a.mode != MODEL && a.mode != PREVIEW { a.new_layers = false; a.layer_thumbs() }
+    if a.thumbs >= THUMB_DONE || (a.mode == MODEL && a.now < 1500.0) { return a.thumbs < THUMB_DONE }
+    for _ in 0..4u64 {
+        let i: u64 = a.thumbs
+        if i < THUMB_LIGHTS {
+            if i == 0 { a.plate = Vec.filled(512 * 512 * 4, 0) }
+            if i < stuff_count() { ball(mut a.plate, 512, (i % 8) * 64, (i / 8) * 64, 64, stuff_at(i)) }
+            if i + 1 == THUMB_LIGHTS { a.uploads.push(Upload { id: 20, w: 512, h: 512, px: std.mem.take(mut a.plate) }) }
+        } else if i < THUMB_PALETTES {
+            let n: u64 = i - THUMB_LIGHTS
+            if n == 0 { a.plate = Vec.filled(384 * 384 * 4, 0) }
+            if a.plate.len() == 384 * 384 * 4 && n < lights_count() { scene(mut a.plate, 384, (n % 4) * 96, (n / 4) * 96, 96, lights_at(n)) }
+            if i + 1 == THUMB_PALETTES { a.uploads.push(Upload { id: 22, w: 384, h: 384, px: std.mem.take(mut a.plate) }) }
+        } else if i == THUMB_PALETTES { a.palette_thumbs() }
+        else if i == THUMB_PICTURES { a.picture_thumbs() }
+        a.thumbs += 1
+        if a.thumbs >= THUMB_DONE { break }
+    }
+    a.thumbs < THUMB_DONE
+}
+priv fn put_dot(mut o: Vec<u8>, w: u64, x: u64, y: u64, c: [u8; 3], cover: f32) { let k: u64 = (y * w + x) * 4; if k + 4 > o.len() { return }; for j in 0..3u64 { o[k + j] = c[j] }; o[k + 3] = (std.f32.clamp(cover, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+/// A small room to light balls in: bright above, a window on the left.
+priv fn room_light(d: V3, rough: f32) -> f32 {
+    let up: f32 = 0.32 + 0.3 * d.y
+    let w: f32 = std.f32.max(d.dot(v3(-0.55, 0.62, 0.56)), 0.0)
+    let s: f32 = 2.0 / (rough * rough * rough * rough + 0.004)
+    up + std.f32.pow(w, std.f32.min(s, 400.0)) * std.f32.min(0.25 + s * 0.03, 5.0)
+}
+/// A ball of a material.
+priv fn ball(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, r: Ready) {
+    let k: f32 = size.to_f32() * 0.5
+    let gain: f32 = 1.0 / (1.0 - std.f32.clamp(r.crisp, 0.0, 1.0) * 0.98)
+    for y in 0..size { for x in 0..size {
+        let (u, v): (f32, f32) = ((x.to_f32() + 0.5 - k) / (k - 3.0), (k - y.to_f32() - 0.5) / (k - 3.0))
+        let q: f32 = u * u + v * v
+        let edge: f32 = (1.0 - std.f32.sqrt(q)) * (k - 3.0) + 0.5
+        if edge <= 0.0 { continue }
+        let n: V3 = v3(u, v, std.f32.sqrt(std.f32.max(1.0 - q, 0.0)))
+        let s: Stuff = r.a
+        let t: f32 = 0.0
+        if r.pattern > 0 {
+            let p: V3 = v3(n.x, n.y, 0.0).scale(0.55)
+            let (g, h): (f32, f32) = pattern_at(r.pattern, p, v3(0.0, 0.0, 1.0), r.scale, 0)
+            t = std.f32.clamp((g + r.balance * 0.5 - 0.5) * gain + 0.5, 0.0, 1.0)
+            let (_, hx): (f32, f32) = pattern_at(r.pattern, p.add(v3(0.012, 0.0, 0.0)), v3(0.0, 0.0, 1.0), r.scale, 0)
+            let (_, hy): (f32, f32) = pattern_at(r.pattern, p.add(v3(0.0, 0.012, 0.0)), v3(0.0, 0.0, 1.0), r.scale, 0)
+            n = n.sub(v3(hx - h, hy - h, 0.0).scale(r.relief * 0.8)).unit()
+        }
+        let ca: V3 = light_linear(r.a.color)
+        let cb: V3 = light_linear(if r.b.on & 1 != 0 { r.b.color } else { r.a.color })
+        let c: V3 = ca.lerp(cb, t)
+        let rough: f32 = blend_byte(s.rough, r.b.rough, r.b.on & 2 != 0, t)
+        let metal: f32 = blend_byte(s.metal, r.b.metal, r.b.on & 4 != 0, t)
+        let spec: f32 = blend_byte(s.spec, r.b.spec, r.b.on & 8 != 0, t)
+        let back: V3 = v3(2.0 * n.z * n.x, 2.0 * n.z * n.y, 2.0 * n.z * n.z - 1.0)
+        let f: f32 = 0.04 * spec + (1.0 - rough) * 0.5 * std.f32.pow(1.0 - n.z, 5.0) * spec
+        let shine: f32 = room_light(back, std.f32.max(rough, 0.12))
+        let flat: f32 = 0.35 + 0.25 * n.y + 0.75 * std.f32.max(n.dot(v3(-0.55, 0.62, 0.56)), 0.0)
+        let e: V3 = c.scale(flat * (1.0 - metal)).add(c.scale(shine * metal)).add(v3(1.0, 1.0, 1.0).scale(shine * f * (1.0 - metal)))
+        if r.a.on & 64 != 0 { e = e.add(light_linear(r.a.glow)) }
+        put_dot(mut o, w, x0 + x, y0 + y, pix_bytes(e.min(v3(1.0, 1.0, 1.0))), edge)
+    } }
+}
+priv fn blend_byte(p: u8, q: u8, on: bool, t: f32) -> f32 { let a: f32 = p.to_f32() / 255.0; if on { a + (q.to_f32() / 255.0 - a) * t } else { a } }
+/// A gray ball in a lighting setup, with its background.
+priv fn scene(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, l: Lights) {
+    let k: f32 = size.to_f32() * 0.5
+    let (sky, hor, gnd): (V3, V3, V3) = (light_linear(l.sky).scale(l.sky_power), light_linear(l.horizon).scale(l.sky_power), light_linear(l.ground).scale(l.sky_power))
+    let sun: V3 = l.sun_way()
+    let st: Stage = Stage { lo: v3(-1.0, -1.0, -1.0), hi: v3(1.0, 1.0, 1.0), middle: V3 {}, size: 1.0, floor: -1.0 }
+    let lift: f32 = std.f32.exp2(l.exposure)
+    for y in 0..size { for x in 0..size {
+        let (u, v): (f32, f32) = ((x.to_f32() + 0.5 - k) / (k * 0.62), (k - y.to_f32() - 0.5) / (k * 0.62))
+        let g: f32 = y.to_f32() / size.to_f32()
+        let back: V3 = if l.back == 2 { hor.lerp(if g < 0.5 { sky } else { gnd }, std.f32.min(std.f32.abs(g - 0.5) * 2.4, 1.0)) } else { light_linear(l.back_top).lerp(light_linear(if l.back == 1 { l.back_top } else { l.back_low }), g) }
+        if l.back == 3 { back = V3 {}; if ((x * 7919 + y * 104729) ^ (x * y * 31)) % 97 == 0 { back = v3(0.6, 0.6, 0.6) } }
+        let q: f32 = u * u + v * v
+        let edge: f32 = std.f32.clamp((1.0 - std.f32.sqrt(q)) * k * 0.62 + 0.5, 0.0, 1.0)
+        let c: V3 = back
+        if edge > 0.0 {
+            let n: V3 = v3(u, v, std.f32.sqrt(std.f32.max(1.0 - q, 0.0)))
+            let e: V3 = if n.y > 0.0 { hor.lerp(sky, n.y) } else { hor.lerp(gnd, -n.y) }
+            e = e.scale(0.9).add(v3(1.0, 1.0, 1.0).scale(if l.room > 0 { l.room_power * 0.12 * (0.6 + n.y * 0.4) } else { 0.0 }))
+            if l.sun_on { e = e.add(light_linear(l.sun_color).scale(l.sun_power * std.f32.max(n.dot(sun), 0.0))) }
+            for i in 0..3u64 { let q: Lamp = l.lamps[i]; if q.on { let p: V3 = if q.follow { q.at.add(v3(0.0, 0.0, 2.5)) } else { l.lamp_place(i, st) }; let d: V3 = p.sub(n); let far: f32 = std.f32.max(d.dot(d), 0.1); e = e.add(light_linear(q.color).scale(q.power * std.f32.max(n.dot(d.unit()), 0.0) / (if q.follow { 1.0 } else { far }))) } }
+            c = back.lerp(e.scale(0.6 * lift), edge)
+        }
+        put_dot(mut o, w, x0 + x, y0 + y, pix_bytes(c.min(v3(1.0, 1.0, 1.0))), 1.0)
+    } }
+}
+pub fn App.palette_thumbs(mut a: App) {
+    let o: Vec<u8> = Vec.filled(512 * 256 * 4, 0)
+    let n: u64 = palette_count()
+    for i in 0..std.num.min(n + a.s.own.len(), 128) {
+        let c: Vec<[u8; 3]> = if i < n { palette_at(i).c } else { a.s.own[i - n].c.clone() }
+        let wide: u64 = 1
+        while wide * wide < c.len() && wide < 16 { wide += 1 }
+        for y in 2..30u64 { for x in 2..30u64 {
+            let k: [u8; 3] = if c.len() == 0 { let (r, g): (u8, u8) = (((x - 2) * 255 / 27).to_u8(), ((y - 2) * 255 / 27).to_u8()); [r, g, 255 - r / 2 - g / 2] } else { let j: u64 = (y - 2) * wide / 28 * wide + (x - 2) * wide / 28; if j >= c.len() { continue }; c[j] }
+            put_dot(mut o, 512, (i % 16) * 32 + x, (i / 16) * 32 + y, k, 1.0)
+        } }
+    }
+    a.uploads.push(Upload { id: 23, w: 512, h: 256, px: o })
+}
+/// A picture made to fit into a square.
+priv fn put_picture(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, p: Picture) {
+    if p.w == 0 || p.h == 0 || p.px.len() < p.w.to_u64() * p.h.to_u64() * 4 { return }
+    let k: f32 = std.num.max(p.w, p.h).to_f32() / size.to_f32()
+    let (dx, dy): (f32, f32) = ((size.to_f32() - p.w.to_f32() / k) * 0.5, (size.to_f32() - p.h.to_f32() / k) * 0.5)
+    for y in 0..size { for x in 0..size {
+        let (u, v): (f32, f32) = ((x.to_f32() + 0.5 - dx) * k, (y.to_f32() + 0.5 - dy) * k)
+        if u < 0.0 || v < 0.0 || u >= p.w.to_f32() || v >= p.h.to_f32() { continue }
+        let i: u64 = (v.to_u64() * p.w.to_u64() + u.to_u64()) * 4
+        put_dot(mut o, w, x0 + x, y0 + y, [p.px[i], p.px[i + 1], p.px[i + 2]], p.px[i + 3].to_f32() / 255.0)
+    } }
+}
+pub fn App.picture_thumbs(mut a: App) {
+    let o: Vec<u8> = Vec.filled(384 * 384 * 4, 0)
+    for i in 0..std.num.min(a.s.pictures.len(), 64) { put_picture(mut o, 384, (i % 8) * 48, (i / 8) * 48, 48, a.s.pictures[i]) }
+    a.uploads.push(Upload { id: 24, w: 384, h: 384, px: o })
+}
+/// What is on each layer.
+pub fn App.layer_thumbs(mut a: App) {
+    let o: Vec<u8> = Vec.filled(512 * 512 * 4, 0)
+    let side: u64 = a.s.side.to_u64()
+    for i in 0..std.num.min(a.s.layers.len(), 256) {
+        let (x0, y0): (u64, u64) = ((i % 16) * 32, (i / 16) * 32)
+        let l: view Layer = a.s.layers[i]
+        if l.kind == PICTURE { for p in a.s.pictures { if p.id == l.picture { put_picture(mut o, 512, x0, y0, 32, p) } } }
+        else if l.kind == FILL { ball(mut o, 512, x0, y0, 32, Ready { name: "", a: l.a, b: l.b, pattern: l.pattern, scale: l.scale, relief: l.relief, balance: l.balance, crisp: l.crisp }) }
+        else if l.kind == PAINT {
+            // The first map that has paint, as light and dark if it isn't a color.
+            for y in 0..32u64 { for x in 0..32u64 {
+                let k: u64 = (y * side / 32) * side + x * side / 32
+                for map in [COLOR, GLOW, ROUGH, METAL, SPEC, BUMP, NORMAL, SHADE, CLEAR] {
+                    if map >= l.planes.len() { continue }
+                    let n: u64 = PARTS[map]
+                    let p: view Vec<u8> = l.planes[map].px
+                    if p.len() < (k + 1) * n || p[k * n + n - 1] == 0 { continue }
+                    let c: [u8; 3] = if n == 4 { [p[k * 4], p[k * 4 + 1], p[k * 4 + 2]] } else if n == 3 { [p[k * 3], p[k * 3 + 1], 255] } else { [p[k * 2], p[k * 2], p[k * 2]] }
+                    put_dot(mut o, 512, x0 + x, y0 + y, c, p[k * n + n - 1].to_f32() / 255.0)
+                    break
+                }
+            } }
+        }
+    }
+    a.uploads.push(Upload { id: 21, w: 512, h: 512, px: o })
+}
