@@ -48,6 +48,7 @@ pub struct Grip {
     pub way: V3 = V3 {}
     pub axis: u8 = 0
     pub start: f32 = 0.0
+    pub amount: f32 = 0.0
     pub moved: bool = false
     pub shape: Vec<Model> = []
     pub hit: Vec<Hit> = []
@@ -72,9 +73,10 @@ pub const DO_STROKE: u8 = 11
 pub const DO_LAMP: u8 = 12
 pub const DO_PLACES: u8 = 13
 pub const DO_DRAW: u8 = 14
+pub const DO_POINT: u8 = 15
 
 /// The shape that was just added, while its measurements can still be changed.
-@derive(Copy) pub struct Fresh { pub id: u32 = 0, pub kind: u8 = 0, pub size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, pub sides: u32 = 8, pub rings: u32 = 6, pub wall: f32 = 0.12, pub at: V3 = V3 {} }
+@derive(Copy) pub struct Fresh { pub id: u32 = 0, pub kind: u8 = 0, pub size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, pub sides: u32 = 8, pub rings: u32 = 6, pub wall: f32 = 0.12, pub at: V3 = V3 {}, pub across: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub op: u8 = 0, pub a: f32 = 0.0, pub b: f32 = 0.0, pub n: u32 = 1, pub many: [u32; 3] = [1, 1, 1], pub gap: V3 = V3 {} }
 
 /// The flat picture of the texture: the place in its middle, and screen pixels for each dot.
 @derive(Copy) pub struct Flat2 { pub at: V2 = V2 { x: 0.5, y: 0.5 }, pub zoom: f32 = 0.0, pub r: Rect = Rect {} }
@@ -136,6 +138,9 @@ pub struct App {
     pub cut_at: f32 = 0.5
     pub ahead: Vec<(V3, V3)> = []
     pub fresh: Fresh = Fresh {}
+    /// Steps of the next bevel, and the point of a cable that is picked.
+    pub rounds: u32 = 1
+    pub wire_at: u64 = 0
     pub undo: Vec<Step> = []
     pub redo: Vec<Step> = []
     pub held: Vec<Head> = []
@@ -216,6 +221,7 @@ pub fn App.did(mut a: App, move s: Step) {
     s.auto_places = a.auto_places
     a.undo.push(s)
     a.redo = []
+    a.fresh = Fresh {}
     let n: u64 = 0
     for i in 0..a.undo.len() { let k: u64 = a.undo.len() - 1 - i; n += a.undo[k].bytes(); if n > 600_000_000 && k > 0 { a.undo.drop_front(k); break } }
     if a.undo.len() > 400 { a.undo.drop_front(a.undo.len() - 400) }
@@ -294,6 +300,7 @@ pub fn App.settle(mut a: App) {
 /// Lays out the whole texture again and moves the paint to the new places. `step`: as a step of its own, otherwise it belongs to the last one.
 pub fn App.repack(mut a: App, step: bool) {
     let old: Model = a.m.clone()
+    a.fresh = Fresh {}
     let _ = a.m.unwrap(a.s.side, 2, true)
     let k: Kept = a.s.follow(old, a.m)
     a.dots = a.m.density(a.s.side)

@@ -1,0 +1,151 @@
+namespace mesh
+/// Sound, closed, with its outside out.
+priv fn assert_block(o: Obj) { assert_sound(o); assert shape_closed(o); assert shape_volume(o) > 0.0 }
+priv fn form_all_edges(mut o: Obj) { o.select_none(); o.select_all(EDGES) }
+
+test "a box rounded all over" {
+    for n in 1..=6u32 {
+        let o: Obj = edit_cube()
+        form_all_edges(mut o)
+        o.round_edges(0.5, n)
+        assert_block(o)
+        // 6 sides, 12 strips and 8 corners.
+        assert o.f.len() == (6 + 12 * n + 8 * if n == 1 { 1 } else { n * n }).to_u64()
+        if n == 1 { continue }
+        // Every point lies on the round surface or on a side.
+        for v in o.v { let q: V3 = v3(std.f32.max(std.f32.abs(v.p.x) - 0.5, 0.0), std.f32.max(std.f32.abs(v.p.y - 1.0) - 0.5, 0.0), std.f32.max(std.f32.abs(v.p.z) - 0.5, 0.0)); assert std.f32.abs(q.len() - 0.5) < 0.035 }
+    }
+}
+test "one rounded edge, two, three, and a rim" {
+    for n in 2..=5u32 {
+        for k in 1..=3u64 {
+            let o: Obj = edit_cube()
+            let c: V3 = v3(1.0, 2.0, 1.0)
+            for i in 0..k { o.marks.push(edit_edge_at(o, c, c.with(i, if i == 1 { 0.0 } else { -1.0 }))) }
+            o.round_edges(0.4, n)
+            assert_block(o)
+            if k == 1 { assert std.f32.abs(shape_volume(o) - (8.0 - 2.0 * 0.16 * (1.0 - std.f32.PI / 4.0))) < 0.03 }
+        }
+        let o: Obj = edit_cube()
+        o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+        o.round_edges(0.4, n)
+        assert_block(o)
+        assert o.f.len() == (6 + 4 * n).to_u64()
+    }
+}
+test "round the edges of every ready-made shape" {
+    for o in [Obj.wedge(v3(1.0, 1.0, 1.0)), Obj.stairs(v3(1.0, 1.0, 1.0), 3), Obj.arch(v3(1.0, 1.0, 0.3), 8), Obj.cylinder(0.5, 1.0, 8), Obj.tube(0.5, 0.3, 1.0, 8), Obj.pyramid(v3(1.0, 1.0, 1.0)), Obj.cone(0.5, 1.0, 7)] {
+        for n in 1..=3u32 {
+            let p: Obj = o.clone()
+            p.pick_sharp(30.0)
+            assert p.marks.len() > 0
+            p.round_edges(0.03, n)
+            assert_block(p)
+            assert shape_volume(p) <= shape_volume(o) + 1e-4
+        }
+    }
+}
+test "bulge a side" {
+    for n in 2..=7u32 { for h in [0.3f32, -0.3] {
+        let o: Obj = edit_cube()
+        let f: u64 = edit_facing(o, v3(0.0, 1.0, 0.0))
+        o.f[f].sel = true
+        o.bulge(h, n)
+        assert_block(o)
+        assert edit_count(o) == (n * n).to_u64()
+        assert o.f.len() == (5 + n * n).to_u64()
+        assert (shape_volume(o) > 8.0) == (h > 0.0)
+        let (_, hi): (V3, V3) = o.bounds()
+        if h > 0.0 && n % 2 == 0 { assert shape_near(hi.y, 2.3) }
+    } }
+}
+test "bulge round ends, and faces next to each other" {
+    let o: Obj = Obj.cylinder(0.5, 1.0, 9)
+    for f in mut o.f { if f.c.len() > 4 { f.sel = true } }
+    o.bulge(0.2, 3)
+    assert_block(o)
+    let (lo, hi): (V3, V3) = o.bounds()
+    assert shape_near(hi.y - lo.y, 1.4)
+    let p: Obj = Obj.cylinder(0.5, 1.0, 6)
+    p.select_all(FACES)
+    p.bulge(0.05, 4)
+    assert_block(p)
+    let q: Obj = edit_cube()
+    q.select_all(FACES)
+    q.bulge(0.3, 4)
+    assert_block(q)
+    assert q.f.len() == 96
+}
+test "bulge keeps paint in place" {
+    let o: Obj = edit_grid(2)
+    edit_lay(mut o)
+    o.f[1].sel = true
+    o.bulge(0.0, 3)
+    assert_sound(o)
+    assert_laid(o)
+}
+test "copies in rows" {
+    let o: Obj = Obj.box(v3(1.0, 1.0, 1.0))
+    o.repeat([3, 1, 2], v3(1.5, 0.0, 2.0))
+    assert_block(o)
+    assert o.f.len() == 36 && shape_near(shape_volume(o), 6.0)
+    let (lo, hi): (V3, V3) = o.bounds()
+    assert shape_near(hi.x - lo.x, 4.0) && shape_near(hi.z - lo.z, 3.0)
+}
+test "cables, straight, bent and coiled" {
+    for c in [0u32, 1, 12] { for n in [3u32, 6] { for k in [1u32, 5] {
+        let o: Obj = Obj.cable(Wire { at: [V3 {}, v3(1.0, 0.0, 0.0), v3(1.0, 0.0, 1.0), v3(2.0, 0.5, 1.0)], sides: n, steps: k, coils: c })
+        assert_block(o)
+        assert o.wire.len() == 1
+        for v in o.v { let near: f32 = 1e9; for q in o.wire[0].line() { near = std.f32.min(near, q.dist(v.p)) }; assert near < 0.0171 }
+    } } }
+    // Points on one spot and going straight back are survived.
+    assert_sound(Obj.cable(Wire { at: [V3 {}, V3 {}] }))
+    assert_sound(Obj.cable(Wire { at: [V3 {}, v3(1.0, 0.0, 0.0), V3 {}, v3(1.0, 0.0, 0.0)], coils: 3 }))
+}
+test "a cable stays one while it is moved, and becomes a plain shape when its faces change" {
+    let o: Obj = Obj.cable(Wire { at: [V3 {}, v3(1.0, 0.0, 0.0)] })
+    o.transform(m4_move(v3(0.0, 2.0, 0.0)), false)
+    assert o.wire.len() == 1 && shape_near(o.wire[0].at[1].y, 2.0)
+    o.f[0].sel = true
+    o.extrude(0.01)
+    assert o.wire.len() == 0
+}
+test "sharp and soft edges" {
+    let o: Obj = edit_cube()
+    let e: u64 = edit_edge_at(o, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))
+    o.soft.push(e)
+    let p: Part = o.part()
+    // Two sides share two points now.
+    assert p.pos.len() / 3 == 22
+    o.soft = []
+    o.smooth = 180.0
+    assert o.part().pos.len() / 3 == 8
+    // A ring of sharp edges splits the top off.
+    let top: u64 = edit_facing(o, v3(0.0, 1.0, 0.0))
+    for i in 0..4u64 { o.sharp.push(edge_key(o.f[top].c[i].v, o.f[top].c[(i + 1) % 4].v)) }
+    assert o.part().pos.len() / 3 == 12
+    // The two halves of a split edge stay sharp.
+    o.select_all(FACES)
+    o.split()
+    assert o.sharp.len() == 8
+}
+test "a pushed face slides and shrinks" {
+    let o: Obj = edit_cube()
+    let f: u64 = edit_facing(o, v3(0.0, 0.0, -1.0))
+    o.f[f].sel = true
+    o.extrude(1.0)
+    o.push(0.0, 0.5)
+    assert_block(o)
+    assert shape_near(shape_volume(o), 8.0 + (4.0 + 1.0 + 2.0) / 3.0)
+}
+test "cables and shading come back from a file" {
+    let o: Obj = Obj.cable(Wire { at: [V3 {}, v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0)], coils: 3 })
+    o.sharp.push(edge_key(0, 1))
+    let m: Model = Model { objs: [o] }
+    let b: Vec<u8> = []
+    m.write(mut b)
+    let at: u64 = 0
+    let r: Model = Model.read(b, mut at) catch { _ => Model {} }
+    assert r.objs.len() == 1 && r.objs[0].wire.len() == 1 && r.objs[0].wire[0].coils == 3 && r.objs[0].wire[0].at.len() == 3 && r.objs[0].sharp.len() == 1
+}

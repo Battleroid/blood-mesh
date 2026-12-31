@@ -6,8 +6,11 @@ namespace mesh
 pub struct Face { pub c: Vec<Corner>, pub sel: bool = false, pub mapped: bool = false, pub island: u32 = 0 }
 @derive(Copy) pub struct Vert { pub p: V3, pub sel: bool = false }
 /// `marks`: selected edges, `cuts`: edges the texture is cut along, both as `edge_key`.
+/// `sharp`, `soft`: edges that never or always share their shading, whatever `smooth` says. `wire`: what a cable is made from, as long as nothing else changed it.
 /// `smooth`: degrees up to which neighboring faces share their shading. 0 is flat.
 /// `mirror`: 0 none, 1 x, 2 y, 3 z. The other half is only made when the shape is drawn or saved.
+/// A cable through points. `coils`: how many times it winds around that way, `wide` across. `steps`: pieces between two points.
+pub struct Wire { pub at: Vec<V3> = [], pub thick: f32 = 0.02, pub sides: u32 = 6, pub steps: u32 = 4, pub coils: u32 = 0, pub wide: f32 = 0.08 }
 pub struct Obj {
     pub id: u32
     pub name: str
@@ -15,6 +18,9 @@ pub struct Obj {
     pub f: Vec<Face> = []
     pub marks: Vec<u64> = []
     pub cuts: Vec<u64> = []
+    pub sharp: Vec<u64> = []
+    pub soft: Vec<u64> = []
+    pub wire: Vec<Wire> = []
     pub hidden: bool = false
     pub locked: bool = false
     pub sel: bool = false

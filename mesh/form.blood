@@ -1,0 +1,195 @@
+namespace mesh
+// Bigger steps that build on `edit.blood`: bulged faces, copies in rows, cables.
+
+/// Fills each selected face with a finer one that bulges out by `height`, or in when it is below 0. Its outline stays where it is.
+/// Quads become `steps` by `steps` pieces, others rings around the middle. The pieces stay selected.
+pub fn Obj.bulge(mut o: Obj, height: f32, steps: u32) {
+    edit_ready(mut o)
+    if !edit_any_face(o) { return }
+    let n: u32 = std.num.clamp(steps, 2, 16)
+    let h: f32 = edit_num(height)
+    let at: Vec<f32> = []
+    for i in 1..n { at.push(i.to_f32() / n.to_f32()) }
+    let q: EditSeams = edit_seams(o, n - 1)
+    for f in 0..o.f.len() {
+        if !o.f[f].sel || o.f[f].c.len() != 4 { continue }
+        for c in 0..4u64 { edit_seam(mut o, mut q, o.f[f].c[c].v, o.f[f].c[(c + 1) % 4].v, at) }
+    }
+    edit_seam_cuts(mut o, q)
+    let faces: Vec<Face> = []
+    let k: u64 = n.to_u64()
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { faces.push(edit_face(o.f[f], edit_outline(o, q, f))); continue }
+        let up: V3 = o.normal(f)
+        let c: Vec<Corner> = if o.f[f].c.len() == 4 { o.f[f].c.clone() } else { edit_outline(o, q, f) }
+        if o.f[f].c.len() != 4 {
+            let mid: V3 = o.middle(f)
+            let uv: V2 = V2 {}
+            for x in c { uv = uv.add(x.uv.scale(1.0 / c.len().to_f32())) }
+            let last: Vec<Corner> = c.clone()
+            for r in 1..k {
+                let s: f32 = 1.0 - r.to_f32() / k.to_f32()
+                let ring: Vec<Corner> = []
+                for x in c { ring.push(Corner { v: edit_vert(mut o, mid.lerp(o.pos(x.v), s).along(up, h * (1.0 - s * s))), uv: uv.lerp(x.uv, s) }) }
+                for i in 0..c.len() { let j: u64 = (i + 1) % c.len(); faces.push(edit_face(o.f[f], [last[i], last[j], ring[j], ring[i]])) }
+                last = ring
+            }
+            let top: Corner = Corner { v: edit_vert(mut o, mid.along(up, h)), uv }
+            for i in 0..c.len() { faces.push(edit_face(o.f[f], [last[i], last[(i + 1) % c.len()], top])) }
+            continue
+        }
+        // Rows from the first side to the one across.
+        let side: Vec<Vec<Corner>> = []
+        for i in 0..4u64 { let s: Vec<Corner> = [c[i]]; s.append_copy(edit_between(o, q, f, i)); s.push(c[(i + 1) % 4]); side.push(s) }
+        let rows: Vec<Vec<Corner>> = []
+        for y in 0..=k {
+            let row: Vec<Corner> = []
+            let v: f32 = y.to_f32() / k.to_f32()
+            for x in 0..=k {
+                let u: f32 = x.to_f32() / k.to_f32()
+                if y == 0 { row.push(side[0][x]) } else if y == k { row.push(side[2][k - x]) } else if x == 0 { row.push(side[3][k - y]) } else if x == k { row.push(side[1][y]) }
+                else {
+                    let p: V3 = o.pos(c[0].v).lerp(o.pos(c[1].v), u).lerp(o.pos(c[3].v).lerp(o.pos(c[2].v), u), v)
+                    row.push(Corner { v: edit_vert(mut o, p.along(up, h * 16.0 * u * (1.0 - u) * v * (1.0 - v))), uv: c[0].uv.lerp(c[1].uv, u).lerp(c[3].uv.lerp(c[2].uv, u), v) })
+                }
+            }
+            rows.push(row)
+        }
+        for y in 0..k { for x in 0..k { faces.push(edit_face(o.f[f], [rows[y][x], rows[y][x + 1], rows[y + 1][x + 1], rows[y + 1][x]])) } }
+    }
+    o.f = faces
+    edit_faces_only(mut o)
+    o.tidy()
+}
+/// Copies of the whole object in rows along x, y and z, all in this object. `gap`: the way from one to the next.
+pub fn Obj.repeat(mut o: Obj, many: [u32; 3], gap: V3) {
+    edit_ready(mut o)
+    let one: Obj = edit_part(o, o.name, false)
+    let first: bool = true
+    for z in 0..std.num.clamp(many[2], 1, 64) { for y in 0..std.num.clamp(many[1], 1, 64) { for x in 0..std.num.clamp(many[0], 1, 64) {
+        if first { first = false; continue }
+        if o.f.len() > 60000 { break }
+        let c: Obj = one.clone()
+        let d: V3 = v3(gap.x * x.to_f32(), gap.y * y.to_f32(), gap.z * z.to_f32())
+        for v in mut c.v { v.p = edit_point(v.p.add(d)) }
+        edit_append(mut o, c)
+    } } }
+    o.tidy()
+}
+/// Slides what is selected along the way its faces look, and makes it `size` times as big around its middle.
+pub fn Obj.push(mut o: Obj, dist: f32, size: f32) {
+    let (n, mid, all): (V3, V3, f32) = (V3 {}, V3 {}, 0.0)
+    for f in 0..o.f.len() { if o.f[f].sel { let a: V3 = o.area2(f); n = n.add(a); mid = mid.along(o.middle(f), a.len()); all += a.len() } }
+    if all <= 1e-20 { return }
+    mid = mid.scale(1.0 / all)
+    let d: V3 = n.unit().scale(edit_num(dist))
+    let s: f32 = std.f32.clamp(edit_num(size), 0.001, 1000.0)
+    o.transform(m4_scale(v3(s, s, s), mid), true)
+    o.slide(d)
+}
+/// Edges where faces meet at more than `degrees`, or none do, become the selected ones.
+pub fn Obj.pick_sharp(mut o: Obj, degrees: f32) {
+    let t: Topo = Topo.make(o)
+    let lim: f32 = std.f32.cos(degrees * std.f32.PI / 180.0)
+    o.select_none()
+    for e in 0..t.e.len() { let x: Edge = t.e[e]; if edit_good(o, t, e) && o.normal(x.f0.to_u64()).dot(o.normal(x.f1.to_u64())) < lim { o.marks.push(edge_key(x.a, x.b)) } }
+    o.marks = edit_sorted(o.marks.clone())
+}
+
+// ---- Cables ----
+
+/// A place on a soft curve through `p`, at `t` between point `i` and the next.
+priv fn form_curve(p: [V3], i: u64, t: f32) -> V3 {
+    let k: u64 = p.len()
+    let (b, c): (V3, V3) = (p[i], p[i + 1])
+    let a: V3 = if i > 0 { p[i - 1] } else { b.lerp(c, -1.0) }
+    let d: V3 = if i + 2 < k { p[i + 2] } else { c.lerp(b, -1.0) }
+    // Slopes in proportion to how far apart the points are, so close ones make no loops.
+    let (ab, bc, cd): (f32, f32, f32) = (std.f32.max(a.dist(b), 1e-6), std.f32.max(b.dist(c), 1e-6), std.f32.max(c.dist(d), 1e-6))
+    let m0: V3 = b.sub(a).scale(1.0 / ab).lerp(c.sub(b).scale(1.0 / bc), ab / (ab + bc)).scale(bc)
+    let m1: V3 = c.sub(b).scale(1.0 / bc).lerp(d.sub(c).scale(1.0 / cd), bc / (bc + cd)).scale(bc)
+    let (t2, t3): (f32, f32) = (t * t, t * t * t)
+    b.scale(2.0 * t3 - 3.0 * t2 + 1.0).along(m0, t3 - 2.0 * t2 + t).along(c, 3.0 * t2 - 2.0 * t3).along(m1, t3 - t2)
+}
+/// The middle line of a cable, coils and all.
+pub fn Wire.line(w: Wire) -> Vec<V3> {
+    let way: Vec<V3> = []
+    if w.at.len() < 2 { return way }
+    let n: u32 = std.num.clamp(w.steps, 1, 16)
+    for i in 0..w.at.len() - 1 { for s in 0..n { way.push(form_curve(w.at, i, s.to_f32() / n.to_f32())) } }
+    way.push(w.at[w.at.len() - 1])
+    if w.coils == 0 { return way }
+    let far: Vec<f32> = [0.0]
+    for i in 1..way.len() { far.push(far[i - 1] + way[i].dist(way[i - 1])) }
+    let long: f32 = far[far.len() - 1]
+    if long < 1e-6 { return way }
+    let frames: Vec<(V3, V3)> = form_frames(way)
+    let r: Vec<V3> = [way[0]]
+    // Straight for a little at both ends. 6 points for each time around.
+    let many: u32 = w.coils * 6
+    let i: u64 = 0
+    for k in 0..=many {
+        let t: f32 = k.to_f32() / many.to_f32()
+        let d: f32 = long * (0.08 + 0.84 * t)
+        while i + 2 < far.len() && far[i + 1] < d { i += 1 }
+        let f: f32 = std.f32.clamp((d - far[i]) / std.f32.max(far[i + 1] - far[i], 1e-9), 0.0, 1.0)
+        let p: V3 = way[i].lerp(way[i + 1], f)
+        let x: V3 = frames[i].0.lerp(frames[i + 1].0, f).unit()
+        let y: V3 = frames[i].1.lerp(frames[i + 1].1, f).unit()
+        let (sn, cs): (f32, f32) = std.f32.sin_cos(t * w.coils.to_f32() * std.f32.TAU)
+        r.push(p.along(x, cs * w.wide * 0.5).along(y, sn * w.wide * 0.5))
+    }
+    r.push(way[way.len() - 1])
+    r
+}
+/// Two directions across the line at each of its points, turning as little as they can.
+priv fn form_frames(p: [V3]) -> Vec<(V3, V3)> {
+    let r: Vec<(V3, V3)> = []
+    let k: u64 = p.len()
+    let x: V3 = V3 {}
+    for i in 0..k {
+        let a: V3 = if i > 0 { p[i].sub(p[i - 1]).unit() } else { V3 {} }
+        let b: V3 = if i + 1 < k { p[i + 1].sub(p[i]).unit() } else { V3 {} }
+        let t: V3 = a.add(b).unit()
+        if t.len() < 0.5 { t = if a.len() > 0.5 { a } else { v3(1.0, 0.0, 0.0) } }
+        x = if i == 0 { t.side() } else { x.along(t, -x.dot(t)).unit() }
+        if x.len() < 0.5 { x = t.side() }
+        r.push((x, t.cross(x)))
+    }
+    r
+}
+/// The cable as a shape: rings along its line, closed at both ends.
+pub fn Obj.cable(move w: Wire) -> Obj {
+    let o: Obj = Obj { id: 1, name: "Cable", smooth: 60.0 }
+    let line: Vec<V3> = w.line()
+    let r: f32 = std.f32.max(edit_num(w.thick) * 0.5, 0.0001)
+    let n: u32 = std.num.clamp(w.sides, 3, 32)
+    // Points on top of each other make no ring.
+    let p: Vec<V3> = []
+    for q in line { if p.len() == 0 || p[p.len() - 1].dist(q) > r * 0.02 { p.push(q) } }
+    if p.len() < 2 { p = [V3 {}, v3(r, 0.0, 0.0)] }
+    let f: Vec<(V3, V3)> = form_frames(p)
+    for i in 0..p.len() {
+        // Wider across a bend, so the cable stays as thick as it is.
+        let a: V3 = if i > 0 { p[i].sub(p[i - 1]).unit() } else { V3 {} }
+        let b: V3 = if i + 1 < p.len() { p[i + 1].sub(p[i]).unit() } else { V3 {} }
+        let turn: V3 = b.sub(a)
+        let wide: f32 = if i > 0 && i + 1 < p.len() { std.f32.min(2.0 / std.f32.max(a.add(b).len(), 0.5), 1.6) } else { 1.0 }
+        let out: V3 = turn.unit()
+        for s in 0..n {
+            let (sn, cs): (f32, f32) = std.f32.sin_cos(s.to_f32() / n.to_f32() * std.f32.TAU)
+            let d: V3 = f[i].0.scale(cs).along(f[i].1, sn)
+            if wide > 1.001 { d = d.along(out, d.dot(out) * (wide - 1.0)) }
+            let _ = edit_vert(mut o, p[i].along(d, r))
+        }
+    }
+    for i in 0..(p.len() - 1).to_u32() { for s in 0..n { let t: u32 = (s + 1) % n; edit_wall(mut o, [i * n + s, i * n + t, i * n + n + t, i * n + n + s], false) } }
+    let (c0, c1): (Vec<u32>, Vec<u32>) = ([], [])
+    let last: u32 = (p.len() - 1).to_u32() * n
+    for s in 0..n { c0.push(n - 1 - s); c1.push(last + s) }
+    edit_wall(mut o, c0, false)
+    edit_wall(mut o, c1, false)
+    o.pivot = w.at[0].lerp(w.at[w.at.len() - 1], 0.5)
+    o.wire = [w]
+    o
+}

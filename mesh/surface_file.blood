@@ -129,7 +129,15 @@ pub fn Model.write(m: Model, mut out: Vec<u8>) {
             sfile_int(mut b, f.island)
             for c in f.c { sfile_int(mut b, c.v); sfile_real(mut b, c.uv.x); sfile_real(mut b, c.uv.y) }
         }
-        for k in [o.marks.view_of(), o.cuts.view_of()] { sfile_int(mut b, k.len().to_u32()); for e in k { sfile_int(mut b, e.to_u32()); sfile_int(mut b, (e >> 32).to_u32()) } }
+        for k in [o.marks.view_of(), o.cuts.view_of(), o.sharp.view_of(), o.soft.view_of()] { sfile_int(mut b, k.len().to_u32()); for e in k { sfile_int(mut b, e.to_u32()); sfile_int(mut b, (e >> 32).to_u32()) } }
+        b.push(o.wire.len().to_u8())
+        for w in o.wire {
+            sfile_int(mut b, w.at.len().to_u32())
+            for q in w.at { sfile_at(mut b, q) }
+            sfile_real(mut b, w.thick)
+            sfile_real(mut b, w.wide)
+            for x in [w.sides, w.steps, w.coils] { sfile_int(mut b, x) }
+        }
         pack.clear()
         sfile_pack(mut pack, b)
         sfile_chunk(mut out, "OBJT", pack)
@@ -391,14 +399,27 @@ priv fn sfile_shape(b: [u8]) -> Obj fails { FileError } {
         }
         o.f.push(move f)
     }
-    for e in 0..2u64 {
+    for e in 0..4u64 {
         let w: u64 = sfile_get(b, mut c, 0).to_u64()
         if w > (c.end - c.at) / 8 { fail sfile_no("A shape in the file is damaged.") }
         for _ in 0..w {
             let lo: u32 = sfile_get(b, mut c, 0)
             let key: u64 = (sfile_get(b, mut c, 0).to_u64() << 32) | lo.to_u64()
-            if e == 0 { o.marks.push(key) } else { o.cuts.push(key) }
+            if e == 0 { o.marks.push(key) } else if e == 1 { o.cuts.push(key) } else if e == 2 { o.sharp.push(key) } else { o.soft.push(key) }
         }
+    }
+    // Files from before there were cables end here.
+    if sfile_byte(b, mut c, 0) == 1 {
+        let n: u64 = sfile_get(b, mut c, 0).to_u64()
+        if n > (c.end - c.at) / 12 { fail sfile_no("A shape in the file is damaged.") }
+        let w: Wire = Wire {}
+        for _ in 0..n { w.at.push(sfile_point(b, mut c)) }
+        w.thick = std.f32.clamp(sfile_num(b, mut c, 0.02), 0.0001, 100.0)
+        w.wide = std.f32.clamp(sfile_num(b, mut c, 0.08), 0.0, 100.0)
+        w.sides = std.num.clamp(sfile_get(b, mut c, 6), 3, 32)
+        w.steps = std.num.clamp(sfile_get(b, mut c, 4), 1, 16)
+        w.coils = std.num.clamp(sfile_get(b, mut c, 0), 0, 200)
+        if n >= 2 && n <= 64 { o.wire.push(w) }
     }
     if o.check().is_some() { o.tidy(); if o.check().is_some() { fail sfile_no("A shape in the file is damaged.") } }
     o

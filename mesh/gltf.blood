@@ -30,6 +30,30 @@ priv fn gltf_angle(a: V3, b: V3, c: V3, n: V3) -> f32 {
 }
 priv fn gltf_put3(mut to: Vec<f32>, a: V3) { for k in 0..3u64 { let x: f32 = a.at(k); to.push(if std.f32.is_finite(x) { x + 0.0 } else { 0.0 }) } }
 
+/// A number for each corner. Corners at one point with the same number share their shading.
+priv fn gltf_shared(o: Obj, dir: Vec<V3>, lim: f32) -> Vec<u32> {
+    let t: Topo = Topo.make(o)
+    let g: Vec<u32> = []
+    for i in 0..t.of.len() { g.push(i.to_u32()) }
+    let (sharp, soft): (Set<u64>, Set<u64>) = (Set.new(), Set.new())
+    for k in o.sharp { let _ = sharp.insert(k) }
+    for k in o.soft { let _ = soft.insert(k) }
+    for e in t.e {
+        let (f, h): (u64, u64) = (e.f0.to_u64(), e.f1.to_u64())
+        if e.n != 2 || f == h || o.f[h].c[e.c1.to_u64()].v != e.b { continue }
+        let key: u64 = edge_key(e.a, e.b)
+        if sharp.contains(key) || !(soft.contains(key) || (o.smooth > 0.0 && dir[f].dot(dir[h]) >= lim)) { continue }
+        let (a, b): (u64, u64) = (t.first[f].to_u64(), t.first[h].to_u64())
+        let (j, k): (u64, u64) = (o.f[f].c.len(), o.f[h].c.len())
+        for (x, y) in [(a + e.c0.to_u64(), b + (e.c1.to_u64() + 1) % k), (a + (e.c0.to_u64() + 1) % j, b + e.c1.to_u64())] {
+            let (x, y): (u64, u64) = (gltf_root(g, x), gltf_root(g, y))
+            if x < y { g[y] = x.to_u32() } else { g[x] = y.to_u32() }
+        }
+    }
+    for i in 0..g.len() { g[i] = gltf_root(g, i).to_u32() }
+    g
+}
+priv fn gltf_root(g: Vec<u32>, i: u64) -> u64 { let r: u64 = i; while g[r].to_u64() != r { r = g[r].to_u64() }; r }
 /// The object as triangles. Points are split where the texture place or the shading differs. The mirrored half is made here.
 pub fn Obj.part(o: Obj) -> Part {
     let p: Part = Part { name: o.name.clone(), pivot: o.pivot, pos: [], nor: [], tan: [], uv: [], idx: [] }
@@ -42,17 +66,23 @@ pub fn Obj.part(o: Obj) -> Part {
     let turn: Vec<f32> = []
     for f in 0..o.f.len() {
         let n: V3 = o.normal(f)
+        let area: f32 = o.area2(f).len()
         dir.push(n)
         let k: u64 = o.f[f].c.len()
         for c in 0..k {
             let v: u64 = o.f[f].c[c].v.to_u64()
-            turn.push(gltf_angle(o.v[v].p, o.pos(o.f[f].c[(c + 1) % k].v), o.pos(o.f[f].c[(c + k - 1) % k].v), n))
+            // Big faces count for more, so flat sides next to rounded edges stay flat.
+            turn.push(gltf_angle(o.v[v].p, o.pos(o.f[f].c[(c + 1) % k].v), o.pos(o.f[f].c[(c + k - 1) % k].v), n) * (area + 1e-12))
             of.push(f.to_u32())
             next.push(head[v])
             head[v] = (next.len() - 1).to_u32()
         }
     }
     let lim: f32 = std.f32.cos(std.f32.clamp(o.smooth, 0.0, 180.0) * std.f32.PI / 180.0) - 1e-4
+    // Where single edges are sharp or soft: which corners at a point share their shading.
+    let marked: bool = o.sharp.len() + o.soft.len() > 0
+    let group: Vec<u32> = if marked { gltf_shared(o, dir, lim) } else { [] }
+    let first: u64 = 0
     // Finished points, chained the same way, and the texture's direction added up at each.
     let made: Vec<u32> = Vec.filled(o.v.len(), GLTF_NONE)
     let also: Vec<u32> = []
@@ -64,15 +94,18 @@ pub fn Obj.part(o: Obj) -> Part {
         let me: V3 = dir[f]
         let real: bool = me.dot(me) > 0.5
         shade.clear()
-        for c in o.f[f].c {
+        let mine: u64 = first
+        first += o.f[f].c.len()
+        for q in 0..o.f[f].c.len() {
+            let c: Corner = o.f[f].c[q]
             let s: V3 = me
-            if o.smooth > 0.0 || !real {
+            if o.smooth > 0.0 || !real || marked {
                 s = V3 {}
                 let i: u32 = head[c.v.to_u64()]
                 while i != GLTF_NONE {
                     let n: V3 = dir[of[i.to_u64()].to_u64()]
                     let w: f32 = turn[i.to_u64()]
-                    if !real || n.dot(me) >= lim { s = s.along(n, w) }
+                    if !real || (if marked { group[i.to_u64()] == group[mine + q] } else { n.dot(me) >= lim }) { s = s.along(n, w) }
                     i = next[i.to_u64()]
                 }
                 s = s.unit()

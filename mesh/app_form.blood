@@ -1,0 +1,208 @@
+namespace mesh
+// Steps that can still be adjusted after they were done, shapes set on a face, and cables.
+
+pub const OP_EXTRUDE: u8 = 1
+pub const OP_INSET: u8 = 2
+pub const OP_BEVEL: u8 = 3
+pub const OP_ROUND: u8 = 4
+pub const OP_BULGE: u8 = 5
+pub const OP_REPEAT: u8 = 6
+const OP_NAMES: [str; 7] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bulge", "Repeat"]
+
+/// Does the step on everything that is picked.
+priv fn Fresh.run(k: Fresh, mut m: Model) {
+    for o in mut m.objs {
+        if o.hidden || o.locked { continue }
+        let round: bool = false
+        match k.op {
+            OP_EXTRUDE => { if edit_any_face(o) { o.extrude(k.a); if k.b != 1.0 { o.push(0.0, k.b) } } }
+            OP_INSET => { if edit_any_face(o) { o.inset(k.a); if k.b != 0.0 { o.push(-k.b, 1.0) } } }
+            OP_BEVEL => { if edit_any_face(o) || o.marks.len() > 0 { o.round_edges(k.a, k.n); round = k.n > 1 } }
+            OP_ROUND => { if o.sel { o.pick_sharp(30.0); o.round_edges(k.a, k.n); o.select_none(); round = k.n > 1 } }
+            OP_BULGE => { if edit_any_face(o) { o.bulge(k.a, k.n); round = true } }
+            OP_REPEAT => { if o.sel { o.repeat(k.many, k.gap); o.select_none() } }
+            _ => {}
+        }
+        if round && o.smooth == 0.0 { o.smooth = 50.0 }
+    }
+}
+/// Starts a step that has a panel of its own.
+pub fn App.step_now(mut a: App, k: Fresh) {
+    let was: Model = a.m.clone()
+    k.run(mut a.m)
+    a.fix()
+    a.did_shape(OP_NAMES[std.num.min(k.op.to_u64(), 6)], was)
+    a.fresh = k
+}
+/// The numbers of the step that was just done. Changing one does the step again.
+pub fn App.step_panel(mut a: App) {
+    let k: Fresh = a.fresh
+    let n: u64 = a.undo.len()
+    if n == 0 || a.undo[n - 1].shape.len() == 0 || a.undo[n - 1].kept.len() > 0 { a.fresh = Fresh {}; return }
+    a.u.push_id(78)
+    let open: bool = a.u.heading(OP_NAMES[std.num.min(k.op.to_u64(), 6)])
+    a.u.pop_id()
+    if !open { return }
+    let g: f32 = a.step()
+    let c: Change = Change {}
+    if k.op == OP_EXTRUDE {
+        a.u.split(2)
+        c = a.u.number("Distance", mut k.a, step: g, drag: g * 0.1, digits: 3)
+        let s: f32 = k.b * 100.0
+        c = c.or(a.u.number("End size", mut s, lo: 1.0, hi: 1000.0, step: 5.0, drag: 1.0, digits: 0, unit: "%"))
+        k.b = s * 0.01
+    } else if k.op == OP_INSET {
+        a.u.split(2)
+        c = a.u.number("Width", mut k.a, lo: 0.0, hi: 1000.0, step: g * 0.5, drag: g * 0.05, digits: 3)
+        c = c.or(a.u.number("Depth", mut k.b, step: g * 0.5, drag: g * 0.05, digits: 3))
+    } else if k.op == OP_REPEAT {
+        for j in 0..3u64 {
+            a.u.split(2)
+            let s: f32 = k.many[j].to_f32()
+            c = c.or(a.u.number(["Along X", "Along Y", "Along Z"][j], mut s, lo: 1.0, hi: 64.0, step: 1.0, drag: 0.1, digits: 0))
+            k.many[j] = std.f32.round(s).to_u32()
+            let d: f32 = k.gap.at(j)
+            c = c.or(a.u.number(["Step X", "Step Y", "Step Z"][j], mut d, step: g, drag: g * 0.1, digits: 3))
+            k.gap = k.gap.with(j, d)
+        }
+    } else {
+        c = a.u.number(if k.op == OP_BULGE { "Height" } else { "Width" }, mut k.a, lo: if k.op == OP_BULGE { -1000.0 } else { 0.0 }, hi: 1000.0, step: g * 0.5, drag: g * 0.05, digits: 3)
+        let s: f32 = k.n.to_f32()
+        c = c.or(a.u.slider("Steps", mut s, lo: if k.op == OP_BULGE { 2.0 } else { 1.0 }, hi: if k.op == OP_BULGE { 12.0 } else { 8.0 }, step: 1.0, reset: if k.op == OP_BULGE { 4.0 } else { 1.0 }))
+        k.n = std.f32.round(s).to_u32()
+        if k.op == OP_BEVEL { a.rounds = k.n }
+    }
+    if !c.live && !c.done { return }
+    a.fresh = k
+    a.m = a.undo[n - 1].shape[0].clone()
+    k.run(mut a.m)
+    a.fix()
+    a.shape_changed()
+    a.touched()
+}
+
+// ---------- Shapes on a face ----------
+
+/// Where a new shape goes when faces are picked: standing on their middle, as big as fits well.
+pub fn App.stand_on(a: App, mut k: Fresh) -> bool {
+    if a.kind != FACES { return false }
+    let (n, mid, all): (V3, V3, f32) = (V3 {}, V3 {}, 0.0)
+    for o in a.m.objs { if o.hidden { continue }; for f in 0..o.f.len() { if o.f[f].sel { let q: V3 = o.area2(f); n = n.add(q); mid = mid.along(o.middle(f), q.len()); all += q.len() } } }
+    n = n.unit()
+    if all < 1e-12 || n.len() < 0.5 { return false }
+    k.at = mid.scale(1.0 / all)
+    k.up = n
+    k.across = if std.f32.abs(n.y) < 0.9 { v3(0.0, 1.0, 0.0).cross(n).unit() } else { v3(1.0, 0.0, 0.0).along(n, -n.x).unit() }
+    let z: V3 = k.across.cross(n)
+    let (lo, hi): (V2, V2) = (v2(1e9, 1e9), v2(-1e9, -1e9))
+    for o in a.m.objs { if o.hidden { continue }; for f in o.f { if f.sel { for c in f.c { let p: V3 = o.pos(c.v).sub(k.at); let q: V2 = v2(p.dot(k.across), p.dot(z)); lo = v2(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y)); hi = v2(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y)) } } } }
+    let s: f32 = std.f32.max(a.to_grid(std.f32.min(hi.x - lo.x, hi.y - lo.y) * 0.5), a.step())
+    k.size = k.size.scale(s)
+    k.wall *= s
+    true
+}
+/// Puts a shape made upright at the middle where it belongs.
+pub fn Fresh.place(k: Fresh, mut o: Obj, at: V3) {
+    let (x, y): (V3, V3) = (k.across, k.up)
+    let z: V3 = x.cross(y)
+    o.transform(M4 { m: [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, at.x, at.y, at.z, 1.0] }, false)
+}
+
+// ---------- Cables ----------
+
+/// The cable whose points show: the only object that is picked.
+pub fn App.wire_on(a: App) -> Option<u64> {
+    if a.mode != MODEL || a.kind != OBJECTS { return .None }
+    let r: Option<u64> = .None
+    for i in 0..a.m.objs.len() { if a.m.objs[i].sel { if r is .Some(_) { return .None }; r = .Some(i) } }
+    let .Some(i) = r else { return .None }
+    if a.m.objs[i].wire.len() == 0 || a.m.objs[i].hidden || a.m.objs[i].locked { .None } else { .Some(i) }
+}
+/// A new cable with a soft bend, on the ground beside what is there.
+pub fn App.add_cable(mut a: App) {
+    let was: Model = a.m.clone()
+    let (lo, hi): (V3, V3) = a.bounds(false)
+    let thick: f32 = 0.03
+    let at: V3 = v3(0.0, thick * 0.5, if a.m.objs.len() > 0 && hi.dist(lo) > 1e-5 { a.to_grid(hi.z + 0.25) } else { 0.0 })
+    let o: Obj = Obj.cable(Wire { at: [at.add(v3(-0.5, 0.0, 0.0)), at.add(v3(-0.2, 0.0, 0.15)), at.add(v3(0.2, 0.0, -0.1)), at.add(v3(0.5, 0.0, 0.0))], thick })
+    a.m.next += 1
+    o.id = a.m.next
+    o.name = a.free_name("Cable")
+    a.pick_none()
+    a.set_kind(OBJECTS)
+    o.sel = true
+    a.m.objs.push(o)
+    a.active = a.m.objs.len() - 1
+    a.wire_at = 0
+    a.did_shape("Add cable", was)
+}
+/// Makes the shape of a cable again after its numbers changed.
+pub fn App.wire_new(mut a: App, i: u64, move w: Wire) {
+    let o: Obj = Obj.cable(w)
+    let was: view Obj = a.m.objs[i]
+    o.id = was.id; o.name = was.name.clone(); o.sel = true; o.smooth = was.smooth; o.mirror = was.mirror
+    a.m.objs[i] = o
+    a.shape_changed()
+}
+/// The point of the cable under the mouse.
+pub fn App.wire_under(a: App, i: u64, at: V2) -> Option<u64> {
+    let .Some(q) = a.wire_on() else { return .None }
+    let best: f32 = 10.0
+    let r: Option<u64> = .None
+    for k in 0..a.m.objs[q].wire[0].at.len() { let (s, z): (V2, f32) = a.ports[i].spot(a.m.objs[q].wire[0].at[k]); let d: f32 = s.sub(at).len(); if z >= 0.0 && d < best { best = d; r = .Some(k) } }
+    r
+}
+pub fn App.wire_lines(mut a: App) {
+    let .Some(q) = a.wire_on() else { return }
+    for k in 0..a.m.objs[q].wire[0].at.len() { let p: V3 = a.m.objs[q].wire[0].at[k]; a.line(p, p, 11.0, TOP + SQUARE, if k == a.wire_at { 0xffffffff } else { 0x20c8d8ff }) }
+}
+pub fn App.wire_panel(mut a: App) {
+    let .Some(q) = a.wire_on() else { return }
+    if !a.u.heading("Cable") { return }
+    let w: Wire = a.m.objs[q].wire[0].clone()
+    let n: u64 = w.at.len()
+    a.wire_at = std.num.min(a.wire_at, n - 1)
+    let g: f32 = a.step()
+    let k: f32 = a.wire_at.to_f32() + 1.0
+    if a.u.slider("Point", mut k, lo: 1.0, hi: n.to_f32(), step: 1.0, reset: 1.0).live { a.wire_at = std.num.min(k.to_u64(), n) - 1 }
+    let i: u64 = a.wire_at
+    let p: V3 = w.at[i]
+    a.u.push_id(79)
+    a.u.split(3)
+    let c: Change = a.u.number("X", mut p.x, step: g, drag: g * 0.1, digits: 3)
+    c = c.or(a.u.number("Y", mut p.y, step: g, drag: g * 0.1, digits: 3))
+    c = c.or(a.u.number("Z", mut p.z, step: g, drag: g * 0.1, digits: 3))
+    a.u.pop_id()
+    w.at[i] = p
+    a.u.split(2, 26.0)
+    if a.u.button("Add point", icon: ICON_PLUS, off: n >= 64) {
+        // Halfway to the next one, or on from the end.
+        let was: Model = a.m.clone()
+        let to: V3 = if i + 1 < n { w.at[i].lerp(w.at[i + 1], 0.5) } else { w.at[i].along(w.at[i].sub(w.at[i - 1]), 1.0) }
+        let at: Vec<V3> = []
+        for j in 0..n { at.push(w.at[j]); if j == i { at.push(to) } }
+        w.at = at
+        a.wire_at = i + 1
+        a.wire_new(q, w)
+        a.did_shape("Add point", was)
+        return
+    }
+    if a.u.button("Remove point", icon: ICON_MINUS, off: n <= 2) {
+        let was: Model = a.m.clone()
+        let _ = try w.at.remove(i)
+        a.wire_at = std.num.min(i, n - 2)
+        a.wire_new(q, w)
+        a.did_shape("Remove point", was)
+        return
+    }
+    c = c.or(a.u.number("Thickness", mut w.thick, lo: 0.001, hi: 10.0, step: g * 0.25, drag: g * 0.02, digits: 3))
+    let (s, t, r): (f32, f32, f32) = (w.sides.to_f32(), w.steps.to_f32(), w.coils.to_f32())
+    c = c.or(a.u.slider("Sides", mut s, lo: 3.0, hi: 16.0, step: 1.0, reset: 6.0))
+    c = c.or(a.u.slider("Steps", mut t, lo: 1.0, hi: 12.0, step: 1.0, reset: 4.0))
+    c = c.or(a.u.slider("Coils", mut r, lo: 0.0, hi: 60.0, step: 1.0, reset: 0.0))
+    if w.coils > 0 { c = c.or(a.u.number("Coil width", mut w.wide, lo: 0.0, hi: 10.0, step: g * 0.5, drag: g * 0.05, digits: 3)) }
+    w.sides = std.f32.round(s).to_u32(); w.steps = std.f32.round(t).to_u32(); w.coils = std.f32.round(r).to_u32()
+    if c.start || (c.live && a.held_shape.len() == 0) { a.held_shape = [a.m.clone()] }
+    if c.live { a.wire_new(q, w) }
+    if c.done { a.end_shape("Cable") }
+}

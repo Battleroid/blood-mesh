@@ -143,6 +143,9 @@ pub fn Obj.tidy(mut o: Obj) {
     }
     o.marks = edit_rekey(o.marks, to, edges)
     o.cuts = edit_rekey(o.cuts, to, edges)
+    o.sharp = edit_rekey(o.sharp, to, edges)
+    o.soft = edit_rekey(o.soft, to, edges)
+    o.wire = []
 }
 priv fn edit_rekey(keys: Vec<u64>, to: Vec<u32>, edges: Set<u64>) -> Vec<u64> {
     let r: Vec<u64> = []
@@ -499,7 +502,11 @@ priv fn edit_lift(mut o: Obj, t: Topo, solid: bool) -> EditLift {
             }
             o.f[f].c[c].v = num[r]
         }
-        for c in 0..k { if cut.contains(edge_key(was[c].v, was[(c + 1) % k].v)) { o.cuts.push(edge_key(o.f[f].c[c].v, o.f[f].c[(c + 1) % k].v)) } }
+        for c in 0..k {
+            let (from, to): (u64, u64) = (edge_key(was[c].v, was[(c + 1) % k].v), edge_key(o.f[f].c[c].v, o.f[f].c[(c + 1) % k].v))
+            if cut.contains(from) { o.cuts.push(to) }
+            edit_same_shade(mut o, from, to)
+        }
     }
     l.backs = o.f.len()
     for b in backs { o.f.push(edit_face(b, b.c.clone())) }
@@ -603,6 +610,12 @@ pub fn Obj.inset(mut o: Obj, amount: f32) {
     o.tidy()
 }
 
+/// An edge that takes another's place shares its shading the same way.
+priv fn edit_same_shade(mut o: Obj, from: u64, to: u64) {
+    if from == to { return }
+    if o.sharp.contains(from) { o.sharp.push(to) }
+    if o.soft.contains(from) { o.soft.push(to) }
+}
 /// Which way an edge goes from the vertex of corner `id`: the edge that leaves it, or the one that arrives.
 priv fn edit_arm(o: Obj, t: Topo, w: EditWheel, id: u64, leaving: bool) -> V3 {
     let f: u64 = w.face[id].to_u64()
@@ -617,9 +630,85 @@ priv fn edit_side(o: Obj, t: Topo, side: Vec<u32>, f: u64, c: u64) -> u32 {
     let x: u32 = side[edit_id(o, t, f, c)]
     if x == EDIT_NONE { o.f[f].c[c % o.f[f].c.len()].v } else { x }
 }
+/// Points on the arcs across a rounded edge, one arc for each pair of ends. `from`: the end it starts at, `base`: its first point.
+@derive(Copy) priv struct EditArc { from: u32, base: u32 }
+priv struct EditArcs { at: Map<u64, EditArc>, steps: u32 }
+/// Makes the arc from `p` to `q`, bent toward `tip`. `bend`: cosine of the angle between the faces.
+priv fn edit_arc(mut o: Obj, mut a: EditArcs, p: u32, q: u32, tip: V3, bend: f32) {
+    if a.steps < 2 || p == q || a.at.contains(edge_key(p, q)) { return }
+    a.at.insert(edge_key(p, q), EditArc { from: p, base: o.v.len().to_u32() })
+    let turn: f32 = std.f32.acos(std.f32.clamp(bend, -0.999, 1.0))
+    let w: f32 = std.f32.cos(turn * 0.5)
+    let (x, y): (V3, V3) = (o.pos(p), o.pos(q))
+    for i in 1..a.steps {
+        let s: f32 = i.to_f32() / a.steps.to_f32() - 0.5
+        // Even steps along a circle.
+        let t: f32 = if turn < 0.01 { s + 0.5 } else { 0.5 + 0.5 * std.f32.tan(s * turn * 0.5) / std.f32.tan(turn * 0.25) }
+        let (k0, k1, k2): (f32, f32, f32) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t)
+        let _ = edit_vert(mut o, x.scale(k0).along(tip, k1).along(y, k2).scale(1.0 / (k0 + k1 + k2)))
+    }
+}
+/// The points between `p` and `q`, in that direction. Nothing if there is no arc.
+priv fn edit_arc_points(a: EditArcs, p: u32, q: u32) -> Vec<u32> {
+    let r: Vec<u32> = []
+    let .Some(k) = a.at.lookup(edge_key(p, q)) else { return r }
+    for i in 1..a.steps { r.push(k.base + if k.from == p { i - 1 } else { a.steps - 1 - i }) }
+    r
+}
+/// Closes the corner where rounded edges meet. `ring`: its corners in order.
+priv fn edit_arc_cap(mut o: Obj, a: EditArcs, ring: [u32]) {
+    let k: u64 = ring.len()
+    let n: u64 = a.steps.to_u64()
+    let sides: Vec<Vec<u32>> = []
+    let whole: bool = k == 3
+    for i in 0..k {
+        let (p, q): (u32, u32) = (ring[i], ring[(i + 1) % k])
+        let s: Vec<u32> = [p]
+        s.append_copy(edit_arc_points(a, p, q))
+        if s.len() < n { whole = false }
+        s.push(q)
+        sides.push(s)
+    }
+    if n < 2 { edit_wall(mut o, ring, true); return }
+    if whole {
+        // Rows from the first corner to the side across from it.
+        let last: Vec<u32> = [ring[0]]
+        for r in 1..=n {
+            let row: Vec<u32> = [sides[0][r]]
+            for c in 1..r {
+                if r == n { row.push(sides[1][c]); continue }
+                let f: f32 = n.to_f32()
+                let w: [f32; 3] = [(n - r).to_f32() / f, (r - c).to_f32() / f, c.to_f32() / f]
+                let p: V3 = V3 {}
+                for i in 0..3u64 { p = p.along(o.pos(ring[i]), w[i]) }
+                for i in 0..3u64 {
+                    let (u, v): (f32, f32) = (w[i], w[(i + 1) % 3])
+                    let t: f32 = v / (u + v)
+                    let at: f32 = t * f
+                    let j: u64 = std.num.min(at.to_u64(), n - 1)
+                    let on: V3 = o.pos(sides[i][j]).lerp(o.pos(sides[i][j + 1]), at - j.to_f32())
+                    p = p.along(on.sub(o.pos(ring[i]).lerp(o.pos(ring[(i + 1) % 3]), t)), std.f32.pow(u + v, 1.3))
+                }
+                row.push(edit_vert(mut o, p))
+            }
+            row.push(sides[2][n - r])
+            for c in 0..r { edit_wall(mut o, [last[c], row[c], row[c + 1]], true); if c + 1 < r { edit_wall(mut o, [last[c], row[c + 1], last[c + 1]], true) } }
+            last = row
+        }
+        return
+    }
+    let (mid, high): (V3, V3) = (V3 {}, V3 {})
+    let all: Vec<u32> = []
+    for s in sides { mid = mid.add(o.pos(s[0])); high = high.add(o.pos(s[s.len() / 2])); for i in 0..s.len() - 1 { all.push(s[i]) } }
+    mid = mid.scale(1.0 / k.to_f32())
+    let c: u32 = edit_vert(mut o, mid.along(high.scale(1.0 / k.to_f32()).sub(mid), 1.7))
+    for i in 0..all.len() { edit_wall(mut o, [c, all[i], all[(i + 1) % all.len()]], true) }
+}
 /// Replaces the selected edges with a flat strip of `width` cut off each side. With only faces selected, the edges around them.
+pub fn Obj.bevel(mut o: Obj, width: f32) { o.round_edges(width, 1) }
+/// Rounds the selected edges with `steps` strips. 1 is a flat bevel. With only faces selected, the edges around them.
 /// The new faces and the long edges of the strips are selected.
-pub fn Obj.bevel(mut o: Obj, width: f32) {
+pub fn Obj.round_edges(mut o: Obj, width: f32, steps: u32) {
     edit_ready(mut o)
     let want: f32 = edit_num(width)
     if want <= 0.0 { return }
@@ -643,6 +732,8 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
     let old: u64 = o.v.len()
     let way: Vec<V3> = []
     let caps: Vec<Vec<u32>> = []
+    let ends: Vec<Vec<u32>> = []
+    let many_at: Vec<u32> = Vec.filled(o.v.len(), 0)
     let done: Vec<bool> = Vec.filled(n, false)
     let touched: Vec<bool> = Vec.filled(o.f.len(), false)
     for id in 0..n {
@@ -657,6 +748,7 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
         let f: u64 = w.face[id].to_u64()
         let v: u32 = o.f[f].c[id - t.first[f].to_u64()].v
         for i in fan { touched[w.face[i].to_u64()] = true }
+        many_at[v.to_u64()] = many.to_u32()
         if !open && many == 1 {
             // The strip ends here: its two sides slide along the edges next to it.
             if k < 3 { continue }
@@ -674,7 +766,7 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
             inn_way[fan[1]] = r
             out[fan[k - 2]] = vl
             out_way[fan[k - 2]] = l
-            if k > 3 { caps.push([v, vr, vl]) }
+            if k > 3 { ends.push([v, vr, vl]) }
             continue
         }
         // Between two beveled edges all faces share one new vertex.
@@ -706,6 +798,7 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
     for f in 0..touched.len() { if touched[f] { faces.push(f) } }
     let d: f32 = std.f32.min(want, edit_room(o, t, faces, inn_way, out_way) * 0.99)
     for i in 0..way.len() { o.v[old + i].p = edit_point(o.v[old + i].p.along(way[i], d)) }
+    let arcs: EditArcs = EditArcs { at: Map.new(), steps: std.num.clamp(steps, 1, 16) }
     let walls: Vec<Vec<Corner>> = []
     let marks: Vec<u64> = []
     for e in 0..t.e.len() {
@@ -713,12 +806,26 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
         let x: Edge = t.e[e]
         let (f, c, g, h): (u64, u64, u64, u64) = (x.f0.to_u64(), x.c0.to_u64(), x.f1.to_u64(), x.c1.to_u64())
         let q: [u32; 4] = [edit_side(o, t, inn, f, c + 1), edit_side(o, t, out, f, c), edit_side(o, t, inn, g, h + 1), edit_side(o, t, out, g, h)]
-        edit_loops([Corner { v: q[0] }, Corner { v: q[1] }, Corner { v: q[2] }, Corner { v: q[3] }], mut walls)
+        let bend: f32 = o.normal(f).dot(o.normal(g))
+        for (i, p, r) in [(x.a, q[1], q[2]), (x.b, q[0], q[3])] {
+            let tip: V3 = o.pos(i)
+            // Where three or more meet, the arc stands straight across its edge.
+            if many_at[i.to_u64()] > 2 { let u: V3 = o.pos(x.b).sub(o.pos(x.a)).unit(); tip = tip.along(u, o.pos(p).lerp(o.pos(r), 0.5).sub(tip).dot(u)) }
+            edit_arc(mut o, mut arcs, p, r, tip, bend)
+        }
+        let near: Vec<u32> = [q[1]]
+        let far: Vec<u32> = [q[0]]
+        if q[1] == q[2] { for _ in 1..arcs.steps { near.push(q[1]) } } else { near.append_copy(edit_arc_points(arcs, q[1], q[2])) }
+        if q[0] == q[3] { for _ in 1..arcs.steps { far.push(q[0]) } } else { far.append_copy(edit_arc_points(arcs, q[0], q[3])) }
+        near.push(q[2])
+        far.push(q[3])
+        for i in 0..near.len() - 1 { edit_loops([Corner { v: far[i] }, Corner { v: near[i] }, Corner { v: near[i + 1] }, Corner { v: far[i + 1] }], mut walls) }
         marks.push(edge_key(q[0], q[1]))
         marks.push(edge_key(q[2], q[3]))
     }
     let cut: Set<u64> = edit_set(o.cuts)
     let cuts: Vec<u64> = []
+    let shades: Vec<(u64, u64)> = []
     let fresh: Vec<Vec<Corner>> = []
     for f in faces {
         let k: u64 = o.f[f].c.len()
@@ -730,8 +837,10 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
             let a: u32 = edit_side(o, t, inn, f, c)
             let b: u32 = edit_side(o, t, out, f, c)
             r.push(Corner { v: a, uv: if a == was.v { was.uv } else { edit_uv(o, f, tris, o.pos(a)) } })
+            for v in edit_arc_points(arcs, a, b) { r.push(Corner { v, uv: edit_uv(o, f, tris, o.pos(v)) }) }
             if b != a { r.push(Corner { v: b, uv: if b == was.v { was.uv } else { edit_uv(o, f, tris, o.pos(b)) } }) }
             let e: u64 = t.edge(f, c)
+            if !hot[e] { shades.push((edge_key(was.v, o.f[f].c[(c + 1) % k].v), edge_key(b, edit_side(o, t, inn, f, c + 1)))) }
             // A cut that runs along a strip stays on one side of it.
             if cut.contains(edge_key(was.v, o.f[f].c[(c + 1) % k].v)) && (!hot[e] || t.e[e].f0.to_u64() == f) { cuts.push(edge_key(b, edit_side(o, t, inn, f, c + 1))) }
         }
@@ -739,9 +848,11 @@ pub fn Obj.bevel(mut o: Obj, width: f32) {
     }
     for i in 0..faces.len() { o.f[faces[i]].c = fresh[i].clone() }
     o.cuts.append_copy(cuts)
+    for (x, y) in shades { edit_same_shade(mut o, x, y) }
     o.select_none()
     for q in walls { o.f.push(Face { c: q.clone(), sel: true }) }
-    for q in caps { edit_wall(mut o, q, true) }
+    for q in caps { edit_arc_cap(mut o, arcs, q) }
+    for q in ends { let r: Vec<u32> = [q[0], q[1]]; r.append_copy(edit_arc_points(arcs, q[1], q[2])); r.push(q[2]); edit_wall(mut o, r, true) }
     o.marks = marks
     o.tidy()
 }
@@ -776,14 +887,19 @@ priv fn edit_outline(o: Obj, q: EditSeams, f: u64) -> Vec<Corner> {
     for c in 0..o.f[f].c.len() { r.push(o.f[f].c[c]); r.append_copy(edit_between(o, q, f, c)) }
     r
 }
-/// Keeps cut edges cut after points were added to them.
+/// Keeps what was said about edges after points were added to them.
 priv fn edit_seam_cuts(mut o: Obj, q: EditSeams) {
-    for k in o.cuts.clone() {
+    edit_seam_keys(q, mut o.cuts)
+    edit_seam_keys(q, mut o.sharp)
+    edit_seam_keys(q, mut o.soft)
+}
+priv fn edit_seam_keys(q: EditSeams, mut keys: Vec<u64>) {
+    for k in keys.clone() {
         let .Some(m) = q.at.lookup(k) else { continue }
         let (a, b): (u32, u32) = edge_ends(k)
         let last: u32 = m.from
-        for i in 0..q.n { o.cuts.push(edge_key(last, m.base + i)); last = m.base + i }
-        o.cuts.push(edge_key(last, if m.from == a { b } else { a }))
+        for i in 0..q.n { keys.push(edge_key(last, m.base + i)); last = m.base + i }
+        keys.push(edge_key(last, if m.from == a { b } else { a }))
     }
 }
 /// The edges a loop cut would go through, each with the end it is measured from, and for each face the corner it is cut from.
@@ -1230,6 +1346,8 @@ priv fn edit_remap(mut o: Obj, to: Vec<u32>) {
     for f in mut o.f { for c in mut f.c { c.v = to[c.v.to_u64()] } }
     o.marks.append_copy(edit_moved_keys(o.marks, to))
     o.cuts.append_copy(edit_moved_keys(o.cuts, to))
+    o.sharp.append_copy(edit_moved_keys(o.sharp, to))
+    o.soft.append_copy(edit_moved_keys(o.soft, to))
     o.tidy()
     // Collapsing can lay two faces on each other. Of two alike one goes, and back to back both go if they stick out like a fin.
     let t: Topo = Topo.make(o)
@@ -1475,6 +1593,8 @@ priv fn edit_part(o: Obj, name: str, selected: bool) -> Obj {
     let r: Obj = Obj { id: 0, name: name.clone(), smooth: o.smooth, mirror: o.mirror, pivot: o.pivot }
     r.v = o.v.clone()
     r.cuts = o.cuts.clone()
+    r.sharp = o.sharp.clone()
+    r.soft = o.soft.clone()
     for f in o.f { if f.sel || !selected { r.f.push(edit_face(f, f.c.clone())) } }
     for v in mut r.v { v.sel = v.sel && !selected }
     r
@@ -1486,6 +1606,8 @@ priv fn edit_append(mut o: Obj, move other: Obj) {
     for f in other.f { let c: Vec<Corner> = []; for x in f.c { c.push(Corner { v: x.v + n, uv: x.uv }) }; o.f.push(edit_face(f, c)) }
     for k in other.marks { let (a, b): (u32, u32) = edge_ends(k); o.marks.push(edge_key(a + n, b + n)) }
     for k in other.cuts { let (a, b): (u32, u32) = edge_ends(k); o.cuts.push(edge_key(a + n, b + n)) }
+    for k in other.sharp { let (a, b): (u32, u32) = edge_ends(k); o.sharp.push(edge_key(a + n, b + n)) }
+    for k in other.soft { let (a, b): (u32, u32) = edge_ends(k); o.soft.push(edge_key(a + n, b + n)) }
 }
 /// Moves the selected faces into a new object with the same settings, where they are selected. It has no faces if none were selected.
 pub fn Obj.detach(mut o: Obj, name: str) -> Obj {
@@ -1551,6 +1673,8 @@ pub fn Obj.mirrored(o: Obj) -> Obj {
     r.f = faces
     r.marks.append_copy(edit_moved_keys(r.marks, to))
     r.cuts.append_copy(edit_moved_keys(r.cuts, to))
+    r.sharp.append_copy(edit_moved_keys(r.sharp, to))
+    r.soft.append_copy(edit_moved_keys(r.soft, to))
     r.tidy()
     r
 }
@@ -1568,6 +1692,8 @@ pub fn Obj.apply_mirror(mut o: Obj) {
     o.f = r.f
     o.marks = r.marks
     o.cuts = r.cuts
+    o.sharp = r.sharp
+    o.soft = r.soft
     o.mirror = 0
 }
 
@@ -1579,6 +1705,8 @@ pub fn Obj.transform(mut o: Obj, m: M4, only_sel: bool) {
     for x in m.m { if !std.f32.is_finite(x) { return } }
     let on: Vec<bool> = if only_sel { edit_touched(o, 0) } else { Vec.filled(o.v.len(), true) }
     for i in 0..on.len() { if on[i] { o.v[i].p = edit_point(m.apply(o.v[i].p).0) } }
+    if only_sel { o.wire = [] }
+    for w in mut o.wire { for i in 0..w.at.len() { w.at[i] = edit_point(m.apply(w.at[i]).0) } }
     if !only_sel { o.pivot = edit_point(m.apply(o.pivot).0) }
     let zero: V3 = m.apply(V3 {}).0
     let (x, y, z): (V3, V3, V3) = (m.apply(axis(0)).0.sub(zero), m.apply(axis(1)).0.sub(zero), m.apply(axis(2)).0.sub(zero))
@@ -1611,5 +1739,6 @@ pub fn Obj.flatten(mut o: Obj, k: u64) {
 pub fn Obj.slide(mut o: Obj, d: V3) {
     edit_ready(mut o)
     let by: V3 = edit_point(d)
+    o.wire = []
     for i in o.selected_verts(0) { o.v[i.to_u64()].p = edit_point(o.pos(i).add(by)) }
 }
