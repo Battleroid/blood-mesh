@@ -1,0 +1,33 @@
+namespace mesh
+test "patterns stay in range everywhere" {
+    assert pattern_names().len() == PATTERNS
+    let ps: [V3; 7] = [V3 {}, v3(0.3, -2.7, 9.1), v3(-1000.5, 3.0, 0.01), v3(1e12, -1e12, 5.0), v3(1e38, -1e38, 1e38), v3(std.f32.NAN, 0.0, 1.0), v3(std.f32.INFINITY, 1.0, 1.0)]
+    for kind in 0..=22u8 { for p in ps { for n in [V3 {}, v3(1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(std.f32.NAN, 1.0, 0.0)] { for scale in [1.0f32, 0.03, 0.0, -4.0, 1e-30, 1e30, std.f32.NAN] {
+        let (a, h): (f32, f32) = pattern_at(kind, p, n, scale, 4000000000)
+        assert a >= 0.0 && a <= 1.0 && h >= -1.0 && h <= 1.0
+    } } } }
+}
+test "patterns are the same every time and use both materials" {
+    for kind in 1..20u8 {
+        let lo: f32 = 1.0
+        let hi: f32 = 0.0
+        for i in 0..900u64 {
+            let p: V3 = v3((i % 30).to_f32() / 15.0 + 0.01, (i / 30).to_f32() / 15.0 + 0.01, 0.2)
+            let a: (f32, f32) = pattern_at(kind, p, axis(2), 0.5, 3)
+            assert a == pattern_at(kind, p, axis(2), 0.5, 3)
+            lo = std.f32.min(lo, a.0)
+            hi = std.f32.max(hi, a.0)
+        }
+        assert lo < 0.3 && hi > 0.6
+    }
+}
+test "bricks meet at the corner of a box, noise runs over it" {
+    // The front and the right side of a box, either side of the edge at x = 1, z = 1.
+    for i in 0..64u64 {
+        let y: f32 = i.to_f32() / 64.0
+        let front: f32 = pattern_at(4, v3(0.999, y, 1.0), axis(2), 0.5, 1).0
+        let side: f32 = pattern_at(4, v3(1.0, y, 0.999), axis(0), 0.5, 1).0
+        assert (front > 0.9) == (side > 0.9)
+        assert std.f32.abs(pattern_at(2, v3(0.999, y, 1.0), axis(2), 0.5, 1).0 - pattern_at(2, v3(1.0, y, 0.999), axis(0), 0.5, 1).0) < 0.08
+    }
+}

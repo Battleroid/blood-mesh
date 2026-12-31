@@ -1,0 +1,336 @@
+namespace mesh
+// Ready-made surfaces worked out from a place in space: bricks, planks, rust and so on.
+
+pub const PATTERNS: u64 = 20
+priv const PAT_NAMES: [str; 20] = ["Plain", "Noise", "Clouds", "Grain", "Bricks", "Tiles", "Planks", "Plates", "Scratches", "Speckle", "Stripes", "Checks", "Camo", "Cloth weave", "Cracks", "Rust", "Marble", "Hexagons", "Diamond plate", "Leather"]
+pub fn pattern_names() -> Vec<str> { let o: Vec<str> = []; for n in PAT_NAMES { o.push(n.clone()) }; o }
+
+@inline priv fn pat_fit(x: f32, lo: f32, hi: f32) -> f32 { if x > lo { if x < hi { x } else { hi } } else { lo } }
+/// 0 up to `a`, 1 from `b` on, smooth between.
+@inline priv fn pat_rise(a: f32, b: f32, x: f32) -> f32 { let t: f32 = pat_fit((x - a) / (b - a), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+/// The whole number at or below, wrapped to 32 bits.
+@inline priv fn pat_cell(x: f32) -> u32 { x.floor().to_i64().to_u32() }
+@inline priv fn pat_part(x: f32) -> f32 { x - x.floor() }
+/// The same four numbers always scramble to the same one.
+@overflow(wrap) @inline priv fn pat_hash(x: u32, y: u32, z: u32, s: u32) -> u32 {
+    let h: u32 = (x * 0x8da6b343) ^ (y * 0xd8163841) ^ (z * 0xcb1ab31f) ^ (s * 0x9e3779b9)
+    h = (h ^ (h >> 15)) * 0x2c1b3c6d
+    h = (h ^ (h >> 12)) * 0x297a2d39
+    h ^ (h >> 15)
+}
+/// 0..1 from ten bits of a scrambled number, `k`: 0 to 2 for which ten.
+@overflow(wrap) @inline priv fn pat_unit(h: u32, k: u32) -> f32 { ((h >> (k * 10)) & 1023).to_f32() * 0.00097751711 }
+
+@inline priv fn pat_lean(h: u32, x: f32, y: f32, z: f32) -> f32 {
+    let k: u32 = h >> 28
+    let u: f32 = if k < 8 { x } else { y }
+    let v: f32 = if k < 4 { y } else if k == 12 || k == 14 { x } else { z }
+    (if (k & 1) == 0 { u } else { -u }) + (if (k & 2) == 0 { v } else { -v })
+}
+/// Smooth noise around 0, up to about 1 each way, one bump for each unit.
+@overflow(wrap) priv fn pat_noise(p: V3, s: u32) -> f32 {
+    let i: u32 = pat_cell(p.x)
+    let j: u32 = pat_cell(p.y)
+    let k: u32 = pat_cell(p.z)
+    let x: f32 = pat_part(p.x)
+    let y: f32 = pat_part(p.y)
+    let z: f32 = pat_part(p.z)
+    let u: f32 = x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+    let v: f32 = y * y * y * (y * (y * 6.0 - 15.0) + 10.0)
+    let w: f32 = z * z * z * (z * (z * 6.0 - 15.0) + 10.0)
+    let a: f32 = pat_lean(pat_hash(i, j, k, s), x, y, z)
+    a += (pat_lean(pat_hash(i + 1, j, k, s), x - 1.0, y, z) - a) * u
+    let b: f32 = pat_lean(pat_hash(i, j + 1, k, s), x, y - 1.0, z)
+    b += (pat_lean(pat_hash(i + 1, j + 1, k, s), x - 1.0, y - 1.0, z) - b) * u
+    let c: f32 = pat_lean(pat_hash(i, j, k + 1, s), x, y, z - 1.0)
+    c += (pat_lean(pat_hash(i + 1, j, k + 1, s), x - 1.0, y, z - 1.0) - c) * u
+    let d: f32 = pat_lean(pat_hash(i, j + 1, k + 1, s), x, y - 1.0, z - 1.0)
+    d += (pat_lean(pat_hash(i + 1, j + 1, k + 1, s), x - 1.0, y - 1.0, z - 1.0) - d) * u
+    a += (b - a) * v
+    c += (d - c) * v
+    a + (c - a) * w
+}
+/// Noise with finer noise on top, `n` sizes.
+priv fn pat_layers(p: V3, s: u32, n: u32) -> f32 {
+    let o: f32 = 0.0
+    let a: f32 = 0.6
+    let q: V3 = p
+    for k in 0..n { o += pat_noise(q, s.wrapping_add(k * 57)) * a; a *= 0.5; q = v3(q.x * 2.0 + 3.7, q.y * 2.0 + 1.3, q.z * 2.0 + 7.1) }
+    o
+}
+/// Space split into rounded cells, one for each unit. Distance to the cell's middle, to its border, and a number of its own.
+@overflow(wrap) priv fn pat_cells(p: V3, s: u32) -> (f32, f32, u32) {
+    let i: u32 = pat_cell(p.x)
+    let j: u32 = pat_cell(p.y)
+    let k: u32 = pat_cell(p.z)
+    let f: V3 = v3(pat_part(p.x), pat_part(p.y), pat_part(p.z))
+    let at: [V3; 27] = [V3 {}; 27]
+    let off: [f32; 27] = [0.0; 27]
+    let best: u64 = 13
+    let least: f32 = 1e30
+    let id: u32 = 0
+    for c in 0..27u32 {
+        let x: u32 = c % 3
+        let y: u32 = c / 3 % 3
+        let z: u32 = c / 9
+        let h: u32 = pat_hash(i + x, j + y, k + z, s)
+        let q: V3 = v3(x.to_f32() - 1.0 + 0.1 + pat_unit(h, 0) * 0.8, y.to_f32() - 1.0 + 0.1 + pat_unit(h, 1) * 0.8, z.to_f32() - 1.0 + 0.1 + pat_unit(h, 2) * 0.8).sub(f)
+        let d: f32 = q.dot(q)
+        at[c.to_u64()] = q
+        off[c.to_u64()] = d
+        if d < least { least = d; best = c.to_u64(); id = h }
+    }
+    let m: V3 = at[best]
+    let mid: f32 = std.f32.sqrt(least)
+    let edge: f32 = 9.0
+    let reach: f32 = 1e30
+    for c in 0..27u64 {
+        // A cell this far off can't have a nearer border.
+        if c == best || off[c] >= reach { continue }
+        let w: V3 = at[c].sub(m)
+        let e: f32 = (off[c] - least) * 0.5 / std.f32.sqrt(std.f32.max(w.dot(w), 1e-9))
+        if e < edge { edge = e; reach = (mid + e * 2.0) * (mid + e * 2.0) }
+    }
+    (mid, edge, id)
+}
+
+/// The flat way across a face: along whichever two axes it faces least. Rows stay level around a box, and corners meet on whole repeats.
+@inline priv fn pat_flat(p: V3, n: V3) -> V2 {
+    let x: f32 = std.f32.abs(n.x)
+    let y: f32 = std.f32.abs(n.y)
+    let z: f32 = std.f32.abs(n.z)
+    if y > x + 0.001 && y > z + 0.001 { v2(p.x, p.z) } else if x > z + 0.001 { v2(p.z, p.y) } else { v2(p.x, p.y) }
+}
+/// How far inside a box from its nearest side.
+@inline priv fn pat_inside(x: f32, y: f32, w: f32, h: f32) -> f32 { std.f32.min(std.f32.min(x, w - x), std.f32.min(y, h - y)) }
+
+/// `kind`: a place in `pattern_names`. `p`: meters. `n`: the way the surface faces. `scale`: meters for one repeat.
+/// The first number, 0..1, goes from the fill's first material to its second. The other, -1..1, is height.
+pub fn pattern_at(kind: u8, p: V3, n: V3, scale: f32, seed: u32) -> (f32, f32) {
+    let q: V3 = p.scale(1.0 / (if scale > 0.0001 { scale } else { 0.0001 }))
+    let (a, h): (f32, f32) = match kind {
+        1 => { let v: f32 = pat_noise(q.scale(2.0), seed) + pat_noise(q.scale(4.0), seed ^ 91) * 0.35; (0.5 + v * 0.75, v) }
+        2 => { let v: f32 = pat_layers(q.scale(1.5), seed, 4); (pat_rise(-0.42, 0.42, v), v * 1.4) }
+        3 => pat_grain(q, seed)
+        4 => pat_bricks(pat_flat(q, n), seed)
+        5 => pat_tiles(pat_flat(q, n), seed)
+        6 => pat_planks(pat_flat(q, n), seed)
+        7 => pat_plates(pat_flat(q, n), seed)
+        8 => pat_scratches(pat_flat(q, n), seed)
+        9 => pat_speckle(q, seed)
+        10 => (if pat_part(pat_flat(q, n).x) < 0.5 { 0.0 } else { 1.0 }, 0.0)
+        11 => { let f: V2 = pat_flat(q, n); (((pat_cell(f.x * 2.0) ^ pat_cell(f.y * 2.0)) & 1).to_f32(), 0.0) }
+        12 => pat_camo(q, seed)
+        13 => pat_weave(pat_flat(q, n), seed)
+        14 => pat_cracks(q, seed)
+        15 => pat_rust(q, seed)
+        16 => pat_marble(q, seed)
+        17 => pat_hexagons(pat_flat(q, n), seed)
+        18 => pat_lozenges(pat_flat(q, n))
+        19 => pat_leather(q, seed)
+        _ => (0.0, 0.0),
+    }
+    (pat_fit(a, 0.0, 1.0), if h == h { pat_fit(h, -1.0, 1.0) } else { 0.0 })
+}
+
+/// Solid wood standing up: rings on the ends, long lines on the sides.
+priv fn pat_grain(q: V3, s: u32) -> (f32, f32) {
+    let bend: f32 = pat_noise(v3(q.x * 1.3, q.y * 0.45, q.z * 1.3), s)
+    let x: f32 = q.x + 0.37 + bend * 0.16
+    let z: f32 = q.z + 0.61 + pat_noise(v3(q.z * 1.1, q.y * 0.4, q.x * 1.1), s ^ 5) * 0.16
+    let ring: f32 = pat_part(std.f32.sqrt(x * x + z * z) * 5.0 + bend * 0.4)
+    // Slowly darker, then quickly back.
+    let r: f32 = if ring < 0.75 { ring / 0.75 } else { (1.0 - ring) * 4.0 }
+    let line: f32 = pat_noise(v3(q.x * 13.0, q.y * 1.2, q.z * 13.0), s ^ 9)
+    let v: f32 = r * r * 0.55 + 0.15 + line * 0.3 + bend * 0.15
+    (v, 0.2 - v * 0.5)
+}
+/// Two rows to a repeat, every other one moved by half a brick.
+priv fn pat_bricks(f: V2, s: u32) -> (f32, f32) {
+    let row: u32 = pat_cell(f.y * 2.0)
+    let x: f32 = f.x + (row & 1).to_f32() * 0.5
+    let own: u32 = pat_hash(pat_cell(x), row, 4, s)
+    let rough: f32 = pat_noise(v3(f.x * 9.0, f.y * 9.0, 0.5), s)
+    let d: f32 = pat_inside(pat_part(x), pat_part(f.y * 2.0) * 0.5, 1.0, 0.5) + rough * 0.008
+    let brick: f32 = pat_rise(0.028, 0.04, d)
+    let v: f32 = pat_unit(own, 0) * 0.36 + 0.06 + rough * 0.12
+    (1.0 + (v - 1.0) * brick, -0.7 + brick * (0.75 + pat_rise(0.04, 0.09, d) * 0.3 + (pat_unit(own, 1) - 0.5) * 0.3 + rough * 0.2))
+}
+priv fn pat_tiles(f: V2, s: u32) -> (f32, f32) {
+    let own: u32 = pat_hash(pat_cell(f.x), pat_cell(f.y), 5, s)
+    let d: f32 = pat_inside(pat_part(f.x), pat_part(f.y), 1.0, 1.0)
+    let tile: f32 = pat_rise(0.022, 0.032, d)
+    let v: f32 = pat_unit(own, 0) * 0.2 + pat_fit(pat_layers(v3(f.x * 2.5, f.y * 2.5, pat_unit(own, 1) * 90.0), s, 3) * 0.3, 0.0, 0.3)
+    (1.0 + (v - 1.0) * tile, -0.7 + tile * (0.8 + pat_rise(0.032, 0.075, d) * 0.4 + (pat_unit(own, 2) - 0.5) * 0.1))
+}
+/// Four boards to a repeat, each as long as one, their ends out of line. Two nails at each end.
+priv fn pat_planks(f: V2, s: u32) -> (f32, f32) {
+    let row: u32 = pat_cell(f.y * 4.0)
+    // Board ends stay on quarters of a repeat, and never next to those of the row before.
+    let x: f32 = f.x + ([0.0f32, 0.5, 0.25, 0.75][(row & 3).to_u64()])
+    let own: u32 = pat_hash(pat_cell(x), row, 6, s)
+    let u: f32 = pat_part(x)
+    let v: f32 = pat_part(f.y * 4.0) * 0.25
+    let far: f32 = pat_unit(own, 0) * 60.0
+    let bend: f32 = pat_noise(v3(u * 2.0 + far, v * 6.0, 1.5), s)
+    let line: f32 = pat_noise(v3(u * 2.2 + far, v * 34.0 + bend * 2.0, 2.5), s ^ 3) + pat_noise(v3(u * 1.2 + far, v * 14.0 + bend, 3.5), s ^ 7) * 0.7
+    let d: f32 = pat_inside(u, v, 1.0, 0.25)
+    let board: f32 = pat_rise(0.01, 0.018, d)
+    let nx: f32 = std.f32.min(u, 1.0 - u) - 0.055
+    let ny: f32 = std.f32.min(v, 0.25 - v) - 0.065
+    let nail: f32 = 1.0 - pat_rise(0.012, 0.02, std.f32.sqrt(nx * nx + ny * ny))
+    let a: f32 = pat_unit(own, 1) * 0.38 + 0.12 + line * 0.24
+    (1.0 + (a + (0.85 - a) * nail - 1.0) * board, -0.8 + board * (1.0 + (pat_unit(own, 2) - 0.5) * 0.3 - line * 0.16 - nail * 0.35))
+}
+/// Metal panels. Some are cut in half. Rivets run along the sides.
+priv fn pat_plates(f: V2, s: u32) -> (f32, f32) {
+    let own: u32 = pat_hash(pat_cell(f.x), pat_cell(f.y), 7, s)
+    let x: f32 = pat_part(f.x)
+    let y: f32 = pat_part(f.y)
+    let w: f32 = 1.0
+    let h: f32 = 1.0
+    let cut: f32 = pat_unit(own, 0)
+    if cut < 0.35 { h = 0.5; if y >= 0.5 { y -= 0.5; own = own.rotate_left(7) ^ 0x5bd1e995 } }
+    else if cut < 0.6 { w = 0.5; if x >= 0.5 { x -= 0.5; own = own.rotate_left(7) ^ 0x5bd1e995 } }
+    let d: f32 = pat_inside(x, y, w, h)
+    let plate: f32 = pat_rise(0.013, 0.021, d)
+    let rivet: f32 = std.f32.min(pat_row(x, y, w, h), pat_row(y, x, h, w))
+    let dome: f32 = 1.0 - pat_rise(0.014, 0.027, rivet)
+    let ring: f32 = 1.0 - pat_rise(0.027, 0.04, rivet)
+    let worn: f32 = pat_layers(v3(f.x * 2.6, f.y * 2.6, pat_unit(own, 1) * 70.0), s, 3)
+    let a: f32 = pat_unit(own, 2) * 0.22 + pat_fit(worn * 0.55, 0.0, 0.35) + ring * 0.22 - dome * 0.3
+    (1.0 + (pat_fit(a, 0.0, 1.0) - 1.0) * plate, -0.8 + plate * (0.85 + (pat_unit(own, 1) - 0.5) * 0.25 + pat_rise(0.02, 0.045, d) * 0.1 + dome * 0.75))
+}
+/// Distance to the nearest of the rivets along the two sides that `x` runs along.
+priv fn pat_row(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let step: f32 = (w - 0.15) / (w / 0.25).round()
+    let k: f32 = pat_fit(((x - 0.075) / step).round() * step, 0.0, w - 0.15) + 0.075 - x
+    let e: f32 = std.f32.min(y, h - y) - 0.075
+    std.f32.sqrt(k * k + e * e)
+}
+priv fn pat_scratches(f: V2, s: u32) -> (f32, f32) {
+    let v: f32 = std.f32.max(pat_lines(f.scale(1.3), 0.75, 0.024, s), pat_lines(v2(f.x * 2.9 + 7.3, f.y * 2.9 + 2.9), 0.6, 0.045, s ^ 77) * 0.7)
+    (v, v * -0.7)
+}
+/// One line in each cell, `len` long. Most lean the same way.
+@overflow(wrap) priv fn pat_lines(f: V2, len: f32, wide: f32, s: u32) -> f32 {
+    let i: u32 = pat_cell(f.x)
+    let j: u32 = pat_cell(f.y)
+    let x: f32 = pat_part(f.x)
+    let y: f32 = pat_part(f.y)
+    let o: f32 = 0.0
+    for c in 0..9u32 {
+        let h: u32 = pat_hash(i + c % 3, j + c / 3, 8, s)
+        let g: u32 = pat_hash(h, 1, 8, s)
+        if pat_unit(g, 0) < 0.25 { continue }
+        let dx: f32 = x - (c % 3).to_f32() + 1.0 - pat_unit(h, 0)
+        let dy: f32 = y - (c / 3).to_f32() + 1.0 - pat_unit(h, 1)
+        if dx * dx + dy * dy > len * len + 0.01 { continue }
+        let t: f32 = pat_unit(h, 2) * 2.0 - 1.0
+        let (sn, cs): (f32, f32) = std.f32.sin_cos(0.7 + t * t * t * 1.5)
+        let l: f32 = len * (0.35 + pat_unit(g, 1) * 0.65)
+        let along: f32 = (dx * cs + dy * sn) / l
+        if along < -1.0 || along > 1.0 { continue }
+        // A slight bow, thin at the ends.
+        let off: f32 = std.f32.abs(dy * cs - dx * sn + along * along * 0.03)
+        let w: f32 = wide * (1.0 - along * along * 0.6)
+        o = std.f32.max(o, (1.0 - pat_rise(w * 0.45, w, off)) * (0.55 + pat_unit(g, 2) * 0.45))
+    }
+    o
+}
+/// Flecks of all sizes, more small ones than large.
+priv fn pat_speckle(q: V3, s: u32) -> (f32, f32) {
+    let o: f32 = 0.0
+    let bend: f32 = pat_noise(q.scale(9.0), s) * 0.22
+    for k in 0..3u32 {
+        let p: V3 = q.scale([5.0f32, 6.7, 8.9][k.to_u64()]).add(v3(bend + 0.31 * k.to_f32(), 0.77 * k.to_f32() - bend, bend))
+        let h: u32 = pat_hash(pat_cell(p.x), pat_cell(p.y), pat_cell(p.z), s ^ (k + 90))
+        let g: u32 = pat_hash(h, 2, 9, s)
+        if pat_unit(g, 2) > 0.7 { continue }
+        let r: f32 = 0.17 + pat_unit(g, 0) * pat_unit(g, 0) * 0.3
+        let c: V3 = v3(pat_unit(h, 0), pat_unit(h, 1), pat_unit(h, 2)).scale(1.0 - 2.0 * r).add(v3(r, r, r))
+        let d: f32 = v3(pat_part(p.x), pat_part(p.y), pat_part(p.z)).dist(c)
+        o = std.f32.max(o, (1.0 - pat_rise(r * 0.75, r, d)) * (0.4 + pat_unit(g, 1) * 0.6))
+    }
+    (o, o * 0.3)
+}
+/// Three flat tones: the two materials and halfway between.
+priv fn pat_camo(q: V3, s: u32) -> (f32, f32) {
+    let p: V3 = v3(q.x * 2.0, q.y * 2.6, q.z * 2.0)
+    let a: f32 = pat_layers(p, s, 3)
+    let b: f32 = pat_layers(p.add(v3(31.7, 11.3, 5.9)), s ^ 1201, 3)
+    (if a > 0.1 { 1.0 } else if b > 0.06 { 0.5 } else { 0.0 }, 0.0)
+}
+/// Eight threads each way to a repeat, over and under.
+priv fn pat_weave(f: V2, s: u32) -> (f32, f32) {
+    let i: u32 = pat_cell(f.x * 8.0)
+    let j: u32 = pat_cell(f.y * 8.0)
+    let x: f32 = pat_part(f.x * 8.0) * 2.0 - 1.0
+    let y: f32 = pat_part(f.y * 8.0) * 2.0 - 1.0
+    let level: bool = ((i ^ j) & 1) == 0
+    let (along, off): (f32, f32) = if level { (x, y) } else { (y, x) }
+    let round: f32 = (1.0 - off * off) * (1.0 - along * along * 0.55)
+    let own: f32 = pat_unit(pat_hash(if level { j } else { i }, if level { 1 } else { 2 }, 13, s), 0)
+    let a: f32 = (if level { 0.12 } else { 0.5 }) + (own - 0.5) * 0.24
+    (a + (1.0 - a) * (1.0 - pat_rise(0.0, 0.5, round)) * 0.8, round * 1.3 - 0.6)
+}
+priv fn pat_cracks(q: V3, s: u32) -> (f32, f32) {
+    let w: V3 = v3(pat_noise(q.scale(5.0), s), pat_noise(q.scale(5.0).add(v3(9.1, 0.0, 0.0)), s), pat_noise(q.scale(5.0).add(v3(0.0, 7.7, 0.0)), s))
+    let (_, edge, own): (f32, f32, u32) = pat_cells(q.scale(1.9).along(w, 0.13), s)
+    // Cracks open and close along the way.
+    let open: f32 = pat_rise(-0.25, 0.3, pat_noise(q.scale(1.7), s ^ 31)) * 0.05
+    let c: f32 = (1.0 - pat_rise(open * 0.5, open + 0.012, edge)) * pat_fit(open * 40.0, 0.0, 1.0)
+    (c + pat_unit(own, 0) * 0.1 * (1.0 - c), 0.15 + (pat_unit(own, 1) - 0.5) * 0.2 - c)
+}
+priv fn pat_rust(q: V3, s: u32) -> (f32, f32) {
+    let v: f32 = pat_layers(q.scale(1.6), s, 4) + pat_noise(q.scale(11.0), s ^ 17) * 0.12
+    let r: f32 = pat_rise(-0.02, 0.14, v)
+    let in_it: f32 = pat_layers(q.scale(6.0), s ^ 23, 2)
+    let spot: f32 = pat_rise(0.42, 0.52, pat_noise(q.scale(8.0), s ^ 41)) * 0.6
+    (std.f32.max(r * (0.72 + in_it * 0.6 + pat_rise(0.1, 0.5, v) * 0.2), spot), r * (0.3 + in_it * 0.9) - spot * 0.2)
+}
+priv fn pat_marble(q: V3, s: u32) -> (f32, f32) {
+    let bend: V3 = v3(pat_layers(q.scale(1.4), s, 3), pat_layers(q.scale(1.4).add(v3(5.2, 1.3, 2.8)), s, 3), 0.0)
+    let a: f32 = std.f32.abs(pat_noise(q.scale(1.2).along(bend, 1.1), s ^ 61))
+    let b: f32 = std.f32.abs(pat_noise(q.scale(2.7).along(bend, 1.6), s ^ 67))
+    let thick: f32 = 0.55 + bend.x * 1.1
+    let v: f32 = (1.0 - pat_rise(0.0, 0.09, a)) * thick
+    let soft: f32 = (1.0 - pat_rise(0.0, 0.4, a)) * 0.32
+    (std.f32.max(v, std.f32.max(soft, (1.0 - pat_rise(0.0, 0.06, b)) * 0.4 * thick)) + 0.05 + bend.y * 0.12, 0.0)
+}
+/// Five across and six rows to a repeat, which comes within 4% of even sides.
+priv fn pat_hexagons(f: V2, s: u32) -> (f32, f32) {
+    let x: f32 = f.x * 5.0
+    let y: f32 = f.y * 3.0
+    // Two grids of middles. The nearer one is the tile's.
+    let ax: f32 = pat_part(x) - 0.5
+    let ay: f32 = (pat_part(y) - 0.5) * 1.7320508
+    let bx: f32 = pat_part(x + 0.5) - 0.5
+    let by: f32 = (pat_part(y + 0.5) - 0.5) * 1.7320508
+    let first: bool = ax * ax + ay * ay < bx * bx + by * by
+    let (cx, cy): (f32, f32) = if first { (std.f32.abs(ax), std.f32.abs(ay)) } else { (std.f32.abs(bx), std.f32.abs(by)) }
+    let own: u32 = if first { pat_hash(pat_cell(x), pat_cell(y), 17, s) } else { pat_hash(pat_cell(x + 0.5), pat_cell(y + 0.5), 18, s) }
+    let d: f32 = 0.5 - std.f32.max(cx, cx * 0.5 + cy * 0.8660254)
+    let tile: f32 = pat_rise(0.05, 0.1, d)
+    let v: f32 = pat_unit(own, 0) * 0.34
+    (1.0 + (v - 1.0) * tile, -0.6 + tile * (0.8 + pat_rise(0.1, 0.22, d) * 0.3 + (pat_unit(own, 1) - 0.5) * 0.15))
+}
+/// Raised lozenges, four by four to a repeat, every other one across.
+priv fn pat_lozenges(f: V2) -> (f32, f32) {
+    let x: f32 = pat_part(f.x * 4.0) - 0.5
+    let y: f32 = pat_part(f.y * 4.0) - 0.5
+    let turned: bool = ((pat_cell(f.x * 4.0) ^ pat_cell(f.y * 4.0)) & 1) == 0
+    let a: f32 = (if turned { x + y } else { x - y }) * 0.70710677 / 0.5
+    let b: f32 = std.f32.abs(if turned { x - y } else { x + y }) * 0.70710677
+    let w: f32 = 0.17 * (1.0 - a * a)
+    let v: f32 = if w > 0.0 { 1.0 - pat_rise(w * 0.55, w, b) } else { 0.0 }
+    (v, v * 0.9 - 0.1)
+}
+priv fn pat_leather(q: V3, s: u32) -> (f32, f32) {
+    let p: V3 = q.scale(8.5)
+    let bend: V3 = v3(pat_noise(q.scale(6.0), s), pat_noise(q.scale(6.0).add(v3(4.4, 0.0, 8.8)), s), 0.0)
+    let (mid, edge, own): (f32, f32, u32) = pat_cells(p.along(bend, 0.4), s)
+    let fold: f32 = 1.0 - pat_rise(0.02, 0.22, edge)
+    let wide: f32 = pat_noise(q.scale(1.5), s ^ 3)
+    (fold * 0.62 + pat_unit(own, 0) * 0.16 + pat_fit(wide * 0.3, 0.0, 0.2), 0.45 - mid * 0.35 - fold * 0.85)
+}

@@ -1,0 +1,779 @@
+namespace mesh
+// The pixelizer: a photo goes in, a small console texture comes out.
+
+// Color spaces. Bytes are sRGB, light is added up in linear, colors are compared in OKLab.
+
+priv const PIX_LIN: [f32; 257] = pix_lin_table()
+priv fn pix_lin_table() -> [f32; 257] {
+    let o: [f32; 257] = [1.0; 257]
+    for i in 0..256u64 {
+        let s: f32 = i.to_f32() / 255.0
+        o[i] = if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
+    }
+    o
+}
+// Over the square root, which spreads the dark end out.
+priv const PIX_GAM: [f32; 514] = pix_gam_table()
+priv fn pix_gam_table() -> [f32; 514] {
+    let o: [f32; 514] = [1.0; 514]
+    for i in 0..512u64 {
+        let r: f32 = i.to_f32() / 512.0
+        let l: f32 = r * r
+        o[i] = if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f32.pow(l, 1.0 / 2.4) - 0.055 }
+    }
+    o
+}
+/// Between `lo` and `hi`. Not a number counts as `lo`.
+@inline priv fn pix_fit(x: f32, lo: f32, hi: f32) -> f32 { if x > lo { if x < hi { x } else { hi } } else { lo } }
+/// 0..1 sRGB to linear.
+@inline priv fn pix_lin(s: f32) -> f32 {
+    let x: f32 = pix_fit(s, 0.0, 1.0) * 255.0
+    let i: u64 = x.to_u64()
+    let a: f32 = PIX_LIN[i]
+    a + (PIX_LIN[i + 1] - a) * (x - i.to_f32())
+}
+/// Linear to 0..1 sRGB.
+@inline priv fn pix_gam(l: f32) -> f32 {
+    let x: f32 = std.f32.sqrt(pix_fit(l, 0.0, 1.0)) * 512.0
+    let i: u64 = x.to_u64()
+    let a: f32 = PIX_GAM[i]
+    a + (PIX_GAM[i + 1] - a) * (x - i.to_f32())
+}
+@inline priv fn pix_byte(x: f32) -> u8 { (x * 255.0 + 0.5).to_u8() }
+@inline priv fn pix_bytes(c: V3) -> [u8; 3] { [pix_byte(c.x), pix_byte(c.y), pix_byte(c.z)] }
+@inline priv fn pix_light(c: [u8; 3]) -> V3 { v3(PIX_LIN[c[0].to_u64()], PIX_LIN[c[1].to_u64()], PIX_LIN[c[2].to_u64()]) }
+@inline priv fn pix_root3(x: f32) -> f32 {
+    if !(x > 1e-9) { return 0.0 }
+    let y: f32 = std.f32.from_bits(x.to_bits() / 3 + 0x2a5137a0)
+    let a: f32 = y * y * y
+    y = y * (a + x + x) / (a + a + x)
+    let b: f32 = y * y * y
+    y * (b + x + x) / (b + b + x)
+}
+/// Linear light to OKLab: x is lightness, y runs green to red, z blue to yellow.
+@inline priv fn pix_lab(c: V3) -> V3 {
+    let l: f32 = pix_root3(0.41222147 * c.x + 0.53633254 * c.y + 0.051445995 * c.z)
+    let m: f32 = pix_root3(0.2119035 * c.x + 0.6806995 * c.y + 0.10739696 * c.z)
+    let s: f32 = pix_root3(0.08830246 * c.x + 0.28171884 * c.y + 0.6299787 * c.z)
+    v3(0.21045426 * l + 0.7936178 * m - 0.004072047 * s, 1.9779985 * l - 2.4285922 * m + 0.4505937 * s, 0.025904037 * l + 0.78277177 * m - 0.80867577 * s)
+}
+/// Back to linear light. Colors a screen can't show come out below 0 or above 1.
+@inline priv fn pix_unlab(c: V3) -> V3 {
+    let l: f32 = c.x + 0.39633778 * c.y + 0.21580376 * c.z
+    let m: f32 = c.x - 0.105561346 * c.y - 0.06385417 * c.z
+    let s: f32 = c.x - 0.08948418 * c.y - 1.2914855 * c.z
+    let a: f32 = l * l * l
+    let b: f32 = m * m * m
+    let d: f32 = s * s * s
+    v3(4.0767417 * a - 3.3077116 * b + 0.23096994 * d, -1.268438 * a + 2.6097574 * b - 0.34131938 * d, -0.0041960863 * a - 0.7034186 * b + 1.7076147 * d)
+}
+@inline priv fn pix_far(a: V3, b: V3) -> f32 { let d: V3 = a.sub(b); d.dot(d) }
+
+// Pictures as light: four numbers a dot, color already multiplied by how solid the dot is.
+
+priv struct PixBuf { w: u64, h: u64, v: Vec<f32> }
+
+priv fn pix_whole(p: Picture) -> bool { p.w > 0 && p.h > 0 && p.px.len() >= p.w.to_u64() * p.h.to_u64() * 4 }
+
+/// Where a source dot lands when `n` dots become `m`: the first place, and its share there and in the next one.
+@inline priv fn pix_share(i: u64, n: u64, m: u64) -> (u64, f32, f32) {
+    let at: u64 = i * m / n
+    let room: u64 = (at + 1) * n - i * m
+    if room >= m { (at, m.to_f32() / n.to_f32(), 0.0) } else { (at, room.to_f32() / n.to_f32(), (m - room).to_f32() / n.to_f32()) }
+}
+/// Averages the picture down to `w` by `h`, neither larger than it is.
+priv fn pix_reduce(src: Picture, w: u64, h: u64) -> PixBuf {
+    let sw: u64 = src.w.to_u64()
+    let sh: u64 = src.h.to_u64()
+    let o: Vec<f32> = Vec.filled(w * h * 4, 0.0)
+    let xs: Vec<(u64, f32, f32)> = Vec.with_capacity(sw)
+    for x in 0..sw { let (i, a, b): (u64, f32, f32) = pix_share(x, sw, w); xs.push((i * 4, a, b)) }
+    let line: Vec<f32> = Vec.filled(w * 4 + 4, 0.0)
+    let px: [u8] = src.px
+    for y in 0..sh {
+        for i in 0..line.len() { line[i] = 0.0 }
+        let row: [u8] = px[y * sw * 4..(y + 1) * sw * 4]
+        for x in 0..sw {
+            let (i, a, b): (u64, f32, f32) = xs[x]
+            let s: f32 = row[x * 4 + 3].to_f32() / 255.0
+            let c: V3 = v3(PIX_LIN[row[x * 4].to_u64()] * s, PIX_LIN[row[x * 4 + 1].to_u64()] * s, PIX_LIN[row[x * 4 + 2].to_u64()] * s)
+            line[i] += c.x * a
+            line[i + 1] += c.y * a
+            line[i + 2] += c.z * a
+            line[i + 3] += s * a
+            if b > 0.0 {
+                line[i + 4] += c.x * b
+                line[i + 5] += c.y * b
+                line[i + 6] += c.z * b
+                line[i + 7] += s * b
+            }
+        }
+        let (j, a, b): (u64, f32, f32) = pix_share(y, sh, h)
+        let k: u64 = j * w * 4
+        for i in 0..w * 4 { o[k + i] += line[i] * a }
+        if b > 0.0 { let k2: u64 = k + w * 4; for i in 0..w * 4 { o[k2 + i] += line[i] * b } }
+    }
+    PixBuf { w, h, v: o }
+}
+
+/// Smooths `ch` numbers a dot by about `sigma` dots. `wrap`: the picture goes on at the opposite edge.
+priv fn pix_blur(mut v: Vec<f32>, w: u64, h: u64, ch: u64, sigma: f32, wrap: bool) {
+    if !(sigma > 0.05) || w == 0 || h == 0 || v.len() < w * h * ch { return }
+    let r: f32 = (std.f32.sqrt(4.0 * sigma * sigma + 1.0) - 1.0) / 2.0
+    let a: Vec<f32> = []
+    let b: Vec<f32> = []
+    for y in 0..h { for c in 0..ch { pix_blur_line(mut v, y * w * ch + c, ch, w, r, wrap, mut a, mut b) } }
+    for x in 0..w { for c in 0..ch { pix_blur_line(mut v, x * ch + c, w * ch, h, r, wrap, mut a, mut b) } }
+}
+/// Three running averages with soft ends come close to a bell curve.
+priv fn pix_blur_line(mut v: Vec<f32>, at: u64, step: u64, n: u64, r: f32, wrap: bool, mut a: Vec<f32>, mut b: Vec<f32>) {
+    let k: u64 = std.num.min(r.to_u64(), n)
+    let end: f32 = pix_fit(r - k.to_f32(), 0.0, 1.0)
+    let pad: u64 = k + 1
+    let m: u64 = n + pad * 2
+    if a.len() != m { a.clear(); for _ in 0..m { a.push(0.0) } }
+    if b.len() != n { b.clear(); for _ in 0..n { b.push(0.0) } }
+    for i in 0..n { b[i] = v[at + i * step] }
+    let part: f32 = 1.0 / (1.0 + 2.0 * (k.to_f32() + end))
+    for _ in 0..3u64 {
+        for i in 0..n { a[i + pad] = b[i] }
+        for i in 0..pad {
+            a[i] = if wrap { b[(n * 3 + i - pad) % n] } else { b[0] }
+            a[n + pad + i] = if wrap { b[i % n] } else { b[n - 1] }
+        }
+        let sum: f32 = 0.0
+        for i in 1..=k * 2 + 1 { sum += a[i] }
+        for i in 0..n {
+            b[i] = (sum + (a[i] + a[i + pad * 2]) * end) * part
+            sum += a[i + pad * 2] - a[i + 1]
+        }
+    }
+    for i in 0..n { v[at + i * step] = b[i] }
+}
+/// Brings out detail about `sigma` dots wide.
+priv fn pix_sharpen(mut p: PixBuf, sigma: f32, amount: f32, wrap: bool) {
+    let s: Vec<f32> = Vec.with_capacity(p.v.len())
+    for x in p.v { s.push(std.f32.sqrt(pix_fit(x, 0.0, 1.0))) }
+    let b: Vec<f32> = s.clone()
+    pix_blur(mut b, p.w, p.h, 4, sigma, wrap)
+    for i in 0..p.w * p.h {
+        let solid: f32 = p.v[i * 4 + 3]
+        for c in i * 4..i * 4 + 3 { let x: f32 = pix_fit(s[c] + (s[c] - b[c]) * amount, 0.0, 1.0); p.v[c] = std.f32.min(x * x, solid) }
+    }
+}
+
+/// Makes the picture go on at the opposite edge. Near an edge it fades to a shifted copy of itself, shifted by whatever fits best.
+/// `width`: how much of a side each fade takes, up to a quarter.
+priv fn pix_seam(mut p: PixBuf, width: f32) {
+    // Light that falls off to one side would show as bands, so first it is made to go around.
+    let far: f32 = std.num.max(p.w, p.h).to_f32() * 0.14
+    let a: Vec<f32> = pix_soft_light(p, far, false)
+    let b: Vec<f32> = pix_soft_light(p, far, true)
+    for i in 0..a.len() { let k: f32 = pix_fit(b[i] / a[i], 0.2, 5.0); for c in i * 4..i * 4 + 3 { p.v[c] = std.f32.min(p.v[c] * k, p.v[i * 4 + 3]) } }
+    pix_seam_way(mut p, b, width, false)
+    pix_seam_way(mut p, b, width, true)
+}
+/// How bright the picture is around each dot, over about `far` dots. Clear dots don't count. Never 0.
+priv fn pix_soft_light(p: PixBuf, far: f32, wrap: bool) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(p.w * p.h * 2)
+    for i in 0..p.w * p.h { v.push(p.v[i * 4] * 0.2126 + p.v[i * 4 + 1] * 0.7152 + p.v[i * 4 + 2] * 0.0722); v.push(p.v[i * 4 + 3]) }
+    pix_blur(mut v, p.w, p.h, 2, far, wrap)
+    let o: Vec<f32> = Vec.with_capacity(p.w * p.h)
+    for i in 0..p.w * p.h { o.push(pix_fit(v[i * 2] / std.f32.max(v[i * 2 + 1], 1e-4), 0.0, 1.0) + 0.001) }
+    o
+}
+/// Only the lines and gaps in a picture, not how bright each brick or stone is.
+priv fn pix_lines(p: PixBuf, light: Vec<f32>) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(p.w * p.h)
+    for i in 0..p.w * p.h { o.push(std.f32.sqrt((p.v[i * 4] * 0.2126 + p.v[i * 4 + 1] * 0.7152 + p.v[i * 4 + 2] * 0.0722) / light[i])) }
+    let soft: Vec<f32> = o.clone()
+    pix_blur(mut soft, p.w, p.h, 1, std.num.max(p.w, p.h).to_f32() * 0.025, false)
+    for i in 0..o.len() { o[i] -= soft[i] }
+    o
+}
+/// If the picture plainly repeats, such as rows of bricks, drops what is over a whole number of repeats and stretches the rest over it.
+priv fn pix_whole_repeats(mut p: PixBuf, light: Vec<f32>, tall: bool) {
+    let n: u64 = if tall { p.h } else { p.w }
+    let m: u64 = if tall { p.w } else { p.h }
+    let sn: u64 = if tall { p.w } else { 1 }
+    let sm: u64 = if tall { 1 } else { p.w }
+    if n < 24 { return }
+    let fine: Vec<f32> = pix_lines(p, light)
+    let across: u64 = m / 48 + 1
+    let best: u64 = n
+    let least: f32 = 0.5
+    for len in n * 7 / 10..=n - n / 24 {
+        // How much the start looks like what comes after `len`: 0 is the same, 1 has nothing to do with it.
+        let over: u64 = std.num.min(n - len, n / 5)
+        let along: u64 = over / 40 + 1
+        let e: f32 = 0.0
+        let all: f32 = 1e-3
+        for y in 0..(m + across - 1) / across {
+            for i in 0..(over + along - 1) / along {
+                let a: f32 = fine[y * across * sm + i * along * sn]
+                let b: f32 = fine[y * across * sm + (i * along + len) * sn]
+                e += (a - b) * (a - b)
+                all += a * a + b * b
+            }
+        }
+        // Longer ones stretch less.
+        let cost: f32 = e / all + (n - len).to_f32() / n.to_f32() * 0.4
+        if cost < least { least = cost; best = len }
+    }
+    if best == n { return }
+    let line: Vec<f32> = Vec.filled(best * 4, 0.0)
+    for y in 0..m {
+        for x in 0..best { for c in 0..4u64 { line[x * 4 + c] = p.v[(y * sm + x * sn) * 4 + c] } }
+        for x in 0..n {
+            let at: f32 = x.to_f32() * best.to_f32() / n.to_f32()
+            let i: u64 = std.num.min(at.to_u64(), best - 1)
+            let k: f32 = pix_fit(at - i.to_f32(), 0.0, 1.0)
+            let j: u64 = (i + 1) % best
+            for c in 0..4u64 { p.v[(y * sm + x * sn) * 4 + c] = line[i * 4 + c] + (line[j * 4 + c] - line[i * 4 + c]) * k }
+        }
+    }
+}
+/// `light`: how bright it is around each dot. The copy is matched to it.
+priv fn pix_seam_way(mut p: PixBuf, light: Vec<f32>, width: f32, tall: bool) {
+    let n: u64 = if tall { p.h } else { p.w }
+    let m: u64 = if tall { p.w } else { p.h }
+    let sn: u64 = if tall { p.w } else { 1 }
+    let sm: u64 = if tall { 1 } else { p.w }
+    if n < 4 { return }
+    let band: u64 = std.num.clamp((pix_fit(width, 0.0, 0.25) * n.to_f32()).to_u64(), 1, n / 4)
+    pix_whole_repeats(mut p, light, tall)
+    let lum: Vec<f32> = Vec.with_capacity(n * m)
+    for i in 0..n * m { lum.push(std.f32.sqrt((p.v[i * 4] * 0.2126 + p.v[i * 4 + 1] * 0.7152 + p.v[i * 4 + 2] * 0.0722) / light[i])) }
+    let fine: Vec<f32> = pix_lines(p, light)
+    // The shift with the least difference inside the fades.
+    let best: u64 = n / 2
+    let least: f32 = 1e30
+    let across: u64 = m / 48 + 1
+    let along: u64 = band / 24 + 1
+    for s in n / 4..=n - n / 4 {
+        let e: f32 = 0.0
+        for y in 0..(m + across - 1) / across {
+            let row: u64 = y * across * sm
+            for i in 0..(band + along - 1) / along {
+                let x: u64 = i * along
+                let d: f32 = fine[row + x * sn] - fine[row + (x + s) % n * sn]
+                let q: f32 = fine[row + (n - 1 - x) * sn] - fine[row + (n - 1 - x + s) % n * sn]
+                e += d * d + q * q
+            }
+        }
+        // Halfway wins a tie.
+        e *= 1.0 + std.f32.abs(s.to_f32() / n.to_f32() - 0.5) * 0.2
+        if e < least { least = e; best = s }
+    }
+    let line: Vec<f32> = Vec.filled(n * 4, 0.0)
+    for y in 0..m {
+        for x in 0..n { for c in 0..4u64 { line[x * 4 + c] = p.v[(y * sm + x * sn) * 4 + c] } }
+        for x in 0..n {
+            let d: u64 = std.num.min(x, n - 1 - x)
+            if d >= band { continue }
+            let far: u64 = (x + best) % n
+            let t: f32 = 1.0 - d.to_f32() / band.to_f32()
+            // The brighter of the two shows first, so the border follows what is in the picture.
+            let gain: f32 = pix_fit(light[y * sm + x * sn] / light[y * sm + far * sn], 0.25, 4.0)
+            let bias: f32 = (lum[y * sm + far * sn] - lum[y * sm + x * sn]) * 0.5
+            let k: f32 = pix_fit((t - 0.5 + bias * 4.0 * t * (1.0 - t)) * 1.8 + 0.5, 0.0, 1.0)
+            k = if d == 0 { 1.0 } else { k * k * (3.0 - 2.0 * k) }
+            for c in 0..4u64 {
+                let a: f32 = line[x * 4 + c]
+                let b: f32 = if c < 3 { std.f32.min(line[far * 4 + c] * gain, line[far * 4 + 3]) } else { line[far * 4 + 3] }
+                p.v[(y * sm + x * sn) * 4 + c] = a + (b - a) * k
+            }
+        }
+    }
+}
+
+// Picking palette colors.
+
+/// How much of the way between two palette colors a dot must be to get the second one, for every place in a repeating square.
+priv fn pix_dots(kind: u8) -> (u64, Vec<f32>) {
+    let side: u64 = match kind { 1 => 2, 2 => 4, 3 => 8, 4 => 4, 5 => 2, 6 => 32, 7 => 32, _ => 1 }
+    if side == 1 { return (1, [0.5]) }
+    if side == 32 { return (32, pix_even_noise()) }
+    let o: Vec<f32> = []
+    for y in 0..side {
+        for x in 0..side {
+            if kind == 4 { o.push(([0u8, 2, 1, 3][y].to_f32() + 0.5) / 4.0) }
+            else if kind == 5 { o.push(((x + y) % 2).to_f32() / 2.0 + 0.25) }
+            else {
+                let k: u64 = 0
+                let bit: u64 = side / 2
+                let unit: u64 = 1
+                while bit > 0 {
+                    let a: u64 = x / bit % 2
+                    let b: u64 = y / bit % 2
+                    k += unit * ((a ^ b) * 2 + b)
+                    unit *= 4
+                    bit /= 2
+                }
+                o.push((k.to_f32() + 0.5) / (side * side).to_f32())
+            }
+        }
+    }
+    (side, o)
+}
+/// Noise without clumps: every next dot goes where the ones before leave the largest hole.
+priv fn pix_even_noise() -> Vec<f32> {
+    let pull: Vec<f32> = []
+    for i in 0..1024u64 {
+        let x: f32 = std.num.min(i % 32, 32 - i % 32).to_f32()
+        let y: f32 = std.num.min(i / 32, 32 - i / 32).to_f32()
+        pull.push(std.f32.exp((x * x + y * y) * -0.22))
+    }
+    let full: Vec<f32> = []
+    let o: Vec<f32> = []
+    let seed: u32 = 12345
+    for _ in 0..1024u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); full.push((seed >> 16).to_f32() * 1e-6); o.push(0.0) }
+    for k in 0..1024u64 {
+        let at: u64 = 0
+        let least: f32 = 1e30
+        for i in 0..1024u64 { if full[i] < least { least = full[i]; at = i } }
+        o[at] = (k.to_f32() + 0.5) / 1024.0
+        for i in 0..1024u64 { full[i] += pull[((i % 32 + 32 - at % 32) % 32) + ((i / 32 + 32 - at / 32) % 32) * 32] }
+        full[at] = 1e31
+    }
+    o
+}
+
+/// A tune made ready to run dot by dot. Making one takes a few milliseconds, so keep it until the tune or a palette changes.
+pub struct Mapper {
+    /// The palette's colors. Empty without one, and when colors go by steps.
+    pub c: Vec<[u8; 3]> = []
+    /// Steps each of red, green and blue is cut into, 0 when the colors are listed.
+    pub steps: u32 = 0
+    pub on: bool = false
+    lab: Vec<V3> = []
+    lit: Vec<V3> = []
+    // Which colors can be the nearest, for each of 16 x 16 x 16 boxes: where its list starts, and the lists.
+    first: Vec<u32> = []
+    list: Vec<u32> = []
+    // The two colors to mix, for each of 32 x 32 x 32 colors, and where between them the eye's middle is.
+    pair: Vec<(u32, u32, f32)> = []
+    side: u64 = 1
+    dots: Vec<f32> = [0.5]
+    curve: Vec<f32> = []
+    gain: f32 = 1.0
+    bright: f32 = 0.0
+    contrast: f32 = 1.0
+    turns: bool = false
+    vivid: f32 = 1.0
+    spin: V2 = V2 { x: 1.0, y: 0.0 }
+    tint: V3 = V3 {}
+    tinted: f32 = 0.0
+}
+
+/// Weighs the parts of a color by how bright they look, for measuring how far along it is between two others.
+@inline priv fn pix_weigh(c: V3) -> V3 { v3(c.x * 0.55, c.y * 0.8, c.z * 0.35) }
+
+/// `own`: the user's palettes, numbered after the built-in ones.
+pub fn Mapper.make(t: Tune, own: [Palette]) -> Mapper {
+    let m: Mapper = Mapper.plain(t)
+    if t.palette == 0 {
+        // The colors come out of a picture, which isn't here. Even steps come close to as many.
+        if t.colors >= 2 { m.on = true; m.steps = std.num.max(std.f32.cbrt(std.num.min(t.colors, 256).to_f32()).round().to_u32(), 2) - 1; m.dither(t) }
+        return m
+    }
+    let i: u64 = t.palette.to_u64() - 1
+    if i == PAL_15BIT || i == PAL_WEB { m.on = true; m.steps = if i == PAL_WEB { 5 } else { 31 }; m.dither(t); return m }
+    if i < palette_count() { m.load(palette_at(i).c, t) } else if i - palette_count() < own.len() { m.load(own[i - palette_count()].c, t) }
+    m
+}
+/// The same with a palette given, such as one from `pick_colors`.
+pub fn Mapper.of(t: Tune, p: Palette) -> Mapper { let m: Mapper = Mapper.plain(t); m.load(p.c, t); m }
+
+/// The color adjustments alone.
+priv fn Mapper.plain(t: Tune) -> Mapper {
+    let m: Mapper = Mapper {}
+    m.gain = std.f32.exp2(pix_fit(t.exposure, -1.0, 1.0) * 2.0)
+    m.bright = pix_fit(t.bright, -1.0, 1.0) * 0.5
+    let c: f32 = pix_fit(t.contrast, -1.0, 1.0)
+    m.contrast = if c > 0.0 { std.f32.exp2(c * 1.7) } else { 1.0 + c }
+    let s: f32 = pix_fit(t.saturation, -1.0, 1.0)
+    m.vivid = if s > 0.0 { 1.0 + s * 1.5 } else { 1.0 + s }
+    let (sn, cs): (f32, f32) = std.f32.sin_cos(pix_fit(t.hue, -1.0, 1.0) * std.f32.TAU)
+    m.spin = v2(cs, sn)
+    m.tinted = pix_fit(t.tinted, -1.0, 1.0)
+    let l: V3 = pix_lab(pix_light(t.tint))
+    // Below 0 it tints with the opposite color.
+    m.tint = if m.tinted < 0.0 { v3(0.0, -l.y, -l.z) } else { v3(0.0, l.y, l.z) }
+    m.tinted = std.f32.abs(m.tinted)
+    m.turns = t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0
+    for i in 0..256u64 { m.curve.push(m.level(PIX_LIN[i])) }
+    m
+}
+priv fn Mapper.dither(mut m: Mapper, t: Tune) { let (n, d): (u64, Vec<f32>) = pix_dots(t.dither); m.side = n; m.dots = d }
+
+priv fn Mapper.load(mut m: Mapper, c: [[u8; 3]], t: Tune) {
+    let n: u64 = std.num.min(c.len(), 1024)
+    if n == 0 { return }
+    m.on = true
+    for i in 0..n { let l: V3 = pix_light(c[i]); m.c.push(c[i]); m.lit.push(pix_weigh(l)); m.lab.push(pix_lab(l)) }
+    for i in 0..4096u64 {
+        let lo: V3 = v3((i / 256).to_f32(), (i / 16 % 16).to_f32(), (i % 16).to_f32()).scale(1.0 / 16.0)
+        let mid: V3 = pix_lab(v3(pix_lin(lo.x + 0.03125), pix_lin(lo.y + 0.03125), pix_lin(lo.z + 0.03125)))
+        let r: f32 = 0.0
+        for k in 0..8u64 {
+            let q: V3 = pix_lab(v3(pix_lin(lo.x + (k & 1).to_f32() * 0.0625), pix_lin(lo.y + (k / 2 & 1).to_f32() * 0.0625), pix_lin(lo.z + (k / 4).to_f32() * 0.0625)))
+            r = std.f32.max(r, pix_far(mid, q))
+        }
+        let near: f32 = 1e30
+        for p in m.lab { near = std.f32.min(near, pix_far(p, mid)) }
+        let reach: f32 = std.f32.sqrt(near) + std.f32.sqrt(r) * 2.2 + 0.002
+        m.first.push(m.list.len().to_u32())
+        for k in 0..n { if pix_far(m.lab[k], mid) <= reach * reach { m.list.push(k.to_u32()) } }
+    }
+    m.first.push(m.list.len().to_u32())
+    m.dither(t)
+    if t.dither == 0 || t.dither > 7 || n < 2 { return }
+    for _ in 0..32768u64 { m.pair.push((0, 0, 0.5)) }
+    // Colors near a box of 4 x 4 x 4, then the best two of the nearest few for each color in it.
+    let far: Vec<f32> = Vec.filled(n, 0.0)
+    for b in 0..512u64 {
+        let mid: V3 = pix_lab(v3(pix_cell(b / 64 * 4 + 1), pix_cell(b / 8 % 8 * 4 + 1), pix_cell(b % 8 * 4 + 1)))
+        for k in 0..n { far[k] = pix_far(m.lab[k], mid) }
+        let some: [u32; 14] = [0; 14]
+        let ns: u64 = pix_nearest(mut far, mut some)
+        for i in 0..64u64 {
+            let r: u64 = b / 64 * 4 + i / 16
+            let g: u64 = b / 8 % 8 * 4 + i / 4 % 4
+            let l: u64 = b % 8 * 4 + i % 4
+            m.pair[(r << 10) | (g << 5) | l] = m.best_pair(pix_lab(v3(pix_cell(r), pix_cell(g), pix_cell(l))), some, ns)
+        }
+    }
+}
+@inline priv fn pix_cell(i: u64) -> f32 { pix_lin(i.to_f32() / 31.0) }
+/// Fills `out` with the places of the smallest numbers, nearest first. Uses `far` up.
+priv fn pix_nearest(mut far: Vec<f32>, mut out: [u32; 14]) -> u64 {
+    let n: u64 = std.num.min(far.len(), 14)
+    for i in 0..n {
+        let at: u64 = 0
+        let least: f32 = 1e30
+        for k in 0..far.len() { if far[k] < least { least = far[k]; at = k } }
+        out[i] = at.to_u32()
+        far[at] = 1e31
+    }
+    n
+}
+/// The two colors that mix to `c`, darker first. A mix costs as much as it misses `c`, and some for how rough it looks.
+priv fn Mapper.best_pair(m: Mapper, c: V3, some: [u32; 14], ns: u64) -> (u32, u32, f32) {
+    // The nearest six of them.
+    let near: [f32; 6] = [1e30; 6]
+    let who: [u64; 6] = [0; 6]
+    for i in 0..ns {
+        let k: u64 = some[i].to_u64()
+        let d: f32 = pix_far(m.lab[k], c)
+        if d >= near[5] { continue }
+        let at: u64 = 5
+        while at > 0 && near[at - 1] > d { near[at] = near[at - 1]; who[at] = who[at - 1]; at -= 1 }
+        near[at] = d
+        who[at] = k
+    }
+    let n: u64 = std.num.min(ns, 6)
+    let least: f32 = 1e30
+    let a: u64 = who[0]
+    let b: u64 = who[0]
+    for i in 0..n {
+        let p: V3 = m.lab[who[i]]
+        for j in i + 1..n {
+            let d: V3 = m.lab[who[j]].sub(p)
+            let len: f32 = d.dot(d)
+            if len < 1e-9 { continue }
+            let t: f32 = pix_fit(c.sub(p).dot(d) / len, 0.0, 1.0)
+            let e: f32 = pix_far(c, p.along(d, t)) + len * t * (1.0 - t) * (0.12 + len * 8.0)
+            if e < least { least = e; a = who[i]; b = who[j] }
+        }
+    }
+    if m.lab[a].x > m.lab[b].x { let k: u64 = a; a = b; b = k }
+    let d: V3 = m.lit[b].sub(m.lit[a])
+    let mid: V3 = pix_weigh(pix_unlab(m.lab[a].lerp(m.lab[b], 0.5)))
+    (a.to_u32(), b.to_u32(), pix_fit(mid.sub(m.lit[a]).dot(d) / std.f32.max(d.dot(d), 1e-12), 0.0, 1.0))
+}
+
+/// One part of a color through exposure, brightness and contrast. Linear in, sRGB out.
+@inline priv fn Mapper.level(m: Mapper, l: f32) -> f32 { pix_fit((pix_gam(l * m.gain) + m.bright - 0.5) * m.contrast + 0.5, 0.0, 1.0) }
+/// Saturation, hue and tint, sRGB in and out.
+priv fn Mapper.turn(m: Mapper, c: V3) -> V3 {
+    let l: V3 = pix_lab(v3(pix_lin(c.x), pix_lin(c.y), pix_lin(c.z)))
+    let a: V2 = v2(l.y * m.spin.x - l.z * m.spin.y, l.y * m.spin.y + l.z * m.spin.x).scale(m.vivid)
+    // Black and white take no tint.
+    let k: f32 = pix_fit(l.x * (1.0 - l.x) * 4.4, 0.0, 1.0)
+    let o: V3 = pix_unlab(v3(l.x, a.x + (m.tint.y * k - a.x) * m.tinted, a.y + (m.tint.z * k - a.y) * m.tinted))
+    v3(pix_gam(o.x), pix_gam(o.y), pix_gam(o.z))
+}
+/// The palette color nearest to an sRGB color whose linear light is `l`.
+@inline priv fn Mapper.nearest(m: Mapper, c: V3, l: V3) -> u64 {
+    let r: u64 = std.num.min((c.x * 16.0).to_u64(), 15)
+    let g: u64 = std.num.min((c.y * 16.0).to_u64(), 15)
+    let b: u64 = std.num.min((c.z * 16.0).to_u64(), 15)
+    let cell: u64 = (r << 8) | (g << 4) | b
+    let from: u64 = m.first[cell].to_u64()
+    let to: u64 = m.first[cell + 1].to_u64()
+    if to == from + 1 { return m.list[from].to_u64() }
+    let q: V3 = pix_lab(l)
+    let at: u64 = 0
+    let least: f32 = 1e30
+    for i in from..to { let k: u64 = m.list[i].to_u64(); let d: f32 = pix_far(m.lab[k], q); if d < least { least = d; at = k } }
+    at
+}
+/// One part of a color cut into steps. `t`: 0..1 threshold, `spread` how much of it counts.
+@inline priv fn pix_step(c: f32, steps: f32, t: f32, spread: f32) -> f32 {
+    let x: f32 = c * steps
+    let lo: f32 = x.floor()
+    if x - lo < 0.001 { return lo / steps }
+    let a: f32 = pix_lin(lo / steps)
+    let d: f32 = std.f32.max(pix_lin((lo + 1.0) / steps) - a, 1e-9)
+    let mid: f32 = (pix_lin((lo + 0.5) / steps) - a) / d
+    if (pix_lin(c) - a) / d > mid + (t - mid) * spread { (lo + 1.0) / steps } else { lo / steps }
+}
+/// The palette color for an sRGB color at a place, with ordered dithering.
+priv fn Mapper.pick(m: Mapper, c: V3, spread: f32, x: u32, y: u32) -> [u8; 3] {
+    let t: f32 = m.dots[y.to_u64() % m.side * m.side + x.to_u64() % m.side]
+    if m.steps > 0 {
+        let s: f32 = m.steps.to_f32()
+        let k: f32 = if m.side == 1 { 0.0 } else { spread }
+        return pix_bytes(v3(pix_step(c.x, s, t, k), pix_step(c.y, s, t, k), pix_step(c.z, s, t, k)))
+    }
+    let l: V3 = v3(pix_lin(c.x), pix_lin(c.y), pix_lin(c.z))
+    if m.pair.len() == 0 || spread <= 0.0 { return m.c[m.nearest(c, l)] }
+    let (a, b, mid): (u32, u32, f32) = m.pair[((c.x * 31.0 + 0.5).to_u64() << 10) | ((c.y * 31.0 + 0.5).to_u64() << 5) | (c.z * 31.0 + 0.5).to_u64()]
+    let p: V3 = m.lit[a.to_u64()]
+    let d: V3 = m.lit[b.to_u64()].sub(p)
+    let k: f32 = pix_weigh(l).sub(p).dot(d)
+    m.c[(if k > (mid + (t - mid) * spread) * d.dot(d) { b } else { a }).to_u64()]
+}
+@inline priv fn pix_mix(a: V3, b: [u8; 3], k: f32) -> [u8; 3] {
+    if k >= 1.0 { return b }
+    pix_bytes(a.lerp(v3(b[0].to_f32(), b[1].to_f32(), b[2].to_f32()).scale(1.0 / 255.0), k))
+}
+
+/// True if it leaves every picture as it is.
+pub fn Tune.plain(t: Tune) -> bool {
+    t.size == 0 && t.palette == 0 && t.colors < 2 && !t.seamless && !(t.blur > 0.0) && !(t.sharp > 0.0) && !t.tones()
+}
+priv fn Tune.tones(t: Tune) -> bool { t.exposure != 0.0 || t.bright != 0.0 || t.contrast != 0.0 || t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0 }
+
+/// One dot through the colors, the palette and ordered dithering. `pal` is `Mapper.make` of the same tune.
+/// Spreading (dither 7) needs the dots around, so here even noise stands in for it.
+pub fn Tune.dot(t: Tune, pal: Mapper, c: [u8; 3], x: u32, y: u32) -> [u8; 3] {
+    if pal.curve.len() < 256 { return c }
+    let a: V3 = v3(pal.curve[c[0].to_u64()], pal.curve[c[1].to_u64()], pal.curve[c[2].to_u64()])
+    if pal.turns { a = pal.turn(a) }
+    if !pal.on { return pix_bytes(a) }
+    pix_mix(a, pal.pick(a, pix_fit(t.spread, 0.0, 1.0), x, y), pix_fit(t.strength, 0.0, 1.0))
+}
+
+/// Floyd and Steinberg's way: what a dot gets wrong is made up for by the dots after it, in linear light, back and forth.
+priv fn Mapper.diffuse(m: Mapper, t: Tune, mut p: Picture) {
+    let w: u64 = p.w.to_u64()
+    let spread: f32 = pix_fit(t.spread, 0.0, 1.0)
+    let strength: f32 = pix_fit(t.strength, 0.0, 1.0)
+    let s: f32 = m.steps.to_f32()
+    let now: Vec<V3> = Vec.filled(w + 2, V3 {})
+    let next: Vec<V3> = Vec.filled(w + 2, V3 {})
+    let low: V3 = v3(-1.0, -1.0, -1.0)
+    let high: V3 = v3(1.0, 1.0, 1.0)
+    for y in 0..p.h.to_u64() {
+        for i in 0..w + 2 { now[i] = next[i]; next[i] = V3 {} }
+        for i in 0..w {
+            let x: u64 = if y % 2 == 0 { i } else { w - 1 - i }
+            let at: u64 = (y * w + x) * 4
+            let c: [u8; 3] = [p.px[at], p.px[at + 1], p.px[at + 2]]
+            // Clear dots get a color too, but neither take nor pass on what is wrong.
+            let clear: bool = p.px[at + 3] == 0
+            let want: V3 = if clear { pix_light(c) } else { pix_light(c).along(now[x + 1], spread) }
+            let l: V3 = want.max(V3 {}).min(high)
+            let g: V3 = v3(pix_gam(l.x), pix_gam(l.y), pix_gam(l.z))
+            let o: [u8; 3] = if m.steps > 0 { pix_bytes(g.scale(s).add(v3(0.5, 0.5, 0.5)).floors().scale(1.0 / s)) } else { m.c[m.nearest(g, l)] }
+            let e: V3 = want.sub(pix_light(o)).max(low).min(high).scale(1.0 / 16.0)
+            let (ahead, behind): (u64, u64) = if y % 2 == 0 { (x + 2, x) } else { (x, x + 2) }
+            if !clear {
+                now[ahead] = now[ahead].along(e, 7.0)
+                next[behind] = next[behind].along(e, 3.0)
+                next[x + 1] = next[x + 1].along(e, 5.0)
+                next[ahead] = next[ahead].along(e, 1.0)
+            }
+            let r: [u8; 3] = pix_mix(v3(c[0].to_f32(), c[1].to_f32(), c[2].to_f32()).scale(1.0 / 255.0), o, strength)
+            for k in 0..3u64 { p.px[at + k] = r[k] }
+        }
+    }
+}
+priv fn V3.floors(a: V3) -> V3 { v3(a.x.floor(), a.y.floor(), a.z.floor()) }
+
+/// The size a picture comes out at: `size` along the longer side, never more than it has.
+pub fn pixel_size(w: u32, h: u32, size: u32) -> (u32, u32) {
+    let long: u32 = std.num.max(w, h)
+    if size == 0 || size >= long { return (w, h) }
+    let short: u64 = (std.num.min(w, h).to_u64() * size.to_u64() * 2 + long.to_u64()) / (long.to_u64() * 2)
+    let s: u32 = std.num.max(short, 1).to_u32()
+    if w >= h { (size, s) } else { (s, size) }
+}
+
+/// The whole chain: smaller, sharper or softer, seamless, colors, palette. `own`: the user's palettes, numbered after the built-in ones.
+pub fn pixelize(src: Picture, t: Tune, own: [Palette]) -> Picture {
+    let o: Picture = Picture { id: src.id, name: src.name.clone(), w: src.w, h: src.h }
+    if !pix_whole(src) || t.plain() { o.px = src.px.clone(); return o }
+    let (w, h): (u32, u32) = pixel_size(src.w, src.h, t.size)
+    let m: Mapper = Mapper.plain(t)
+    let soft: f32 = pix_fit(t.blur, 0.0, 1.0)
+    let sharp: f32 = pix_fit(t.sharp, 0.0, 1.0)
+    let n: u64 = w.to_u64() * h.to_u64()
+    if w == src.w && h == src.h && soft == 0.0 && sharp == 0.0 && !t.seamless {
+        o.px = src.px.clone()
+        if t.tones() {
+            for i in 0..n { let c: [u8; 3] = t.dot(m, [src.px[i * 4], src.px[i * 4 + 1], src.px[i * 4 + 2]], 0, 0); for k in 0..3u64 { o.px[i * 4 + k] = c[k] } }
+        }
+    } else {
+        o.w = w
+        o.h = h
+        o.px = m.shrink(src, t, soft, sharp)
+    }
+    if t.palette == 0 && t.colors < 2 { return o }
+    // From here on the colors are done, only the palette is left.
+    let plain: Tune = Tune { palette: t.palette, colors: t.colors, dither: t.dither, spread: t.spread, strength: t.strength }
+    let pal: Mapper = if t.palette == 0 { Mapper.of(plain, pick_colors(o, t.colors)) } else { Mapper.make(plain, own) }
+    if !pal.on { return o }
+    for i in 0..n { o.px[i * 4 + 3] = if o.px[i * 4 + 3] < 128 { 0 } else { 255 } }
+    if t.dither == 7 && t.spread > 0.0 { pal.diffuse(plain, mut o) }
+    else {
+        for i in 0..n {
+            let c: [u8; 3] = plain.dot(pal, [o.px[i * 4], o.px[i * 4 + 1], o.px[i * 4 + 2]], (i % w.to_u64()).to_u32(), (i / w.to_u64()).to_u32())
+            for k in 0..3u64 { o.px[i * 4 + k] = c[k] }
+        }
+    }
+    o
+}
+/// Everything that looks at more than one dot, then the colors.
+priv fn Mapper.shrink(m: Mapper, src: Picture, t: Tune, soft: f32, sharp: f32) -> Vec<u8> {
+    let (w, h): (u32, u32) = pixel_size(src.w, src.h, t.size)
+    let long: f32 = std.num.max(w, h).to_f32()
+    // Sharpening and matching edges go better before the last dots are made.
+    let k: u64 = if sharp == 0.0 && !t.seamless { 1 } else { std.num.clamp(std.num.min(src.w / w, src.h / h), 1, if t.seamless { 4 } else { 2 }).to_u64() }
+    let b: PixBuf = pix_reduce(src, w.to_u64() * k, h.to_u64() * k)
+    if t.seamless { pix_seam(mut b, 0.2) }
+    if sharp > 0.0 { pix_sharpen(mut b, 0.9 * k.to_f32(), sharp * 2.0, t.seamless) }
+    if k > 1 { b = pix_fewer(b, k) }
+    // Squared, so the slider is finer at its start.
+    if soft > 0.0 { pix_blur(mut b.v, b.w, b.h, 4, std.f32.max(soft * soft * 0.06 * long, soft * 0.6), t.seamless) }
+    m.bytes(b, !t.tones())
+}
+/// Light back to bytes, through the colors unless `same`.
+priv fn Mapper.bytes(m: Mapper, b: PixBuf, same: bool) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(b.v.len())
+    for i in 0..b.w * b.h {
+        let a: f32 = b.v[i * 4 + 3]
+        // What is behind a clear dot has no color. Black will do.
+        let k: f32 = if a > 1e-6 { 1.0 / a } else { 0.0 }
+        let c: V3 = v3(b.v[i * 4] * k, b.v[i * 4 + 1] * k, b.v[i * 4 + 2] * k)
+        c = if same { v3(pix_gam(c.x), pix_gam(c.y), pix_gam(c.z)) } else { v3(m.level(c.x), m.level(c.y), m.level(c.z)) }
+        if m.turns { c = m.turn(c) }
+        o.push(pix_byte(c.x))
+        o.push(pix_byte(c.y))
+        o.push(pix_byte(c.z))
+        o.push(pix_byte(a))
+    }
+    o
+}
+priv fn pix_out(b: PixBuf) -> Vec<u8> { Mapper.plain(Tune {}).bytes(b, true) }
+/// Averages every `k` by `k` dots into one.
+priv fn pix_fewer(p: PixBuf, k: u64) -> PixBuf {
+    let w: u64 = p.w / k
+    let h: u64 = p.h / k
+    let o: Vec<f32> = Vec.filled(w * h * 4, 0.0)
+    let part: f32 = 1.0 / (k * k).to_f32()
+    for y in 0..h * k { for x in 0..w * k { for c in 0..4u64 { o[(y / k * w + x / k) * 4 + c] += p.v[(y * p.w + x) * 4 + c] * part } } }
+    PixBuf { w, h, v: o }
+}
+
+// Picking a palette out of a picture.
+
+/// Up to `n` colors that stand for the picture, dark to light. A picture with no more than that gives exactly its own.
+/// Small bright spots count for more than their size, so they keep their color.
+pub fn pick_colors(src: Picture, n: u32) -> Palette {
+    let p: Palette = Palette { name: "Picked", c: [] }
+    let want: u64 = std.num.clamp(n, 1, 256).to_u64()
+    if !pix_whole(src) { p.c.push([0, 0, 0]); return p }
+    // Sum and count in boxes of 32 x 32 x 32, or 64 when many are wanted.
+    let k: u64 = if want > 48 { 6 } else { 5 }
+    let sum: Vec<(u64, u64, u64, u64)> = Vec.filled(1 << (k * 3), (0, 0, 0, 0))
+    let exact: Map<u32, bool> = Map.new()
+    let last: u32 = std.u32.MAX
+    for i in 0..src.w.to_u64() * src.h.to_u64() {
+        if src.px[i * 4 + 3] < 128 { continue }
+        let r: u64 = src.px[i * 4].to_u64()
+        let g: u64 = src.px[i * 4 + 1].to_u64()
+        let b: u64 = src.px[i * 4 + 2].to_u64()
+        let c: u32 = ((r << 16) | (g << 8) | b).to_u32()
+        if c != last && exact.len() <= want { exact.insert(c, true) }
+        last = c
+        let box: u64 = (r >> (8 - k) << (k * 2)) | (g >> (8 - k) << k) | (b >> (8 - k))
+        let s: (u64, u64, u64, u64) = sum[box]
+        sum[box] = (s.0 + r, s.1 + g, s.2 + b, s.3 + 1)
+    }
+    if exact.len() == 0 { p.c.push([0, 0, 0]); return p }
+    if exact.len() <= want {
+        for k in exact.keys_view() { p.c.push([(k >> 16).to_u8(), (k >> 8).to_u8(), k.to_u8()]) }
+        pix_by_light(mut p.c)
+        return p
+    }
+    let at: Vec<V3> = []
+    let heft: Vec<f32> = []
+    for s in sum {
+        if s.3 == 0 { continue }
+        let k: f32 = 1.0 / (s.3.to_f32() * 255.0)
+        let l: V3 = pix_lab(v3(pix_lin(s.0.to_f32() * k), pix_lin(s.1.to_f32() * k), pix_lin(s.2.to_f32() * k)))
+        at.push(l)
+        heft.push(std.f32.sqrt(s.3.to_f32()) * (1.0 + 4.0 * std.f32.sqrt(l.y * l.y + l.z * l.z)))
+    }
+    // Start from the middle, then always from what is worst served so far.
+    let mean: V3 = V3 {}
+    let all: f32 = 0.0
+    for i in 0..at.len() { mean = mean.along(at[i], heft[i]); all += heft[i] }
+    mean = mean.scale(1.0 / all)
+    let from: Vec<V3> = [mean]
+    let gap: Vec<f32> = Vec.filled(at.len(), 1e30)
+    let of: Vec<u32> = Vec.filled(at.len(), 0)
+    while from.len() < want {
+        let c: V3 = from[from.len() - 1]
+        let worst: f32 = -1.0
+        let who: u64 = 0
+        for i in 0..at.len() {
+            gap[i] = std.f32.min(gap[i], pix_far(at[i], c))
+            if gap[i] * heft[i] > worst { worst = gap[i] * heft[i]; who = i }
+        }
+        if worst <= 0.0 { break }
+        from.push(at[who])
+    }
+    let many: u64 = from.len()
+    for _ in 0..8u64 {
+        let to: Vec<V3> = Vec.filled(many, V3 {})
+        let w: Vec<f32> = Vec.filled(many, 0.0)
+        for i in 0..at.len() {
+            let best: u64 = 0
+            let least: f32 = 1e30
+            for k in 0..many { let d: f32 = pix_far(at[i], from[k]); if d < least { least = d; best = k } }
+            of[i] = best.to_u32()
+            to[best] = to[best].along(at[i], heft[i])
+            w[best] += heft[i]
+        }
+        for k in 0..many { if w[k] > 0.0 { from[k] = to[k].scale(1.0 / w[k]) } }
+    }
+    // Averages lose the ends. Half of the way back to the darkest and the lightest keeps the depth.
+    let dark: u64 = 0
+    let light: u64 = 0
+    for i in 0..at.len() { if at[i].x < at[dark].x { dark = i }; if at[i].x > at[light].x { light = i } }
+    for e in [dark, light] { let k: u64 = of[e].to_u64(); from[k] = from[k].lerp(at[e], 0.6) }
+    for f in from { let l: V3 = pix_unlab(f); let c: [u8; 3] = pix_bytes(v3(pix_gam(l.x), pix_gam(l.y), pix_gam(l.z))); if !p.c.contains(c) { p.c.push(c) } }
+    pix_by_light(mut p.c)
+    p
+}
+priv fn pix_by_light(mut c: Vec<[u8; 3]>) {
+    c.sort_by { a, b =>
+        let x: f32 = pix_lab(pix_light(a)).x
+        let y: f32 = pix_lab(pix_light(b)).x
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+}

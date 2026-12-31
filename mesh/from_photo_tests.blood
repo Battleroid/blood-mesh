@@ -1,0 +1,61 @@
+namespace mesh
+/// Bricks in light that falls off to the right.
+priv fn photo_wall(w: u32, h: u32) -> Picture {
+    let p: Picture = Picture { w, h }
+    for y in 0..h { for x in 0..w {
+        let (m, _): (f32, f32) = pattern_at(4, v3(x.to_f32() / 24.0, y.to_f32() / 24.0, 0.0), axis(2), 1.0, 1)
+        let l: f32 = (1.0 - x.to_f32() / w.to_f32() * 0.7) * (if m > 0.9 { 0.35 } else { 1.0 })
+        p.px.push((l * 200.0).to_u8())
+        p.px.push((l * 120.0).to_u8())
+        p.px.push((l * 90.0).to_u8())
+        p.px.push(255)
+    } }
+    p
+}
+/// Middle brightness of the left and of the right quarter.
+priv fn photo_sides(px: [u8], step: u64, w: u64, h: u64) -> (f32, f32) {
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for y in 0..h { for x in 0..w / 4 { a += px[(y * w + x) * step].to_f32(); b += px[(y * w + w - 1 - x) * step].to_f32() } }
+    let n: f32 = (h * (w / 4)).to_f32()
+    (a / n, b / n)
+}
+test "gaps are low and the light doesn't count" {
+    let p: Picture = photo_wall(120, 96)
+    let h: Vec<u8> = photo_height(p)
+    let r: Vec<u8> = photo_rough(p)
+    let (gap, brick, rough, smooth, n, k): (f32, f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for y in 0..96u32 { for x in 0..120u32 {
+        let i: u64 = (y * 120 + x).to_u64()
+        if pattern_at(4, v3(x.to_f32() / 24.0, y.to_f32() / 24.0, 0.0), axis(2), 1.0, 1).0 > 0.9 { gap += h[i].to_f32(); rough += r[i].to_f32(); n += 1.0 } else { brick += h[i].to_f32(); smooth += r[i].to_f32(); k += 1.0 }
+    } }
+    assert gap / n < 100.0 && brick / k > 130.0
+    assert rough / n > smooth / k + 15.0
+    let (a, b): (f32, f32) = photo_sides(h, 1, 120, 96)
+    assert std.f32.abs(a - b) < 25.0
+}
+test "flattened light is even, and amount 0 changes nothing" {
+    let p: Picture = photo_wall(120, 96)
+    assert flatten_light(p, 0.0).px == p.px
+    let (a, b): (f32, f32) = photo_sides(p.px, 4, 120, 96)
+    let (c, d): (f32, f32) = photo_sides(flatten_light(p, 1.0).px, 4, 120, 96)
+    assert a > b * 1.6 && c < d * 1.15 && d < c * 1.15
+}
+test "an even picture is level and of middling roughness" {
+    let p: Picture = Picture { w: 9, h: 5, px: Vec.filled(180, 255) }
+    for x in photo_height(p) { assert x == 128 }
+    for x in photo_rough(p) { assert x == 150 }
+}
+test "odd photos never stop it" {
+    for (w, h) in [(0u32, 0u32), (1, 1), (1, 9), (9, 1), (2, 2), (5, 3), (31, 30)] {
+        for fill in [0u8, 1, 255] {
+            let p: Picture = Picture { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, fill) }
+            let n: u64 = w.to_u64() * h.to_u64()
+            assert photo_height(p).len() == n && photo_rough(p).len() == n
+            for k in [0.0f32, 1.0, 9.0, -3.0, std.f32.NAN] { assert flatten_light(p, k).px.len() == n * 4 && make_seamless(p, k).px.len() == n * 4 }
+        }
+    }
+    let broken: Picture = Picture { w: 5, h: 5, px: [1, 2, 3] }
+    assert photo_height(broken).len() == 0 && photo_rough(broken).len() == 0
+    assert flatten_light(broken, 1.0).px.len() == 3 && make_seamless(broken, 0.1).px.len() == 3
+}
