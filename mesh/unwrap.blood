@@ -536,14 +536,26 @@ priv fn wrap_pack(w: Wrap, mut isles: Vec<WrapIsle>, d: f32, side: u64, gap: u64
 /// The largest density at which everything fits, or one just below it that puts more edges on whole dots. Narrows the gaps only if there is no other way.
 /// The best places. Large islands stay the right way up unless that makes everything much smaller.
 priv fn wrap_best(w: Wrap, mut isles: Vec<WrapIsle>, side: u64, gap: u64) -> (f32, Vec<WrapSpot>) {
-    let free: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap)
-    let turned: bool = false
     let area: f32 = 0.0
     for s in isles { area += w.area[s.id] }
-    for i in 0..isles.len() { isles[i].stay = w.area[isles[i].id] > area * 0.04; if isles[i].stay && free.1[i].turned { turned = true } }
-    if turned && isles.len() < 1000 { let up: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap); if up.0 > free.0 * 0.82 { free = up } }
+    let best: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap)
+    let most: f32 = best.0 * (0.82 + 0.18 * wrap_upright(w, isles, best.1))
+    // Fewer and fewer islands have to stay the right way up.
+    for part in [0.04f32, 0.09, 0.16] {
+        if most > best.0 * 0.999 || isles.len() > 1000 { break }
+        for s in mut isles { s.stay = w.area[s.id] > area * part }
+        let t: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap)
+        let k: f32 = t.0 * (0.82 + 0.18 * wrap_upright(w, isles, t.1))
+        if k > most { most = k; best = t }
+    }
     for s in mut isles { s.stay = false }
-    free
+    best
+}
+/// How much of the area lies the right way up.
+priv fn wrap_upright(w: Wrap, isles: [WrapIsle], at: [WrapSpot]) -> f32 {
+    let (up, all): (f32, f32) = (0.0, 1e-20)
+    for i in 0..isles.len() { all += w.area[isles[i].id]; if !at[i].turned { up += w.area[isles[i].id] } }
+    up / all
 }
 priv fn wrap_places(w: Wrap, mut isles: Vec<WrapIsle>, side: u64, gap: u64) -> (f32, Vec<WrapSpot>) {
     let area: f32 = 0.0
@@ -701,13 +713,14 @@ pub fn Model.unwrap(mut m: Model, side: u32, gap: u32, all: bool) -> f32 {
     let (d, spots): (f32, Vec<WrapSpot>) = wrap_best(w, mut isles, s, g)
     // One very long island can hold back all others: see if shorter pieces do much better.
     let long: f32 = 0.0
-    for i in isles { long = std.f32.max(long, w.hi[i.id].long()) }
+    let thin: f32 = 0.0
+    for i in isles { if w.hi[i.id].long() > long { long = w.hi[i.id].long(); thin = w.area[i.id] } }
     if long > std.f32.sqrt(sum) * 1.2 {
         let x: Wrap = Wrap.make(m, true)
         x.grow(std.f32.sqrt(sum) * 1.3)
         let cut: Vec<WrapIsle> = x.isles()
         let (e, places): (f32, Vec<WrapSpot>) = wrap_best(x, mut cut, s, g)
-        if e > d * 1.25 { wrap_fit(x, mut cut, e, s); x.write(cut, places, mut m, s, 1); return e / x.size }
+        if e > d * (if thin < sum * 0.12 { 1.06 } else { 1.25 }) { wrap_fit(x, mut cut, e, s); x.write(cut, places, mut m, s, 1); return e / x.size }
     }
     wrap_fit(w, mut isles, d, s)
     w.write(isles, spots, mut m, s, 1)

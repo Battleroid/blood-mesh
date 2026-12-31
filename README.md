@@ -6,6 +6,10 @@ A low-poly modeling and painting tool for the browser. Model on a grid, texture 
 
 288 triangles and one 128 x 128 texture, made with the tools on the screen.
 
+![A television made in the tool, off, from behind, switched on, and like on an old console](docs/pictures/tv.jpg)
+
+264 triangles and one 256 x 256 texture.
+
 ## Run it
 
 ```

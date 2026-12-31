@@ -218,3 +218,34 @@ test "dirt from a crevice doesn't get around a rim" {
     for i in 0..s.chart.face.len() { if s.chart.face[i] == 0 { continue }; let t: Tri = s.chart.tris[s.chart.face[i].to_u64() - 1]; if t.n.x > 0.9 { most = std.num.max(most, s.geo.gap[i]) } }
     assert most < 8
 }
+test "a round opening in a face with round corners has four corners, and bulges evenly" {
+    for n in 1..=3u32 { for m in 1..=3u32 {
+        let o: Obj = edit_cube()
+        o.marks = []
+        for x in [-1.0f32, 1.0] { for y in [0.0f32, 2.0] { o.marks.push(edit_edge_at(o, v3(x, y, 1.0), v3(x, y, -1.0))) } }
+        o.round_edges(0.2, n)
+        o.marks = []
+        o.select_none()
+        o.f[edit_facing(o, v3(0.0, 0.0, 1.0))].sel = true
+        o.opening(0.15, 0.1, 0.2, m, 0.0)
+        assert_block(o)
+        for f in o.f { if f.sel { assert f.c.len() == (4 * (m + 1)).to_u64() } }
+        o.bulge(0.1, 3)
+        assert_block(o)
+        // The middle is a small part of the whole.
+        let (most, all): (f32, f32) = (0.0, 0.0)
+        for f in 0..o.f.len() { if o.f[f].sel { let a: f32 = o.area2(f).len(); most = std.f32.max(most, a); all += a } }
+        assert most < all * 0.16
+    } }
+}
+test "a wide opening with curved sides bulges in even rows" {
+    let o: Obj = edit_cube()
+    for v in mut o.v { v.p.x *= 1.6 }
+    o.f[edit_facing(o, v3(0.0, 0.0, 1.0))].sel = true
+    o.opening(0.1, 0.0, 0.1, 2, 0.02)
+    let n: u64 = 0
+    for f in o.f { if f.sel { n = f.c.len() } }
+    o.bulge(0.1, 3)
+    assert_block(o)
+    assert edit_count(o) == (n / 4) * (n / 4)
+}

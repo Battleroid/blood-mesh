@@ -15,8 +15,8 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 
 | Script | Does |
 |---|---|
-| `phone.mjs [folder]` | models, paints and exports a flip phone |
-| `terminal.mjs`, `photos.mjs` | a detailed terminal; photos on a TV and a wall |
+| `phone.mjs`, `tv.mjs [folder]` | model, paint and export a flip phone and a television, with what `hands.mjs` can do |
+| `photos.mjs` | photos on a TV and a wall |
 | `plate.mjs` | a thin plate on a slab stays whole in the console styles |
 | `files.mjs` | saves, opens, exports, takes in, and hands in broken files |
 | `fuzz.mjs [seed] [seconds]` | random input, undone and redone |

@@ -143,6 +143,12 @@ pub fn App.views(mut a: App, whole: Rect) {
     let narrow: f32 = std.f32.clamp(a.ports[0].r.w / std.f32.max(a.ports[0].r.h, 1.0), 0.2, 1.0)
     if a.narrow > 0.0 && a.narrow != narrow { a.ports[0].cam.dist *= a.narrow / narrow }
     a.narrow = narrow
+    // Nothing stays lit once the pointer has left the views.
+    if a.mode == MODEL && a.grip.what == 0 && a.near.len() + a.ahead.len() > 0 {
+        let left: bool = true
+        for i in a.over { if a.ports[i].r.has(a.u.pointer.pos) { left = false } }
+        if left { a.near = []; a.near_hit = []; a.ahead = [] }
+    }
     for k in 0..a.over.len() {
         let i: u64 = a.over[k]
         let r: Rect = a.ports[i].r
