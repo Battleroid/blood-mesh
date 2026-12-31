@@ -235,6 +235,7 @@ priv fn FbxDoc.nums(mut d: FbxDoc, p: u32) -> Vec<f64> fails { FileError } {
             open = std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: n * wide }) catch { _ => { fail gltf_no("The file is damaged: a list of numbers can't be unpacked") } }
             if open.len() != n * wide { fail gltf_no("The file is damaged: a list of numbers is too short") }
         }
+        if o.len() == 0 { o = Vec.with_capacity(n) }
         for i in 0..n { o.push(if v.zip { fbx_num(open, i * wide, v.code).0 } else { fbx_num(raw, i * wide, v.code).0 }) }
     }
     o

@@ -316,3 +316,59 @@ test "how much of a material can be seen" {
     let m: Loaded = fbx_t_one([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [], "P: \"Maya|metallic\", \"Float\", \"\", \"A\",0.75\nP: \"Maya|roughness\", \"Float\", \"\", \"A\",0.125")?
     assert m.looks[0].metal == 0.75 && m.looks[0].rough == 0.125
 }
+test "in older files things go by their names" {
+    let s: str = """
+; FBX 6.1.0 project file
+Creator: "FBX SDK/FBX Plugins build 20070228"
+Objects:  {
+    Model: "Model::Holder", "Null" {
+        Properties60:  {
+            Property: "Lcl Translation", "Lcl Translation", "A+",0,100,0
+            Property: "PreRotation", "Vector3D", "",0,0,90
+        }
+    }
+    Model: "Model::Leaf", "Mesh" {
+        Properties60:  {
+            Property: "Lcl Translation", "Lcl Translation", "A+",50,0,0
+        }
+        Vertices: 0,0,0,100,0,0
+        ,100,0,-100,0,0,-100
+        PolygonVertexIndex: 0,1,-3,0,2,-4
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByVertice"
+            ReferenceInformationType: "Direct"
+            Normals: 0,1,0,0,1,0,0,1,0,0,1,0
+        }
+        LayerElementMaterial: 0 {
+            MappingInformationType: "AllSame"
+            ReferenceInformationType: "Direct"
+            Materials: 0
+        }
+    }
+    Material: "Material::Green", "" {
+        ShadingModel: "phong"
+        Properties60:  {
+            Property: "DiffuseColor", "ColorRGB", "",0,1,0
+        }
+    }
+    Texture: "Texture::leaf", "TextureVideoClip" {
+        Media: "Video::leaf"
+        FileName: "D:/pictures/leaf.tga"
+    }
+}
+Connections:  {
+    Connect: "OO", "Model::Holder", "Model::Scene"
+    Connect: "OO", "Model::Leaf", "Model::Holder"
+    Connect: "OO", "Material::Green", "Model::Leaf"
+    Connect: "OO", "Texture::leaf", "Model::Leaf"
+}
+"""
+    let l: Loaded = Fbx.read(std.bytes.of_str(s))?
+    let o: view Obj = l.model.objs[0]
+    // The holder stands a meter up and is turned, so half a meter to the side is half a meter up.
+    assert o.name == "Leaf" && o.f.len() == 1 && o.bounds().0.dist(v3(0.0, 1.5, -1.0)) < 1e-6 && o.bounds().1.dist(v3(0.0, 2.5, 0.0)) < 1e-6
+    // It takes over the pivot of the holder, as with GLB.
+    assert o.pin && o.up == 0 && o.pivot.dist(v3(0.0, 1.0, 0.0)) < 1e-6
+    assert l.looks.len() == 1 && l.looks[0].name == "Green" && l.looks[0].base[0] == 0.0 && l.looks[0].base[1] == 1.0
+    assert l.notes == ["leaf.tga is not in the file. Add it as a picture."]
+}
