@@ -13,16 +13,17 @@ const OP_NAMES: [str; 8] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bul
 
 /// Does the step on everything that is picked.
 priv fn Fresh.run(k: Fresh, mut m: Model) {
+    if k.op == OP_TURN && k.b == 0.0 { m.carry(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap)); return }
     for o in mut m.objs {
         if o.hidden || o.locked { continue }
         let round: bool = false
         match k.op {
             OP_EXTRUDE => { if edit_any_face(o) { o.extrude(k.a); if k.b != 1.0 { o.push(0.0, k.b) } } }
-            OP_INSET => { if edit_any_face(o) { o.inset(k.a); if k.b != 0.0 { o.push(-k.b, 1.0) } } }
+            OP_INSET => { if edit_any_face(o) { if k.gap.x > 0.0 || k.gap.y > 0.0 { o.opening(k.a, k.b, k.gap.x, k.n, k.gap.y); round = true } else { o.inset(k.a); if k.b != 0.0 { o.push(-k.b, 1.0) } } } }
             OP_BEVEL => { if edit_any_face(o) || o.marks.len() > 0 { o.round_edges(k.a, k.n); round = k.n > 1 } }
             OP_ROUND => { if o.sel { o.pick_sharp(30.0); o.round_edges(k.a, k.n); o.select_none(); round = k.n > 1 } }
             OP_BULGE => { if edit_any_face(o) { o.bulge(k.a, k.n); round = true } }
-            OP_TURN => { if k.b == 0.0 && o.sel || k.b != 0.0 && o.selected_verts(0).len() > 0 { o.transform(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap), k.b != 0.0) } }
+            OP_TURN => { if k.b != 0.0 && o.selected_verts(0).len() > 0 { o.transform(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap), k.b != 0.0) } }
             OP_REPEAT => { if o.sel { o.repeat(k.many, k.gap); o.select_none() } }
             _ => {}
         }
@@ -58,6 +59,9 @@ pub fn App.step_panel(mut a: App) {
         a.u.split(2)
         c = a.u.number("Width", mut k.a, lo: 0.0, hi: 1000.0, step: g * 0.5, drag: g * 0.05, digits: 3)
         c = c.or(a.u.number("Depth", mut k.b, step: g * 0.5, drag: g * 0.05, digits: 3))
+        c = c.or(a.u.number("Round corners", mut k.gap.x, lo: 0.0, hi: 1000.0, step: g * 0.5, drag: g * 0.05, digits: 3))
+        c = c.or(a.u.slider("Curved sides", mut k.gap.y, lo: 0.0, hi: 0.1, reset: 0.0, mul: 1000.0, unit: "%"))
+        if k.gap.x > 0.0 || k.gap.y > 0.0 { let s: f32 = k.n.to_f32(); c = c.or(a.u.slider("Steps", mut s, lo: 1.0, hi: 8.0, step: 1.0, reset: 4.0)); k.n = std.f32.round(s).to_u32() }
     } else if k.op == OP_TURN {
         c = a.u.number(["Around X", "Around Y", "Around Z"][std.num.min(k.n.to_u64(), 2)], mut k.a, step: 5.0, drag: 0.5, digits: 1, unit: "°")
     } else if k.op == OP_REPEAT {

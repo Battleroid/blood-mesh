@@ -654,6 +654,14 @@ pub fn Surface.dot_rect(mut s: Surface, x0: f32, y0: f32, x1: f32, y1: f32, fill
     for y in std.num.max(ay, 0)..=std.num.min(by, k - 1) { for x in std.num.max(ax, 0)..=std.num.min(bx, k - 1) { brush_one(mut s, x, y) } }
     s.near = v2(brush_near(x1), brush_near(y1))
 }
+/// A text whose top left dot is at `x`, `y`. `size`: dots for each dot of a letter, `turn`: quarter turns to the right.
+pub fn Surface.dot_words(mut s: Surface, x: i64, y: i64, words: str, size: u32, turn: u32) {
+    if !brush_fits(s) { return }
+    let (w, h, on): (u32, u32, Vec<bool>) = words_dots(words, turn)
+    let k: i64 = std.num.clamp(size, 1, 64).to_i64()
+    for j in 0..h.to_i64() { for i in 0..w.to_i64() { if on[(j * w.to_i64() + i).to_u64()] { for v in 0..k { for u in 0..k { brush_one(mut s, x + i * k + u, y + j * k + v) } } } } }
+    s.near = v2(x.to_f32(), y.to_f32())
+}
 /// How far row `y` of an ellipse reaches to each side of its middle, in dots. Below 0: it has none.
 priv fn brush_row(y: i64, rx: f32, ry: f32) -> f32 {
     let q: f32 = (y.to_f32() + 0.5 - ry) / ry

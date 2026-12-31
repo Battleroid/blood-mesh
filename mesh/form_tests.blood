@@ -178,3 +178,43 @@ test "a bulged face lies straight on the texture" {
     let d: V2 = m.objs[0].f[best].c[1].uv.sub(m.objs[0].f[best].c[0].uv)
     assert std.f32.min(std.f32.abs(d.x), std.f32.abs(d.y)) < 0.03 * d.len()
 }
+test "round openings are closed, stay inside, and bulge" {
+    for n in 1..=6u32 { for bow in [0.0f32, 0.05] { for deep in [0.0f32, 0.2] {
+        let o: Obj = edit_cube()
+        o.f[edit_facing(o, v3(0.0, 0.0, 1.0))].sel = true
+        o.opening(0.1, deep, 0.4, n, bow)
+        assert_block(o)
+        assert edit_count(o) == 1
+        for f in o.f { if f.sel { assert f.c.len() == (4 * (n + 1) + if bow > 0.0 { 4 * (n - 1) } else { 0 }).to_u64(); for c in f.c { let p: V3 = o.pos(c.v); assert std.f32.abs(p.x) < 0.9001 && p.y > 0.0999 && p.y < 1.9001 && shape_near(p.z, 1.0 - deep) } } }
+        assert std.f32.abs(shape_volume(o) - 8.0 + deep * 3.0) < deep * 0.5 + 1e-3
+        o.inset(0.05)
+        assert_block(o)
+        o.bulge(0.1, 4)
+        assert_block(o)
+    } } }
+}
+test "openings in triangles, in many sides, and larger than the face" {
+    for o in [Obj.pyramid(v3(1.0, 1.0, 1.0)), Obj.cylinder(0.5, 1.0, 7), Obj.wedge(v3(1.0, 1.0, 1.0))] { for w in [0.0f32, 0.05, 9.0] {
+        let p: Obj = o.clone()
+        p.select_all(FACES)
+        p.opening(w, 0.02, 0.1, 3, 0.03)
+        assert_sound(p)
+        assert shape_closed(p)
+    } }
+}
+test "dirt from a crevice doesn't get around a rim" {
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(0.0, 0.0, 1.0))].sel = true
+    o.inset(0.05)
+    o.push(-0.1, 1.0)
+    // The walls are new, so the opening is a box in the box now.
+    let m: Model = Model { objs: [o] }
+    let _ = m.unwrap(128, 2, true)
+    let s: Surface = Surface.new(128)
+    s.fit(m)
+    s.add(wear_at(2), 0)
+    let _ = s.work(1_000_000_000)
+    let most: u8 = 0
+    for i in 0..s.chart.face.len() { if s.chart.face[i] == 0 { continue }; let t: Tri = s.chart.tris[s.chart.face[i].to_u64() - 1]; if t.n.x > 0.9 { most = std.num.max(most, s.geo.gap[i]) } }
+    assert most < 8
+}

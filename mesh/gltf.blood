@@ -5,7 +5,7 @@ namespace mesh
 /// `normal`: y up. `color` and `glow` are sRGB.
 pub struct Baked { pub side: u32, pub color: Vec<u8>, pub normal: Vec<u8>, pub orm: Vec<u8>, pub spec: Vec<u8>, pub glow: Vec<u8> }
 /// One object ready to be drawn or saved: flat arrays, three floats a point (`tan` four, `uv` two). Positions are relative to `pivot`.
-pub struct Part { pub name: str, pub pivot: V3, pub pos: Vec<f32>, pub nor: Vec<f32>, pub tan: Vec<f32>, pub uv: Vec<f32>, pub idx: Vec<u32> }
+pub struct Part { pub name: str, pub pivot: V3, pub pos: Vec<f32>, pub nor: Vec<f32>, pub tan: Vec<f32>, pub uv: Vec<f32>, pub idx: Vec<u32>, pub id: u32 = 0, pub up: u32 = 0 }
 /// `alpha`: 0 solid, 1 cut-out, 2 see-through. `smooth`: linear texture filter, otherwise nearest.
 pub struct SaveAs {
     pub name: str = "model"
@@ -56,7 +56,7 @@ priv fn gltf_shared(o: Obj, dir: Vec<V3>, lim: f32) -> Vec<u32> {
 priv fn gltf_root(g: Vec<u32>, i: u64) -> u64 { let r: u64 = i; while g[r].to_u64() != r { r = g[r].to_u64() }; r }
 /// The object as triangles. Points are split where the texture place or the shading differs. The mirrored half is made here.
 pub fn Obj.part(o: Obj) -> Part {
-    let p: Part = Part { name: o.name.clone(), pivot: o.pivot, pos: [], nor: [], tan: [], uv: [], idx: [] }
+    let p: Part = Part { name: o.name.clone(), pivot: o.pivot, pos: [], nor: [], tan: [], uv: [], idx: [], id: o.id, up: o.up }
     if o.mirror >= 1 && o.mirror <= 3 { let both: Obj = o.mirrored(); both.mirror = 0; return both.part() }
     // Every corner, chained by the point it sits on.
     let dir: Vec<V3> = Vec.with_capacity(o.f.len())
@@ -254,8 +254,19 @@ pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
     let meshes: str = ""
     let kids: str = ""
     let n: u64 = 0
-    for p in parts {
-        if !p.whole() { continue }
+    let used: Vec<u64> = []
+    for i in 0..parts.len() { if parts[i].whole() { used.push(i) } }
+    for pi in used {
+        let p: view Part = parts[pi]
+        // What it hangs on, and what hangs on it. `at`: relative to the first.
+        let at: V3 = p.pivot
+        let root: bool = true
+        let under: str = ""
+        for k in 0..used.len() {
+            let q: view Part = parts[used[k]]
+            if p.up != 0 && q.id == p.up && used[k] != pi { at = p.pivot.sub(q.pivot); root = false }
+            if q.up != 0 && q.up == p.id && used[k] != pi { if !under.is_empty() { under.push(",") }; std.text.push_u64(mut under, k) }
+        }
         let count: u64 = p.pos.len() / 3
         let lo: V3 = v3(std.f32.MAX, std.f32.MAX, std.f32.MAX)
         let hi: V3 = lo.scale(-1.0)
@@ -272,32 +283,33 @@ pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
         gltf_floats3(mut more, hi)
         let ap: u64 = g.floats(pos, 3, "VEC3", more)
         let an: u64 = g.floats(p.nor, 3, "VEC3", "")
-        let at: u64 = g.floats(p.tan, 4, "VEC4", "")
+        let ta: u64 = g.floats(p.tan, 4, "VEC4", "")
         let au: u64 = g.floats(p.uv, 2, "VEC2", "")
         let from: u64 = g.bin.len()
         let small: bool = count <= 65535
         for i in p.idx { if small { g.bin.push_u16_le(i.to_u16()) } else { g.bin.push_u32_le(i) } }
         let view: u64 = g.view(from, 34963)
         let ai: u64 = g.list(view, if small { 5123 } else { 5125 }, p.idx.len(), "SCALAR", "")
-        if n > 0 { nodes.push(","); meshes.push(","); kids.push(",") }
+        if n > 0 { nodes.push(","); meshes.push(",") }
         let name: str = gltf_text(if p.name.is_empty() { "Object" } else { p.name })
         nodes.push("{\"name\":$name,\"mesh\":$n,\"translation\":")
-        gltf_floats3(mut nodes, p.pivot.scale(how.scale))
+        gltf_floats3(mut nodes, at.scale(how.scale))
+        if !under.is_empty() { nodes.push(",\"children\":[$under]") }
         nodes.push("}")
-        meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TANGENT\":$at,\"TEXCOORD_0\":$au},\"indices\":$ai,\"material\":0,\"mode\":4}]}")
-        std.text.push_u64(mut kids, n)
+        meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TANGENT\":$ta,\"TEXCOORD_0\":$au},\"indices\":$ai,\"material\":0,\"mode\":4}]}")
+        if root { if !kids.is_empty() { kids.push(",") }; std.text.push_u64(mut kids, n) }
         n += 1
     }
     let j: str = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"blood-mesh\"},\"scene\":0,\"scenes\":[{\"name\":${gltf_text(how.name)}"
     if n > 0 {
-        let (mat, used): (str, str) = gltf_material(mut g, maps, how)
+        let (mat, more): (str, str) = gltf_material(mut g, maps, how)
         j.push(",\"nodes\":[$kids]}],\"nodes\":[$nodes],\"meshes\":[$meshes],\"materials\":[$mat]")
         if g.ni > 0 {
             j.push(",\"textures\":[${g.texs}],\"images\":[${g.images}],\"samplers\":[{")
             j.push(if how.smooth { "\"magFilter\":9729,\"minFilter\":9987" } else { "\"magFilter\":9728,\"minFilter\":9728" })
             j.push(",\"wrapS\":10497,\"wrapT\":10497}]")
         }
-        if !used.is_empty() { j.push(",\"extensionsUsed\":[$used]") }
+        if !more.is_empty() { j.push(",\"extensionsUsed\":[$more]") }
         j.push(",\"accessors\":[${g.accs}],\"bufferViews\":[${g.views}],\"buffers\":[{\"byteLength\":${g.bin.len()}}]}")
     } else { j.push("}]}") }
     while j.len() % 4 != 0 { j.push(" ") }

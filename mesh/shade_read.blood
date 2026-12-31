@@ -1,0 +1,116 @@
+namespace mesh
+// What a file with triangles meant: which edges look round, and which triangles were one flat face.
+
+/// Finds how the edges are shaded from the shading `n` of every corner, before any faces are joined. `n` runs along with the corners of `o.f`.
+pub fn Obj.shade_from(mut o: Obj, n: Vec<V3>) {
+    let t: Topo = Topo.make(o)
+    let first: Vec<u64> = []
+    let sum: u64 = 0
+    let flat: Vec<V3> = []
+    for f in 0..o.f.len() { first.push(sum); sum += o.f[f].c.len(); flat.push(o.normal(f)) }
+    if sum != n.len() { return }
+    // The bend of each edge in degrees, and whether the shading runs on over it.
+    let round: Vec<(u64, f32)> = []
+    let hard: Vec<(u64, f32)> = []
+    let (most, least): (f32, f32) = (0.0, 180.0)
+    for e in t.e {
+        let (f, h): (u64, u64) = (e.f0.to_u64(), e.f1.to_u64())
+        if e.n != 2 || f == h || o.f[h].c[e.c1.to_u64()].v != e.b { continue }
+        let deg: f32 = std.f32.acos(std.f32.clamp(flat[f].dot(flat[h]), -1.0, 1.0)) * 57.29578
+        if deg < 0.6 { continue }
+        let (j, k): (u64, u64) = (o.f[f].c.len(), o.f[h].c.len())
+        let a: V3 = n[first[f] + e.c0.to_u64()].sub(n[first[h] + (e.c1.to_u64() + 1) % k])
+        let b: V3 = n[first[f] + (e.c0.to_u64() + 1) % j].sub(n[first[h] + e.c1.to_u64()])
+        if a.dot(a) < 1e-4 && b.dot(b) < 1e-4 { round.push((edge_key(e.a, e.b), deg)); most = std.f32.max(most, deg) } else { hard.push((edge_key(e.a, e.b), deg)); least = std.f32.min(least, deg) }
+    }
+    if round.len() == 0 { o.smooth = 0.0; return }
+    // One angle, if one tells them all apart. Otherwise the ones it gets wrong are marked.
+    o.smooth = if most < least { std.f32.ceil(std.f32.min((most + least) * 0.5, most + 10.0)) } else { 40.0 }
+    if o.smooth >= least && most < least { o.smooth = (most + least) * 0.5 }
+    for q in round { if q.1 >= o.smooth { o.soft.push(q.0) } }
+    for q in hard { if q.1 <= o.smooth { o.sharp.push(q.0) } }
+}
+
+/// Joins the triangles of flat areas back into the one face they were cut from. Areas that came out as clean quads stay, and so do areas with holes.
+pub fn Obj.rejoin(mut o: Obj, mut looks: Vec<u32>) {
+    let t: Topo = Topo.make(o)
+    let nf: u64 = o.f.len()
+    let flat: Vec<V3> = []
+    for f in 0..nf { flat.push(o.normal(f)) }
+    let to: Vec<u64> = Vec.filled(nf, std.u64.MAX)
+    let gone: Vec<bool> = Vec.filled(nf, false)
+    let sharp: Set<u64> = Set.new()
+    for k in o.sharp { let _ = sharp.insert(k) }
+    let area: Vec<u64> = []
+    for s in 0..nf {
+        if to[s] != std.u64.MAX { continue }
+        to[s] = s
+        area.clear()
+        area.push(s)
+        let at: u64 = 0
+        let tris: u64 = 0
+        let sides: Map<u32, Corner> = Map.new()
+        let next: Map<u32, u32> = Map.new()
+        let clean: bool = true
+        let rim: u64 = 0
+        let p0: V3 = o.pos(o.f[s].c[0].v)
+        let far: f32 = p0.dist(o.pos(o.f[s].c[1].v)) * 1e-3
+        while at < area.len() {
+            let f: u64 = area[at]
+            at += 1
+            let k: u64 = o.f[f].c.len()
+            if k == 3 { tris += 1 }
+            for c in 0..k {
+                let e: Edge = t.e[t.of[t.first[f].to_u64() + c].to_u64()]
+                let (a, b): (Corner, Corner) = (o.f[f].c[c], o.f[f].c[(c + 1) % k])
+                let g: u64 = if e.f0.to_u64() == f { e.f1.to_u64() } else { e.f0.to_u64() }
+                let joined: bool = false
+                if e.n == 2 && g != f && looks[g] == looks[f] && o.f[g].mapped == o.f[f].mapped && flat[g].dot(flat[s]) > 0.99999 && (to[g] == std.u64.MAX || to[g] == s) && !sharp.contains(edge_key(a.v, b.v)) {
+                    joined = true
+                    let m: u64 = o.f[g].c.len()
+                    let same: u32 = 0
+                    for x in o.f[g].c { if x.v == a.v && gltf_near(x.uv, a.uv) || x.v == b.v && gltf_near(x.uv, b.uv) { same += 1 }; if std.f32.abs(o.pos(x.v).sub(p0).dot(flat[s])) > std.f32.max(far, 1e-6) { joined = false } }
+                    if same < 2 || m == 0 { joined = false }
+                    if joined && to[g] == std.u64.MAX { to[g] = s; area.push(g) }
+                }
+                if !joined {
+                    rim += 1
+                    if next.lookup(a.v).is_some() { clean = false }
+                    next.insert(a.v, b.v)
+                    sides.insert(a.v, a)
+                }
+            }
+        }
+        if area.len() < 2 || tris == 0 && area.len() > 8 || !clean || rim > 64 { continue }
+        // Once around has to be all of it, with no point left inside.
+        let loop_: Vec<Corner> = []
+        let v: u32 = o.f[s].c[0].v
+        if next.lookup(v).is_none() { continue }
+        let from: u32 = v
+        loop {
+            let .Some(c) = sides.lookup(v) else { break }
+            loop_.push(c)
+            v = next.lookup(v) ?? from
+            if v == from || loop_.len() > rim { break }
+        }
+        let corners: u64 = 0
+        for f in area { corners += o.f[f].c.len() - 2 }
+        if loop_.len() != rim || corners != rim - 2 { continue }
+        let straight: bool = false
+        let hollow: bool = false
+        for i in 0..rim {
+            let (a, b, c): (V3, V3, V3) = (o.pos(loop_[(i + rim - 1) % rim].v), o.pos(loop_[i].v), o.pos(loop_[(i + 1) % rim].v))
+            let q: f32 = b.sub(a).unit().cross(c.sub(b).unit()).dot(flat[s])
+            if std.f32.abs(q) < 1e-3 { straight = true } else if q < 0.0 { hollow = true }
+        }
+        if tris == 0 && (straight || hollow) { continue }
+        o.f[s].c = loop_
+        for f in area { if f != s { gone[f] = true } }
+    }
+    let kept: Vec<Face> = []
+    let look: Vec<u32> = []
+    let i: u64 = 0
+    for f in move std.mem.take(mut o.f) { if !gone[i] { kept.push(move f); look.push(looks[i]) }; i += 1 }
+    o.f = move kept
+    looks = move look
+}

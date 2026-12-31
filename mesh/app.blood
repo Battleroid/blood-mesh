@@ -100,6 +100,9 @@ pub struct App {
     pub on_mask: bool = false
     pub brush: Brush = Brush { stuff: Stuff { on: 1, color: [196, 64, 48] } }
     pub filled: bool = false
+    pub words: str = "TEXT"
+    pub words_size: f32 = 1.0
+    pub words_turn: u64 = 0
     pub bucket: u64 = 0
     pub show: u8 = 0
     pub work: u8 = SHOW_CLAY
@@ -418,7 +421,7 @@ pub fn App.go(mut a: App, mode: u64) {
     if a.mode == TEXTURE || a.mode == PAINTING { if mode == PAINTING && a.brush.stuff.on == 1 { a.brush.stuff.on = 7 }; if mode == TEXTURE { a.brush.stuff.on = 1; a.brush.tip = if a.brush.tip == 1 { 1 } else { 0 }; a.brush.hard = 1.0; if a.brush.size > 4.0 { a.brush.size = 1.0 } } }
     if a.mode == MODEL && mode == TEXTURE { a.brush.stuff.on = 1; if a.brush.size > 4.0 { a.brush.size = 1.0 }; a.brush.hard = 1.0 }
     if mode == PAINTING && a.mode != PAINTING { if a.brush.size < 6.0 { a.brush.size = std.f32.max(a.s.side.to_f32() / 12.0, 4.0) }; if a.mode == MODEL || a.brush.stuff.on == 1 { a.brush.stuff.on = 7 } }
-    if mode == TEXTURE && a.pen > 6 { a.pen = 1 }
+    if mode == TEXTURE && a.pen > 8 { a.pen = 1 }
     if a.mode == PREVIEW || mode == PREVIEW || a.mode == MODEL { if !a.stand.l.same_env(lights_at(0)) { a.new_sky = 2 } }
     a.mode = mode
     a.pen = if mode == TEXTURE { 1 } else { 0 }

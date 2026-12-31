@@ -1,0 +1,90 @@
+namespace mesh
+// Parts that hang on other parts, and the points they turn around.
+
+/// Where the object with this id is.
+pub fn Model.find(m: Model, id: u32) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..m.objs.len() { if m.objs[i].id == id { return .Some(i) } }
+    .None
+}
+/// Whether object `i` hangs on object `j`, also by way of others.
+pub fn Model.hangs_on(m: Model, i: u64, j: u64) -> bool {
+    let x: u64 = i
+    for _ in 0..m.objs.len() {
+        let .Some(u) = m.find(m.objs[x].up) else { return false }
+        if u == j { return true }
+        x = u
+    }
+    false
+}
+/// Takes away what hangs on nothing that is there, or on itself.
+pub fn Model.mend(mut m: Model) {
+    for i in 0..m.objs.len() { if m.objs[i].up != 0 && (m.find(m.objs[i].up).is_none() || m.hangs_on(i, i)) { m.objs[i].up = 0 } }
+}
+/// The picked objects that can move, and all that hangs on them.
+pub fn Model.carried(m: Model) -> Vec<bool> {
+    let on: Vec<bool> = []
+    for o in m.objs { on.push(o.sel && !o.hidden && !o.locked) }
+    let r: Vec<bool> = on.clone()
+    for i in 0..m.objs.len() { if !on[i] && m.objs[i].up != 0 { for j in 0..m.objs.len() { if on[j] && m.hangs_on(i, j) { r[i] = true } } } }
+    r
+}
+/// Moves the picked objects with all that hangs on them.
+pub fn Model.carry(mut m: Model, by: M4) {
+    let on: Vec<bool> = m.carried()
+    for i in 0..on.len() { if on[i] { m.objs[i].transform(by, false) } }
+}
+/// The point the picked objects turn around: of a single one its own, if it was set or if it hangs on something.
+pub fn Model.hub(m: Model) -> Option<V3> {
+    let r: Option<V3> = .None
+    let n: u64 = 0
+    for o in m.objs { if o.sel { n += 1; if o.pin || o.up != 0 { r = .Some(o.pivot) } } }
+    if n == 1 { r } else { .None }
+}
+/// Puts each picked object on the ground, with what hangs on it. What hangs on another picked one only goes along.
+pub fn Model.ground(mut m: Model) {
+    let was: Vec<bool> = []
+    for o in m.objs { was.push(o.sel) }
+    for i in 0..was.len() {
+        let rides: bool = false
+        for j in 0..was.len() { if was[j] && m.hangs_on(i, j) { rides = true } }
+        if !was[i] || rides { continue }
+        for j in 0..was.len() { m.objs[j].sel = j == i }
+        let (lo, _): (V3, V3) = m.objs[i].bounds()
+        m.carry(m4_move(v3(0.0, -lo.y, 0.0)))
+    }
+    for i in 0..was.len() { m.objs[i].sel = was[i] }
+}
+/// Makes `p` the point the picked object turns around, or the one whose parts are picked.
+pub fn App.set_pivot(mut a: App, p: V3) {
+    let was: Model = a.m.clone()
+    let kind: u8 = a.kind
+    for o in mut a.m.objs { if o.hidden || o.locked { continue }; if if kind == OBJECTS { o.sel } else { o.selected_verts(kind).len() > 0 } { o.pivot = p; o.pin = true } }
+    a.did_shape("Pivot", was)
+}
+/// What object `i` hangs on, and its pivot.
+pub fn App.hang_rows(mut a: App, i: u64) {
+    let items: Vec<Item> = [Item { name: "Nothing" }]
+    let ids: Vec<u32> = [0]
+    let at: u64 = 0
+    for j in 0..a.m.objs.len() {
+        if j == i || a.m.hangs_on(j, i) { continue }
+        if a.m.objs[j].id == a.m.objs[i].up { at = ids.len() }
+        ids.push(a.m.objs[j].id)
+        items.push(Item { name: a.m.objs[j].name.clone() })
+    }
+    if a.u.dropdown("Attached to", items, mut at) { let was: Model = a.m.clone(); a.m.objs[i].up = ids[std.num.min(at, ids.len() - 1)]; a.did_shape("Attach", was) }
+    let g: f32 = a.step()
+    let p: V3 = a.m.objs[i].pivot
+    a.u.label("Pivot", color: a.u.t.dim, size: 12.0)
+    a.u.push_id(79)
+    a.u.split(3)
+    let c: Change = a.u.number("X", mut p.x, step: g, drag: g * 0.1, digits: 3)
+    c = c.or(a.u.number("Y", mut p.y, step: g, drag: g * 0.1, digits: 3))
+    c = c.or(a.u.number("Z", mut p.z, step: g, drag: g * 0.1, digits: 3))
+    a.u.pop_id()
+    if c.start || (c.live && a.held_shape.len() == 0) { a.held_shape = [a.m.clone()] }
+    if c.live { a.m.objs[i].pivot = p; a.m.objs[i].pin = true; a.shape_changed() }
+    if c.done { a.end_shape("Pivot") }
+    if a.u.button("Pivot to middle", icon: ICON_PIVOT) { a.act(ACT_PIVOT) }
+}

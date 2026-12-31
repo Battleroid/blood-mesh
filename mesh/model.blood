@@ -28,6 +28,10 @@ pub struct Obj {
     pub smooth: f32 = 0.0
     pub mirror: u8 = 0
     pub pivot: V3 = V3 {}
+    /// The id of the object it hangs on, 0 for none.
+    pub up: u32 = 0
+    /// The pivot was set by hand, so it turns around that.
+    pub pin: bool = false
 }
 pub struct Model { pub objs: Vec<Obj> = [], pub next: u32 = 1 }
 

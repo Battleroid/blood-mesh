@@ -2,6 +2,10 @@
 
 A low-poly modeling and painting tool for the browser. Model on a grid, texture by hand or from photos, paint every material map on the shape, look at it in different light, export GLB. Written in [Blood](https://github.com/anomalyco/blood), drawn with WebGPU.
 
+![A flip phone made in the tool, clean and like on an old console](docs/pictures/phone.jpg)
+
+288 triangles and one 128 x 128 texture, made with the tools on the screen.
+
 ## Run it
 
 ```
@@ -14,16 +18,33 @@ Open http://localhost:8080 in a browser with WebGPU, such as current Chrome or E
 
 ## Use it
 
-1. **Model**: add shapes, pick faces, edges or points, then move, extrude, inset, bevel, cut.
-2. **Texture**: draw on the flat texture or on the model. Drop a photo onto the window to put it on the picked faces.
+1. **Model**: add shapes, pick faces, edges or points, then move, extrude, inset, bevel, round, bulge, cut. Attach parts to each other and give them a pivot, so a lid can open in a game.
+2. **Texture**: draw or type on the flat texture, or draw on the model. Drop a photo onto the window to put it on the picked faces.
 3. **Paint**: brush materials onto the model. Layers, masks, wear and pixelizing are on the right.
 4. **Preview**: every map alone or all together, in 15 lights or your own, clean or like an old console.
+
+| Model | Texture |
+|---|---|
+| ![Modeling](docs/pictures/model.jpg) | ![Texturing](docs/pictures/texture.jpg) |
+| **Preview, all maps** | **A photo as texture** |
+| ![All maps](docs/pictures/maps.jpg) | ![A photo on a face](docs/pictures/photo.jpg) |
 
 View > Keys and mouse lists all controls. Work is kept in the browser and comes back after closing the page. File > Save writes a `.bmesh` project.
 
 | In | Out |
 |---|---|
 | GLB, glTF, OBJ, PNG, JPG, WebP, BMP, GIF, QOI, HDR, palettes (hex, gpl, pal) | GLB, OBJ with textures, textures alone, PNG picture |
+
+## Bob and Sculta
+
+Export the script as GLB, then drop it onto the window. Parts, names, pivots, shading, materials and pictures come along.
+
+```
+bob eval --scene --out thing.glb thing.pipe
+sculta eval --scene --out thing.glb thing.sculta
+```
+
+In Bob, end a part that has a picture with `| unwrap()` before `mat(...)`, otherwise the picture isn't in the GLB.
 
 ## Change it
 

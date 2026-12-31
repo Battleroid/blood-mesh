@@ -10,6 +10,7 @@ pub const PEN_ELLIPSE: u64 = 4
 pub const PEN_FILL: u64 = 5
 pub const PEN_PICK: u64 = 6
 pub const PEN_ERASER: u64 = 7
+pub const PEN_WORDS: u64 = 8
 // Pens while painting: 0 to 7 are the brush's tips, then these.
 pub const PEN_RUB: u64 = 8
 pub const PEN_POUR: u64 = 9
@@ -20,16 +21,16 @@ fn when(b: bool) -> Change { if b { DONE } else { Change {} } }
 
 pub fn App.pens(mut a: App) {
     if a.mode == TEXTURE {
-        let icons: [u32; 8] = [ICON_SELECT, ICON_PENCIL, ICON_LINE, ICON_RECTANGLE, ICON_ELLIPSE, ICON_BUCKET, ICON_EYEDROPPER, ICON_ERASER]
-        let names: [str; 8] = ["Places", "Pencil", "Line", "Rectangle", "Ellipse", "Fill", "Pick", "Eraser"]
-        for i in 0..8u64 { if a.u.tool_button(icons[i], names[i], on: a.pen == i, keys: PEN_KEYS[i].clone()) { a.pen = i } }
+        let icons: [u32; 9] = [ICON_SELECT, ICON_PENCIL, ICON_LINE, ICON_RECTANGLE, ICON_ELLIPSE, ICON_BUCKET, ICON_EYEDROPPER, ICON_ERASER, ICON_WORDS]
+        let names: [str; 9] = ["Places", "Pencil", "Line", "Rectangle", "Ellipse", "Fill", "Pick", "Eraser", "Text"]
+        for i in 0..9u64 { if a.u.tool_button(icons[i], names[i], on: a.pen == i, keys: PEN_KEYS[i].clone()) { a.pen = i } }
     } else {
         let icons: [u32; 11] = [ICON_BRUSH, ICON_SQUARE_BRUSH, ICON_SPRAY, ICON_BRISTLE, ICON_STAR, ICON_STAMP, ICON_DISSOLVE, ICON_BLUR, ICON_ERASER, ICON_BUCKET, ICON_EYEDROPPER]
         let names: [str; 11] = ["Brush", "Square", "Spray", "Bristles", "Grunge", "Stamp", "Smudge", "Blur", "Eraser", "Fill", "Pick"]
         for i in 0..11u64 { if a.u.tool_button(icons[i], names[i], on: a.pen == i, keys: BRUSH_KEYS[i].clone()) { a.pen = i; if i == 5 && a.brush.picture == 0 { if a.s.pictures.len() > 0 { a.brush.picture = a.s.pictures[a.s.pictures.len() - 1].id } else { a.errands.push(Errand { kind: 2, about: FOR_STAMP, name: PICTURES.clone() }) } } } }
     }
 }
-const PEN_KEYS: [str; 8] = ["V", "B", "L", "R", "O", "F", "I", "E"]
+const PEN_KEYS: [str; 9] = ["V", "B", "L", "R", "O", "F", "I", "E", "T"]
 const BRUSH_KEYS: [str; 11] = ["B", "S", "Y", "", "", "", "", "", "E", "F", "I"]
 pub const PICTURES: str = ".png,.jpg,.jpeg,.webp,.bmp,.gif,.qoi"
 
@@ -285,6 +286,7 @@ pub fn App.flat_mouse(mut a: App, act: Act, at: V2) {
     let side: f32 = a.s.side.to_f32()
     let uv: V2 = a.flat_uv(at)
     let mods: u32 = a.u.pointer.mods
+    if a.pen == PEN_WORDS && act.over && !act.held { a.words_ahead(uv.scale(side)) }
     if act.begin && a.grip.what == 0 {
         let b: u32 = a.u.pointer.pressed
         if b == 2 || b == 4 || a.u.holding(KEY_SPACE) { a.grip = Grip { what: DO_PAN, port: 9, from: at } }
@@ -331,7 +333,7 @@ pub fn App.flat_mouse(mut a: App, act: Act, at: V2) {
             if what == DO_DRAW {
                 let g: V3 = a.grip.at
                 let k: V2 = uv.scale(side)
-                if a.pen == PEN_LINE { a.s.dot_line(g.x, g.y, k.x, k.y) } else if a.pen == PEN_RECT { a.s.dot_rect(g.x, g.y, k.x, k.y, a.filled) } else if a.pen == PEN_ELLIPSE { a.s.dot_ellipse(g.x, g.y, k.x, k.y, a.filled) }
+                if a.pen == PEN_WORDS { let (x, y): (i64, i64) = a.words_at(k); a.s.dot_words(x, y, a.words, a.words_size.to_u32(), a.words_turn.to_u32()) } else if a.pen == PEN_LINE { a.s.dot_line(g.x, g.y, k.x, k.y) } else if a.pen == PEN_RECT { a.s.dot_rect(g.x, g.y, k.x, k.y, a.filled) } else if a.pen == PEN_ELLIPSE { a.s.dot_ellipse(g.x, g.y, k.x, k.y, a.filled) }
                 a.stroke_off()
             } else if what == DO_PLACES {
                 a.places_off()
@@ -364,6 +366,20 @@ pub fn App.places_off(mut a: App) {
     let was: Model = a.grip.shape.pop() catch { _ => return }
     if a.grip.moved { a.auto_places = false; a.did(Step { name: "Move on texture", shape: [was] }); a.s.fit(a.m); a.new_shape = true }
 }
+/// The top left dot of the text when its middle is at `k`.
+pub fn App.words_at(a: App, k: V2) -> (i64, i64) {
+    let (w, h, _): (u32, u32, Vec<bool>) = words_dots(a.words, a.words_turn.to_u32())
+    let s: f32 = std.f32.round(a.words_size)
+    ((k.x - w.to_f32() * s * 0.5).round().to_i64(), (k.y - h.to_f32() * s * 0.5).round().to_i64())
+}
+/// The text where it would land.
+pub fn App.words_ahead(mut a: App, k: V2) {
+    let (x, y): (i64, i64) = a.words_at(k)
+    let (w, h, on): (u32, u32, Vec<bool>) = words_dots(a.words, a.words_turn.to_u32())
+    let (s, side): (f32, f32) = (std.f32.round(a.words_size), a.s.side.to_f32())
+    let z: f32 = s * a.flat.zoom
+    for j in 0..h { for i in 0..w { if on[(j * w + i).to_u64()] { let p: V2 = a.flat_spot(v2((x.to_f32() + i.to_f32() * s) / side, (y.to_f32() + j.to_f32() * s) / side)); a.u.fill(rect(p.x, p.y, z, z), solid(a.brush.stuff.color)) } } }
+}
 /// The line, rectangle or ellipse that is being drawn.
 pub fn App.draw_ahead(mut a: App, k: V2) {
     let s: f32 = 1.0 / a.s.side.to_f32()
@@ -372,6 +388,7 @@ pub fn App.draw_ahead(mut a: App, k: V2) {
     let w: f32 = std.f32.max(a.brush.size * a.flat.zoom, 1.5)
     let c: u32 = solid(a.brush.stuff.color)
     if a.pen == PEN_LINE { a.u.line(p, q, w, c) }
+    else if a.pen == PEN_WORDS { a.words_ahead(k) }
     else if a.pen == PEN_RECT { if a.filled { a.u.fill(rect(std.f32.min(p.x, q.x), std.f32.min(p.y, q.y), std.f32.abs(q.x - p.x), std.f32.abs(q.y - p.y)), c) } else { a.u.polyline([p, v2(q.x, p.y), q, v2(p.x, q.y)], w, c, true) } }
     else {
         let (m, x, y): (V2, f32, f32) = (p.lerp(q, 0.5), (q.x - p.x) * 0.5, (q.y - p.y) * 0.5)
@@ -419,7 +436,15 @@ pub fn App.texture_panel(mut a: App) {
             let k: u64 = a.palette
             if a.u.dropdown("Palette", a.palette_items(false), mut k) { a.palette = k }
         }
-        if a.u.heading("Pencil") {
+        if a.pen == PEN_WORDS {
+            if a.u.heading("Text") {
+                let s: str = a.words.clone()
+                if a.u.text_field("", mut s, Field { live: true }) { a.words = s }
+                let _ = a.u.slider("Size", mut a.words_size, lo: 1.0, hi: 16.0, step: 1.0, reset: 1.0)
+                let _ = a.u.segments("Turn", ["0", "90", "180", "270"], mut a.words_turn)
+                a.symmetry()
+            }
+        } else if a.u.heading("Pencil") {
             let _ = a.u.slider("Size", mut a.brush.size, lo: 1.0, hi: 64.0, step: 1.0, reset: 1.0, curve: 2.5, unit: " dots")
             let k: u64 = if a.brush.tip == 1 { 1 } else { 0 }
             if a.u.segments("Tip", ["Round", "Square"], mut k) { a.brush.tip = k.to_u8() }

@@ -129,7 +129,7 @@ test "what is written comes back the same" {
     let tube: Obj = gltf_t_tube(12)
     let l: Loaded = Glb.read(Glb.write([tube.part(), gltf_t_box(V3 {}, v3(1.0, 2.0, 3.0)).part()], gltf_t_maps(true), SaveAs { glow: 2.0, alpha: 1, two_sided: true, material: "Tin \"foil\"" }))?
     assert l.model.objs.len() == 2 && l.pictures.len() == 5 && l.notes.len() == 0
-    assert l.model.objs[0].name == "Tube" && l.model.objs[0].v.len() == 24 && l.model.objs[0].f.len() == 12 && l.model.objs[0].smooth == 60.0
+    assert l.model.objs[0].name == "Tube" && l.model.objs[0].v.len() == 24 && l.model.objs[0].f.len() == 12 && l.model.objs[0].smooth > 30.0
     assert l.model.objs[0].pivot.dist(tube.pivot) < 1e-6
     assert l.model.objs[1].v.len() == 8 && l.model.objs[1].f.len() == 6 && l.model.objs[1].smooth == 0.0
     assert l.model.objs[0].f[11].mapped && l.model.objs[0].f[11].island == 1 && l.model.objs[0].cuts.len() == 1

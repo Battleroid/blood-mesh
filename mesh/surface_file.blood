@@ -139,6 +139,8 @@ pub fn Model.write(m: Model, mut out: Vec<u8>) {
             sfile_real(mut b, w.wide)
             for x in [w.sides, w.steps, w.coils] { sfile_int(mut b, x) }
         }
+        sfile_int(mut b, o.up)
+        sfile_flag(mut b, o.pin)
         pack.clear()
         sfile_pack(mut pack, b)
         sfile_chunk(mut out, "OBJT", pack)
@@ -369,6 +371,7 @@ pub fn Model.read(bytes: [u8], mut at: u64) -> Model fails { FileError } {
         }
     }
     for o in m.objs { m.next = std.num.max(m.next, o.id) }
+    m.mend()
     at = c.at
     m
 }
@@ -425,6 +428,8 @@ priv fn sfile_shape(b: [u8]) -> Obj fails { FileError } {
         w.coils = std.num.clamp(sfile_get(b, mut c, 0), 0, 200)
         if n >= 2 && n <= 64 { o.wire.push(w) }
     }
+    o.up = sfile_get(b, mut c, 0)
+    o.pin = sfile_yes(b, mut c, false)
     if o.check().is_some() { o.tidy(); if o.check().is_some() { fail sfile_no("A shape in the file is damaged.") } }
     o
 }

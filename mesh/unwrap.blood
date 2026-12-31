@@ -379,6 +379,7 @@ priv struct WrapIsle {
     w: u64 = 1
     h: u64 = 1
     side: [Vec<V2>; 2] = [[], []]
+    stay: bool = false
 }
 @derive(Copy) priv struct WrapSpot { x: u64 = 0, y: u64 = 0, turned: bool = false }
 
@@ -505,7 +506,7 @@ priv fn wrap_pack(w: Wrap, mut isles: Vec<WrapIsle>, d: f32, side: u64, gap: u64
             let top: f32 = side.to_f32() + 0.5
             let waste: f32 = 1e30
             let found: bool = false
-            for t in 0..2u64 {
+            for t in 0..if isles[i].stay { 1u64 } else { 2 } {
                 let high: f32 = (if t == 1 { isles[i].w } else { isles[i].h }).to_f32()
                 let m: u64 = isles[i].side[t].len()
                 if m > n { continue }
@@ -533,7 +534,18 @@ priv fn wrap_pack(w: Wrap, mut isles: Vec<WrapIsle>, d: f32, side: u64, gap: u64
 }
 
 /// The largest density at which everything fits, or one just below it that puts more edges on whole dots. Narrows the gaps only if there is no other way.
+/// The best places. Large islands stay the right way up unless that makes everything much smaller.
 priv fn wrap_best(w: Wrap, mut isles: Vec<WrapIsle>, side: u64, gap: u64) -> (f32, Vec<WrapSpot>) {
+    let free: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap)
+    let turned: bool = false
+    let area: f32 = 0.0
+    for s in isles { area += w.area[s.id] }
+    for i in 0..isles.len() { isles[i].stay = w.area[isles[i].id] > area * 0.04; if isles[i].stay && free.1[i].turned { turned = true } }
+    if turned && isles.len() < 1000 { let up: (f32, Vec<WrapSpot>) = wrap_places(w, mut isles, side, gap); if up.0 > free.0 * 0.82 { free = up } }
+    for s in mut isles { s.stay = false }
+    free
+}
+priv fn wrap_places(w: Wrap, mut isles: Vec<WrapIsle>, side: u64, gap: u64) -> (f32, Vec<WrapSpot>) {
     let area: f32 = 0.0
     let long: f32 = 0.0
     for s in isles { area += w.area[s.id]; long = std.f32.max(long, w.hi[s.id].long()) }

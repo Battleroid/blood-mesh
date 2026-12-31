@@ -1,0 +1,111 @@
+namespace mesh
+priv fn hang_model() -> Model {
+    let m: Model = Model { next: 4 }
+    for i in 1..=3u32 { let o: Obj = edit_cube(); o.id = i; o.name = "Part $i"; o.pivot = v3(i.to_f32(), 0.0, 0.0); m.objs.push(o) }
+    m.objs[1].up = 1
+    m.objs[2].up = 2
+    m
+}
+test "parts go along with what they hang on, and turn around the hinge" {
+    let m: Model = hang_model()
+    m.objs[1].sel = true
+    m.carry(m4_move(v3(0.0, 5.0, 0.0)))
+    assert m.objs[0].pivot.y == 0.0 && m.objs[1].pivot.y == 5.0 && m.objs[2].pivot.y == 5.0
+    assert (m.hub() ?? V3 {}).x == 2.0 && m.objs[1].pivot.x == 2.0
+    m.ground()
+    assert m.objs[1].bounds().0.y == 0.0 && m.objs[2].bounds().0.y == 0.0
+}
+test "circles and missing parents are mended" {
+    let m: Model = hang_model()
+    m.objs[0].up = 3
+    m.mend()
+    for i in 0..3u64 { assert !m.hangs_on(i, i) }
+    let n: Model = hang_model()
+    let _ = n.objs.remove(0)?
+    n.mend()
+    assert n.objs[0].up == 0 && n.objs[1].up == 2
+}
+test "hinges come back from GLB and from the project" {
+    let m: Model = hang_model()
+    m.objs[2].pin = true
+    let parts: Vec<Part> = []
+    for o in m.objs { parts.push(o.part()) }
+    let maps: Baked = Baked { side: 0, color: [], orm: [], normal: [], glow: [], spec: [] }
+    let l: Loaded = Glb.read(Glb.write(parts, maps, SaveAs {})) catch { _ => { assert false; return } }
+    assert l.model.objs.len() == 3
+    for i in 0..3u64 { assert l.model.objs[i].name == m.objs[i].name && l.model.objs[i].pivot.dist(m.objs[i].pivot) < 1e-5 && l.model.objs[i].f.len() == 6 }
+    assert l.model.objs[0].up == 0 && l.model.objs[1].up == l.model.objs[0].id && l.model.objs[2].up == l.model.objs[1].id
+    let b: Vec<u8> = []
+    m.write(mut b)
+    let at: u64 = 0
+    let r: Model = Model.read(b, mut at) catch { _ => { assert false; return } }
+    assert r.objs[2].up == 2 && r.objs[2].pin && !r.objs[1].pin
+}
+test "letters turn" {
+    let (w, h, a): (u32, u32, Vec<bool>) = words_dots("L1", 0)
+    assert w == 7 && h == 5 && a[0] && !a[1] && a[28] && a[29] && a[30]
+    let (w1, h1, b): (u32, u32, Vec<bool>) = words_dots("L1", 1)
+    assert w1 == 5 && h1 == 7
+    // Down the left side of the L is along the top now, from right to left.
+    for x in 0..5u64 { assert b[x] }
+    let n: u32 = 0
+    for t in 0..4u32 { let k: u32 = 0; for d in words_dots("L1", t).2 { if d { k += 1 } }; if t == 0 { n = k }; assert k == n }
+    assert words_dots("", 0).0 == 0
+}
+test "shading and flat faces come back from triangles" {
+    let o: Obj = Obj.cylinder(0.5, 1.0, 12)
+    o.smooth = 40.0
+    o.id = 1
+    let maps: Baked = Baked { side: 0, color: [], orm: [], normal: [], glow: [], spec: [] }
+    let l: Loaded = Glb.read(Glb.write([o.part()], maps, SaveAs {})) catch { _ => { assert false; return } }
+    let r: Obj = l.model.objs[0].clone()
+    assert r.f.len() == 14 && r.sharp.len() == 0 && r.soft.len() == 0 && r.smooth > 30.0 && r.smooth < 90.0
+    // Edges against the angle are marked.
+    o.pick_sharp(60.0)
+    o.soft = [o.marks[0]]
+    let q: Loaded = Glb.read(Glb.write([o.part()], maps, SaveAs {})) catch { _ => { assert false; return } }
+    assert q.model.objs[0].soft.len() + q.model.objs[0].sharp.len() > 0
+    let f: Obj = edit_cube()
+    let z: Loaded = Glb.read(Glb.write([f.part()], maps, SaveAs {})) catch { _ => { assert false; return } }
+    assert z.model.objs[0].smooth == 0.0 && z.model.objs[0].f.len() == 6
+}
+test "a round outline bulges into rows of quads" {
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(0.0, 0.0, 1.0))].sel = true
+    o.opening(0.1, 0.1, 0.4, 2, 0.04)
+    let had: u64 = o.f.len()
+    o.bulge(0.2, 4)
+    assert_block(o)
+    assert o.f.len() == had - 1 + 16
+    let top: f32 = 0.0
+    for v in o.v { top = std.f32.max(top, v.p.z) }
+    assert shape_near(top, 1.1)
+    for f in 0..o.f.len() { if o.f[f].sel { assert o.f[f].c.len() == 4 && o.normal(f).z > 0.5 } }
+}
+test "a file's colors keep their shade" {
+    // #2c2e33 as a file holds it.
+    let c: [u8; 3] = import_srgb(light_linear([44, 46, 51]))
+    assert c[0] == 44 && c[1] == 46 && c[2] == 51
+}
+test "pictures of several materials lie side by side, dot for dot" {
+    let m: Model = Model {}
+    let got: Loaded = Loaded {}
+    for i in 0..3u32 {
+        let o: Obj = Obj.plane(v3(1.0, 0.0, 1.0))
+        o.id = i + 1
+        for f in mut o.f { f.mapped = true; f.island = 1 }
+        o.f[0].c[0].uv = v2(0.0, 0.0); o.f[0].c[1].uv = v2(1.0, 0.0); o.f[0].c[2].uv = v2(1.0, 1.0); o.f[0].c[3].uv = v2(0.0, 1.0)
+        m.objs.push(o)
+        got.face_look.push([i])
+        got.looks.push(Look { color_map: if i < 2 { .Some(i) } else { .None } })
+    }
+    got.pictures = [Picture { w: 24, h: 16, px: Vec.filled(24 * 16 * 4, 200) }, Picture { w: 16, h: 40, px: Vec.filled(16 * 40 * 4, 90) }]
+    let side: u32 = m.sheet(got, 0) ?? 0
+    assert side == 64
+    let z: f32 = side.to_f32()
+    // As wide as the picture, on whole dots.
+    let (a, b): (V2, V2) = (m.objs[0].f[0].c[0].uv.scale(z), m.objs[0].f[0].c[2].uv.scale(z))
+    assert shape_near(b.x - a.x, 24.0) && shape_near(b.y - a.y, 16.0) && shape_near(a.x, a.x.round())
+    let c: V2 = m.objs[1].f[0].c[2].uv.scale(z).sub(m.objs[1].f[0].c[0].uv.scale(z))
+    assert shape_near(c.x, 16.0) && shape_near(c.y, 40.0) && m.objs[2].f[0].mapped
+}

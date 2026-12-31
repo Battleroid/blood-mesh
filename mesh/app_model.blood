@@ -40,7 +40,10 @@ pub const ACT_MIDDLE: u8 = 25
 pub const ACT_BULGE: u8 = 26
 pub const ACT_ROUND: u8 = 27
 pub const ACT_REPEAT: u8 = 28
-priv const ACT_NAMES: [str; 29] = ["Delete", "Duplicate", "Join", "Detach", "Flip", "Turn outward", "Split", "Triangles", "Bridge", "Fill", "Dissolve", "Merge", "Weld", "Snap to grid", "Flatten X", "Flatten Y", "Flatten Z", "Turn X", "Turn Y", "Turn Z", "To the ground", "Make mirror real", "Select loop", "Cut texture", "Extrude", "To the middle", "Bulge", "Round edges", "Repeat"]
+pub const ACT_CORNERS: u8 = 29
+pub const ACT_PIVOT: u8 = 30
+pub const ACT_BEVEL: u8 = 31
+priv const ACT_NAMES: [str; 32] = ["Delete", "Duplicate", "Join", "Detach", "Flip", "Turn outward", "Split", "Triangles", "Bridge", "Fill", "Dissolve", "Merge", "Weld", "Snap to grid", "Flatten X", "Flatten Y", "Flatten Z", "Turn X", "Turn Y", "Turn Z", "To the ground", "Make mirror real", "Select loop", "Cut texture", "Extrude", "To the middle", "Bulge", "Round edges", "Repeat", "Round corners", "Pivot here", "Bevel"]
 
 pub fn m4_move(d: V3) -> M4 { M4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, d.x, d.y, d.z, 1.0] } }
 pub fn m4_scale(s: V3, at: V3) -> M4 { M4 { m: [s.x, 0.0, 0.0, 0.0, 0.0, s.y, 0.0, 0.0, 0.0, 0.0, s.z, 0.0, at.x - at.x * s.x, at.y - at.y * s.y, at.z - at.z * s.z, 1.0] } }
@@ -112,6 +115,7 @@ pub fn App.set_picked(mut a: App, q: (u64, u64), on: bool) {
 /// Where the handles are, or nothing if nothing is picked.
 pub fn App.handle_at(a: App) -> Option<V3> {
     if !a.any_picked() || a.tool < TOOL_MOVE || a.tool > TOOL_SCALE { return .None }
+    if a.tool == TOOL_TURN && a.kind == OBJECTS && a.m.hub() is .Some(p) { return .Some(p) }
     let (lo, hi): (V3, V3) = a.bounds(true)
     .Some(lo.lerp(hi, 0.5))
 }
@@ -223,6 +227,7 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
     if a.near_axis > 0 {
         g.axis = a.near_axis
         g.what = if a.tool == TOOL_MOVE { DO_MOVE } else if a.tool == TOOL_TURN { DO_TURN } else { DO_SCALE }
+        if g.what == DO_TURN && a.kind == OBJECTS && a.m.hub() is .Some(p) { g.at = p }
         g.shape = [a.m.clone()]
         if g.axis < 4 && g.what != DO_TURN { g.start = along_line(g.at, axis(g.axis.to_u64() - 1), o, d) }
         if g.axis == 7 && g.what == DO_MOVE { g.axis = a.free_plane(i).to_u8() + 4 }
@@ -381,7 +386,8 @@ pub fn App.model_pull(mut a: App, i: u64, at: V2, mods: u32) {
 /// Moves what is picked.
 pub fn App.move_by(mut a: App, m: M4, elements: bool) {
     let kind: u8 = a.kind
-    for x in mut a.m.objs { if x.hidden || x.locked { continue }; if !elements { if x.sel { x.transform(m, false) } } else if x.selected_verts(kind).len() > 0 { x.transform(m, true) } }
+    if !elements { a.m.carry(m); return }
+    for x in mut a.m.objs { if x.hidden || x.locked { continue }; if x.selected_verts(kind).len() > 0 { x.transform(m, true) } }
 }
 pub fn App.model_off(mut a: App, i: u64, at: V2) {
     let was: Model = a.grip.shape.pop() catch { _ => return }
@@ -409,7 +415,7 @@ pub fn App.model_off(mut a: App, i: u64, at: V2) {
     if amount == 0.0 { return }
     if what == DO_EXTRUDE && a.kind == FACES { a.fresh = Fresh { op: OP_EXTRUDE, a: amount, b: 1.0 } }
     if what == DO_TURN { a.fresh = Fresh { op: OP_TURN, n: std.num.max(turned, 1).to_u32() - 1, a: amount, b: if a.kind == OBJECTS { 0.0 } else { 1.0 }, gap: mid } }
-    if what == DO_INSET { a.fresh = Fresh { op: OP_INSET, a: amount } }
+    if what == DO_INSET { a.fresh = Fresh { op: OP_INSET, a: amount, n: 4 } }
     if what == DO_BEVEL { a.fresh = Fresh { op: OP_BEVEL, a: amount, n: a.rounds } }
 }
 /// Picks everything inside the box that was drawn. A click on nothing picks nothing.
@@ -470,16 +476,21 @@ pub fn App.act(mut a: App, what: u8) {
     let big: V3 = hi.sub(lo)
     if what == ACT_ROUND { a.step_now(Fresh { op: OP_ROUND, a: std.f32.max(std.f32.min(big.x, std.f32.min(big.y, big.z)) * 0.1, 0.001), n: 2 }); return }
     if what == ACT_REPEAT { let g: f32 = a.step(); a.step_now(Fresh { op: OP_REPEAT, many: [2, 1, 1], gap: v3(a.to_grid(big.x + g), a.to_grid(big.y + g), a.to_grid(big.z + g)) }); return }
-    if what >= ACT_TURN_X && what <= ACT_TURN_Z { a.step_now(Fresh { op: OP_TURN, n: (what - ACT_TURN_X).to_u32(), a: 90.0, b: if kind == OBJECTS { 0.0 } else { 1.0 }, gap: mid }); return }
+    if what >= ACT_TURN_X && what <= ACT_TURN_Z { a.step_now(Fresh { op: OP_TURN, n: (what - ACT_TURN_X).to_u32(), a: 90.0, b: if kind == OBJECTS { 0.0 } else { 1.0 }, gap: if kind == OBJECTS { a.m.hub() ?? mid } else { mid } }); return }
+    if what == ACT_PIVOT { a.set_pivot(mid); return }
     if what == ACT_EXTRUDE && kind == FACES { a.step_now(Fresh { op: OP_EXTRUDE, a: a.step(), b: 1.0 }); return }
+    if what == ACT_CORNERS && kind == FACES { let l: f32 = std.f32.max(big.x, std.f32.max(big.y, big.z)); a.step_now(Fresh { op: OP_INSET, a: l * 0.03, n: 4, gap: v3(l * 0.12, 0.0, 0.0) }); return }
+    if what == ACT_BEVEL && kind == EDGES { a.step_now(Fresh { op: OP_BEVEL, a: std.f32.max(a.step() * 0.5, 0.001), n: 1 }); return }
     if what == ACT_BULGE { a.step_now(Fresh { op: OP_BULGE, a: std.f32.max(big.x, std.f32.max(big.y, big.z)) * 0.1, n: 4 }); return }
     if kind == OBJECTS {
         match what {
             ACT_DELETE => { a.m.objs.retain { o => !o.sel || o.locked } }
             ACT_DUPLICATE => {
                 let more: Vec<Obj> = []
-                for o in mut a.m.objs { if o.sel { let c: Obj = o.clone(); c.id = 0; o.sel = false; for f in mut c.f { f.mapped = false }; more.push(c) } }
-                for c in mut more { a.m.next += 1; c.id = a.m.next; c.name = a.free_name(c.name); c.transform(m4_move(v3(std.f32.max(a.to_grid(hi.x - lo.x), 0.0) + a.step(), 0.0, 0.0)), false) }
+                for o in mut a.m.objs { if o.sel { let c: Obj = o.clone(); o.sel = false; for f in mut c.f { f.mapped = false }; more.push(c) } }
+                let ids: Vec<(u32, u32)> = []
+                for c in mut more { a.m.next += 1; ids.push((c.id, a.m.next)); c.id = a.m.next; c.name = a.free_name(c.name); c.transform(m4_move(v3(std.f32.max(a.to_grid(hi.x - lo.x), 0.0) + a.step(), 0.0, 0.0)), false) }
+                for c in mut more { for q in ids { if c.up == q.0 { c.up = q.1; break } } }
                 a.active = a.m.objs.len()
                 a.m.objs.append_move(more)
             }
@@ -487,11 +498,11 @@ pub fn App.act(mut a: App, what: u8) {
                 let first: u64 = std.u64.MAX
                 for i in 0..a.m.objs.len() { if a.m.objs[i].sel { first = i; break } }
                 let i: u64 = a.m.objs.len()
-                while i > first + 1 { i -= 1; if a.m.objs[i].sel { let o: Obj = a.m.objs.remove(i) catch { _ => break }; a.m.objs[first].join(o) } }
+                while i > first + 1 { i -= 1; if a.m.objs[i].sel { let o: Obj = a.m.objs.remove(i) catch { _ => break }; let (gone, stay): (u32, u32) = (o.id, a.m.objs[first].id); for x in mut a.m.objs { if x.up == gone { x.up = stay } }; let (pin, pivot): (bool, V3) = (o.pin, o.pivot); a.m.objs[first].join(o); if pin && !a.m.objs[first].pin { a.m.objs[first].pivot = pivot; a.m.objs[first].pin = true } } }
                 a.m.objs[first].select_none()
                 a.active = first
             }
-            ACT_GROUND => { for o in mut a.m.objs { if o.sel { let (l, _): (V3, V3) = o.bounds(); o.transform(m4_move(v3(0.0, -l.y, 0.0)), false) } } }
+            ACT_GROUND => { a.m.ground() }
             ACT_MIDDLE => { a.move_by(m4_move(v3(-mid.x, 0.0, -mid.z)), false) }
             ACT_REAL_MIRROR => { for o in mut a.m.objs { if o.sel { o.apply_mirror() } } }
             ACT_FLIP => { for o in mut a.m.objs { if o.sel { o.select_none(); o.flip() } } }
@@ -503,7 +514,7 @@ pub fn App.act(mut a: App, what: u8) {
             _ => { return }
         }
         a.fix()
-        a.did_shape(ACT_NAMES[std.num.min(what.to_u64(), 28)], was)
+        a.did_shape(ACT_NAMES[std.num.min(what.to_u64(), 31)], was)
         return
     }
     let n: u32 = 0
@@ -537,10 +548,10 @@ pub fn App.act(mut a: App, what: u8) {
     a.m.objs.append_move(more)
     a.m.objs.retain { o => o.f.len() > 0 }
     if what == ACT_WELD { a.u.toast("$n points welded") }
-    if !ok { a.m = was; a.u.toast("${ACT_NAMES[std.num.min(what.to_u64(), 28)]} doesn't fit what is selected"); a.shape_changed(); return }
+    if !ok { a.m = was; a.u.toast("${ACT_NAMES[std.num.min(what.to_u64(), 31)]} doesn't fit what is selected"); a.shape_changed(); return }
     if what == ACT_LOOP { a.new_tint = true; return }
     a.fix()
-    a.did_shape(ACT_NAMES[std.num.min(what.to_u64(), 28)], was)
+    a.did_shape(ACT_NAMES[std.num.min(what.to_u64(), 31)], was)
 }
 pub fn App.free_name(a: App, name: str) -> str {
     let stem: view str = name[0..name.len()]
@@ -627,16 +638,10 @@ pub fn App.model_panel(mut a: App) {
         for i in 0..12u64 { t.push(Tile { name: SHAPES[i].clone(), icon: icons[i] }) }
         if a.u.tiles("shapes", t, NONE_AT, 46.0) is .Some(i) { a.add_shape(i.to_u8()) }
     }
-    if a.fresh.id != 0 { a.fresh_panel() }
-    if a.fresh.op != 0 { a.step_panel() }
-    a.wire_panel()
-    if a.tool == TOOL_BEVEL && a.fresh.op == 0 { if a.u.heading("Bevel") { let c: f32 = a.rounds.to_f32(); if a.u.slider("Steps", mut c, lo: 1.0, hi: 8.0, step: 1.0, reset: 1.0).live { a.rounds = std.f32.round(c).to_u32() } } }
-    if a.tool == TOOL_LOOP { if a.u.heading("Loop cut") { let c: f32 = a.cuts; if a.u.slider("Cuts", mut c, lo: 1.0, hi: 8.0, step: 1.0, reset: 1.0).live { a.cuts = c } } }
-    if a.any_picked() { a.picked_panel() }
     if a.u.heading("Objects") {
         let rows: Vec<ListRow> = []
         for o in a.m.objs { rows.push(ListRow { name: o.name.clone(), icon: ICON_BOX, shown: !o.hidden, sel: o.sel || (a.kind != OBJECTS && a.m.objs[std.num.min(a.active, a.m.objs.len() - 1)].id == o.id), extra: if o.locked { ICON_LOCK } else { ICON_UNLOCK }, extra_on: o.locked }) }
-        let e: ListEvent = a.u.list("objects", rows, tall: 28.0)
+        let e: ListEvent = a.u.list("objects", rows, tall: 28.0, h: std.num.min(rows.len(), 8).to_f32() * 28.0 + 2.0)
         if e.what != .None && e.i < a.m.objs.len() {
             match e.what {
                 .Select => { let add: bool = a.u.pointer.mods & (MOD_SHIFT | MOD_CTRL) != 0; a.set_kind(OBJECTS); if !add { a.pick_none() }; a.m.objs[e.i].sel = if add { !a.m.objs[e.i].sel } else { true }; a.active = e.i; a.new_tint = true }
@@ -650,6 +655,12 @@ pub fn App.model_panel(mut a: App) {
         let (f, v): (u64, u64) = a.count()
         a.u.label("$f triangles, $v points", color: a.u.t.dim, size: 12.0)
     }
+    if a.fresh.id != 0 { a.fresh_panel() }
+    if a.fresh.op != 0 { a.step_panel() }
+    a.wire_panel()
+    if a.tool == TOOL_BEVEL && a.fresh.op == 0 { if a.u.heading("Bevel") { let c: f32 = a.rounds.to_f32(); if a.u.slider("Steps", mut c, lo: 1.0, hi: 8.0, step: 1.0, reset: 1.0).live { a.rounds = std.f32.round(c).to_u32() } } }
+    if a.tool == TOOL_LOOP { if a.u.heading("Loop cut") { let c: f32 = a.cuts; if a.u.slider("Cuts", mut c, lo: 1.0, hi: 8.0, step: 1.0, reset: 1.0).live { a.cuts = c } } }
+    if a.any_picked() { a.picked_panel() }
 }
 pub fn App.count(a: App) -> (u64, u64) {
     let f: u64 = 0
@@ -691,7 +702,7 @@ pub fn App.buttons(mut a: App, list: [u8], icons: [u32]) {
         for k in 0..2u64 {
             if i + k >= list.len() { a.u.place.clear(); break }
             let what: u8 = list[i + k]
-            if a.u.button(ACT_NAMES[std.num.min(what.to_u64(), 28)], icon: icons[std.num.min(i + k, icons.len() - 1)], kind: if what == ACT_DELETE { 2 } else { 0 }, keys: match what { ACT_DELETE => "Del", ACT_DUPLICATE => "Ctrl D", ACT_FILL => "F", ACT_MERGE => "M", ACT_LOOP => "L", _ => "" }) { a.act(what) }
+            if a.u.button(ACT_NAMES[std.num.min(what.to_u64(), 31)], icon: icons[std.num.min(i + k, icons.len() - 1)], kind: if what == ACT_DELETE { 2 } else { 0 }, keys: match what { ACT_DELETE => "Del", ACT_DUPLICATE => "Ctrl D", ACT_FILL => "F", ACT_MERGE => "M", ACT_LOOP => "L", _ => "" }) { a.act(what) }
         }
         i += 2
     }
@@ -749,8 +760,9 @@ pub fn App.picked_panel(mut a: App) {
         if e.start { a.held_shape = [a.m.clone()] }
         if e.live { for o in mut a.m.objs { if o.sel { o.smooth = s } }; a.new_shape = true }
         if e.done { a.end_shape("Shading") }
+        if single { a.hang_rows(i) }
     } else if a.kind == FACES {
-        a.buttons([ACT_EXTRUDE, ACT_BULGE, ACT_SPLIT, ACT_DUPLICATE, ACT_DETACH, ACT_FLIP, ACT_TRIANGLES, ACT_BRIDGE, ACT_DISSOLVE, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_EXTRUDE, ICON_BULGE, ICON_SPLIT, ICON_DUPLICATE, ICON_DETACH, ICON_FLIP, ICON_WEDGE, ICON_BRIDGE, ICON_DISSOLVE, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
+        a.buttons([ACT_EXTRUDE, ACT_BULGE, ACT_CORNERS, ACT_SPLIT, ACT_DUPLICATE, ACT_DETACH, ACT_FLIP, ACT_TRIANGLES, ACT_BRIDGE, ACT_DISSOLVE, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_PIVOT, ACT_DELETE], [ICON_EXTRUDE, ICON_BULGE, ICON_ROUND, ICON_SPLIT, ICON_DUPLICATE, ICON_DETACH, ICON_FLIP, ICON_WEDGE, ICON_BRIDGE, ICON_DISSOLVE, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_PIVOT, ICON_DELETE])
         a.detail_row()
     } else if a.kind == EDGES {
         // How the picked edges share their shading. Mixed ones show the first.
@@ -767,9 +779,9 @@ pub fn App.picked_panel(mut a: App) {
             }
             a.did_shape("Shading", was)
         }
-        a.buttons([ACT_LOOP, ACT_FILL, ACT_BRIDGE, ACT_DISSOLVE, ACT_CUT, ACT_WELD, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_LOOP_CUT, ICON_FILL, ICON_BRIDGE, ICON_DISSOLVE, ICON_KNIFE, ICON_WELD, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
+        a.buttons([ACT_LOOP, ACT_BEVEL, ACT_FILL, ACT_BRIDGE, ACT_DISSOLVE, ACT_CUT, ACT_WELD, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_PIVOT, ACT_DELETE], [ICON_LOOP_CUT, ICON_BEVEL, ICON_FILL, ICON_BRIDGE, ICON_DISSOLVE, ICON_KNIFE, ICON_WELD, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_PIVOT, ICON_DELETE])
     } else {
-        a.buttons([ACT_MERGE, ACT_WELD, ACT_FILL, ACT_DISSOLVE, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_MERGE, ICON_WELD, ICON_FILL, ICON_DISSOLVE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
+        a.buttons([ACT_MERGE, ACT_WELD, ACT_FILL, ACT_DISSOLVE, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_PIVOT, ACT_DELETE], [ICON_MERGE, ICON_WELD, ICON_FILL, ICON_DISSOLVE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_PIVOT, ICON_DELETE])
     }
 }
 
@@ -777,6 +789,7 @@ pub fn App.picked_panel(mut a: App) {
 
 pub fn App.model_lines(mut a: App, i: u64) {
     a.wire_lines()
+    for k in 0..a.m.objs.len() { if a.m.objs[k].sel && a.m.objs[k].pin && !a.m.objs[k].hidden { let p: V3 = a.m.objs[k].pivot; a.line(p, p, 9.0, SQUARE + FAINT, NEAR) } }
     // What lies under the mouse.
     if a.grip.what == 0 && a.near_axis == 0 {
         for q in a.near.clone() {

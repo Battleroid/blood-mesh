@@ -1,0 +1,23 @@
+namespace mesh
+// Small letters made of dots, three wide and five tall, for labels on textures.
+
+const WORDS_ALL: str = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.,:;!?-+*/#=()<>'\"&%_"
+/// Five rows for each, 4 is the left dot, 2 the middle, 1 the right.
+const WORDS_ROWS: str = "00000 75557 26227 71747 71717 55711 74717 74757 71122 75757 75717 75755 65656 74447 65556 74647 74644 74557 55755 72227 11157 55655 44447 57755 65555 75557 75744 75573 65655 74717 72222 55557 55552 55775 55255 55222 71247 00002 00024 02020 02024 22202 71302 00700 02720 05250 11244 57575 07070 24442 21112 12421 42124 22000 55000 25256 51245 00007"
+const WORDS_TOP: u64 = 5
+
+/// The dots of a text: how wide and tall it is, and whether each is on. Letters without a shape leave a gap. `turn`: quarter turns to the right.
+pub fn words_dots(s: str, turn: u32) -> (u32, u32, Vec<bool>) {
+    let c: Vec<u64> = []
+    for ch in std.bytes.of_str(std.text.ascii_upper_str(s.clone())) { if c.len() < 200 { let at: u64 = 0; for i in 0..WORDS_ALL.len() { if WORDS_ALL.byte(i) == ch { at = i } }; c.push(at) } }
+    let w: u64 = if c.len() == 0 { 0 } else { c.len() * 4 - 1 }
+    let a: Vec<bool> = Vec.filled(w * WORDS_TOP, false)
+    for i in 0..c.len() { for y in 0..WORDS_TOP { let row: u32 = WORDS_ROWS.byte(c[i] * 6 + y).to_u32() - 48; for x in 0..3u64 { if (row >> (2 - x).to_u32()) & 1 == 1 { a[y * w + i * 4 + x] = true } } } }
+    let (bw, bh): (u64, u64) = if turn % 2 == 1 { (WORDS_TOP, w) } else { (w, WORDS_TOP) }
+    let b: Vec<bool> = Vec.filled(w * WORDS_TOP, false)
+    for y in 0..bh { for x in 0..bw {
+        let (u, v): (u64, u64) = match turn % 4 { 0 => (x, y), 1 => (y, WORDS_TOP - 1 - x), 2 => (w - 1 - x, WORDS_TOP - 1 - y), _ => (w - 1 - y, x) }
+        b[y * bw + x] = a[v * w + u]
+    } }
+    (bw.to_u32(), bh.to_u32(), b)
+}

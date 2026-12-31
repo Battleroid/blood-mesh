@@ -38,10 +38,10 @@ priv fn gltf_note(mut notes: Vec<str>, s: str) { if !notes.contains(s) { notes.p
 // Joining loose faces, shared with the OBJ reader.
 
 /// Faces as a file lists them: `n[f]` corners each, one after the other.
-priv struct GltfSoup { p: Vec<V3> = [], uv: Vec<V2> = [], n: Vec<u32> = [], look: Vec<u32> = [], mapped: Vec<bool> = [] }
+priv struct GltfSoup { p: Vec<V3> = [], nor: Vec<V3> = [], uv: Vec<V2> = [], n: Vec<u32> = [], look: Vec<u32> = [], mapped: Vec<bool> = [] }
 @derive(Copy, Eq, Hash) priv struct GltfSpot { x: u32, y: u32, z: u32 }
 priv fn gltf_spot(a: V3) -> GltfSpot { GltfSpot { x: (a.x + 0.0).to_bits(), y: (a.y + 0.0).to_bits(), z: (a.z + 0.0).to_bits() } }
-priv fn gltf_near(a: V2, b: V2) -> bool { std.f32.abs(a.x - b.x) < 1e-5 && std.f32.abs(a.y - b.y) < 1e-5 }
+fn gltf_near(a: V2, b: V2) -> bool { std.f32.abs(a.x - b.x) < 1e-5 && std.f32.abs(a.y - b.y) < 1e-5 }
 
 /// Welds points that sit on the same spot, rejoins triangle pairs into quads and numbers the islands. Gives the look of every face.
 priv fn GltfSoup.join(s: GltfSoup, mut o: Obj) -> Vec<u32> {
@@ -49,6 +49,7 @@ priv fn GltfSoup.join(s: GltfSoup, mut o: Obj) -> Vec<u32> {
     let at: Map<GltfSpot, u32> = Map.new()
     let first: u64 = 0
     let tris: bool = true
+    let shine: Vec<V3> = []
     for f in 0..s.n.len() {
         let k: u64 = s.n[f].to_u64()
         let keep: Vec<u64> = []
@@ -65,12 +66,14 @@ priv fn GltfSoup.join(s: GltfSoup, mut o: Obj) -> Vec<u32> {
                 o.v.push(Vert { p: s.p[c] })
             }
             face.c.push(Corner { v, uv: s.uv[c] })
+            if s.nor.len() == s.p.len() { shine.push(s.nor[c]) }
         }
         if keep.len() > 3 { tris = false }
         o.f.push(move face)
         looks.push(s.look[f])
     }
-    if tris { gltf_quads(mut o, mut looks) }
+    if shine.len() > 0 { o.shade_from(shine) }
+    if tris { gltf_quads(mut o, mut looks); o.rejoin(mut looks) }
     gltf_islands(mut o)
     looks
 }
@@ -442,11 +445,12 @@ priv fn gltf_local(n: std.json.Value) -> M4 {
 }
 /// It turns shapes inside out.
 priv fn gltf_mirrors(a: M4) -> bool { v3(a.m[0], a.m[1], a.m[2]).cross(v3(a.m[4], a.m[5], a.m[6])).dot(v3(a.m[8], a.m[9], a.m[10])) < 0.0 }
-/// The nodes that are shown, parents first, and where each node is in the world.
-priv fn gltf_walk(doc: std.json.Value) -> (Vec<u64>, Vec<M4>) fails { FileError } {
+/// The nodes that are shown, parents first, where each node is in the world, and the node it is under (their number for none).
+priv fn gltf_walk(doc: std.json.Value) -> (Vec<u64>, Vec<M4>, Vec<u64>) fails { FileError } {
     let n: u64 = gltf_count(doc, "nodes")
     let world: Vec<M4> = Vec.filled(n, gltf_same())
     let seen: Vec<bool> = Vec.filled(n, false)
+    let over: Vec<u64> = Vec.filled(n, n)
     let order: Vec<u64> = []
     let todo: Vec<(u64, M4)> = []
     if gltf_count(doc, "scenes") > 0 {
@@ -468,9 +472,9 @@ priv fn gltf_walk(doc: std.json.Value) -> (Vec<u64>, Vec<M4>) fails { FileError 
         let x: view std.json.Value = gltf_item(doc, "nodes", i)?
         world[i] = up.mul(gltf_local(x))
         let k: u64 = gltf_count(x, "children")
-        for c in 0..k { todo.push((gltf_item(x, "children", k - 1 - c)?.as_u64() ?? n, world[i])) }
+        for c in 0..k { let q: u64 = gltf_item(x, "children", k - 1 - c)?.as_u64() ?? n; if q < n { over[q] = i }; todo.push((q, world[i])) }
     }
-    (order, world)
+    (order, world, over)
 }
 /// Moves the points of a shape that hangs on bones to where the bones hold them.
 priv fn GltfFile.pose(mut f: GltfFile, doc: std.json.Value, skin: u64, prim: std.json.Value, world: [M4], mut p: Vec<V3>) -> bool fails { FileError } {
@@ -531,7 +535,9 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
         places.push(p)
     }
     let plain: u64 = places.len()
-    let (order, world): (Vec<u64>, Vec<M4>) = gltf_walk(doc)?
+    let (order, world, over): (Vec<u64>, Vec<M4>, Vec<u64>) = gltf_walk(doc)?
+    // The object that stands for a node, by its id.
+    let part: Vec<u32> = Vec.filled(world.len(), 0)
     let faces: u64 = 0
     for ni in order {
         let node: view std.json.Value = gltf_item(doc, "nodes", ni)?
@@ -541,6 +547,8 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
         let at: M4 = world[ni]
         let soup: GltfSoup = GltfSoup {}
         let bent: bool = false
+        let copied: bool = gltf_more(node, "EXT_mesh_gpu_instancing").is_some()
+        if copied { gltf_note(mut f.notes, "Copies made while drawing were left out, only the first is here") }
         for pi in 0..gltf_count(mesh, "primitives") {
             let prim: view std.json.Value = gltf_item(mesh, "primitives", pi)?
             let mode: u64 = gltf_whole(prim, "mode")? ?? 4
@@ -562,9 +570,11 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
             let ui: Option<u64> = gltf_whole(attrs, "TEXCOORD_${place.set}")?
             if ui.is_none() { ui = gltf_whole(attrs, "TEXCOORD_0")? }
             if ui is .Some(i) { uv = f.reals(doc, i, 2)?; if uv.len() != p.len() * 2 { fail gltf_no("The file is damaged: its lists of points don't match") } }
+            let shine: Vec<V3> = []
             // Shading that leaves the flat of a face means the shape was meant to look round.
             if gltf_whole(attrs, "NORMAL")? is .Some(i) {
                 let n: Vec<f32> = f.reals(doc, i, 3)?
+                if n.len() == raw.len() { for k in 0..raw.len() / 3 { let d: V3 = v3(n[k * 3], n[k * 3 + 1], n[k * 3 + 2]).unit(); shine.push(if d.dot(d) > 0.5 { d } else { V3 {} }) } }
                 if n.len() != raw.len() { fail gltf_no("The file is damaged: its lists of points don't match") }
                 for t in 0..ix.len() / 3 {
                     if bent { break }
@@ -579,6 +589,7 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
                     }
                 }
             }
+            if gltf_whole(attrs, "COLOR_0")?.is_some() { gltf_note(mut f.notes, "Colors on points were left out") }
             let turned: bool = gltf_mirrors(at)
             if skin is .Some(s) { turned = f.pose(doc, s, prim, world, mut p)? } else { for i in 0..p.len() { p[i] = at.apply(p[i]).0 } }
             for a in p { for k in 0..3u64 { if !(std.f32.abs(a.at(k)) < GLTF_FAR) { fail gltf_no("The file is damaged: some of its points are endlessly far away") } } }
@@ -586,6 +597,7 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
                 for k in if turned { [0u64, 2, 1] } else { [0u64, 1, 2] } {
                     let v: u64 = ix[t * 3 + k].to_u64()
                     soup.p.push(p[v])
+                    if v < shine.len() { soup.nor.push(shine[v]) }
                     let c: V2 = if uv.len() > 0 { place.move_uv(v2(uv[v * 2], uv[v * 2 + 1])) } else { V2 {} }
                     soup.uv.push(if std.f32.is_finite(c.x) && std.f32.is_finite(c.y) { c } else { V2 {} })
                 }
@@ -594,9 +606,23 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
                 soup.mapped.push(uv.len() > 0)
             }
         }
+        let had: u64 = out.model.objs.len()
         let name: str = gltf_word(node, "name")
         if name.is_empty() { name = gltf_word(mesh, "name") }
         gltf_add(mut out, soup, name, if skin.is_none() { v3(at.m[12], at.m[13], at.m[14]) } else { V3 {} }, bent)
+        let made: u64 = out.model.objs.len()
+        if made == had { continue }
+        // It hangs on the part above it. A group without a shape is stood for by the first part in it, which takes over its pivot.
+        let id: u32 = out.model.objs[made - 1].id
+        part[ni] = id
+        let g: u64 = over[ni]
+        while g < part.len() {
+            if part[g] != 0 { out.model.objs[made - 1].up = part[g]; break }
+            part[g] = id
+            let l: M4 = gltf_local(gltf_item(doc, "nodes", g)?)
+            if out.model.objs[made - 1].pin == false && std.f32.abs(l.m[12]) + std.f32.abs(l.m[13]) + std.f32.abs(l.m[14]) > 1e-6 { out.model.objs[made - 1].pivot = v3(world[g].m[12], world[g].m[13], world[g].m[14]); out.model.objs[made - 1].pin = true }
+            g = over[g]
+        }
     }
     if out.model.objs.len() == 0 { fail gltf_no("There are no shapes in it") }
     if gltf_count(doc, "animations") > 0 { gltf_note(mut f.notes, "Its animations were left out") }

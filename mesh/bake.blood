@@ -316,9 +316,11 @@ priv fn bake_edge_dots(mut g: Geo, c: Chart, t: u64, reach: f32, some: [BakeEdge
             for s in some {
                 let q: V3 = p.sub(s.a)
                 let d: V3 = q.along(s.d, -std.f32.max(0.0, std.f32.min(1.0, q.dot(s.d) * s.k)))
-                let v: f32 = 1.0 - std.f32.sqrt(d.dot(d)) / reach
+                let far: f32 = std.f32.sqrt(d.dot(d))
+                let v: f32 = 1.0 - far / reach
                 if v <= 0.0 { continue }
-                if s.s > 0.0 { e = std.f32.max(e, v * s.s) } else { k = std.f32.max(k, -v * s.s) }
+                // A crevice below the horizon of a dot lies around a rim, so its dirt doesn't get there.
+                if s.s > 0.0 { e = std.f32.max(e, v * s.s) } else { k = std.f32.max(k, -v * s.s * std.f32.clamp(1.0 - 12.0 * d.dot(r.n) / std.f32.max(far, 1e-9), 0.0, 1.0)) }
             }
             g.edge[i] = (e * 255.0 + 0.5).to_u8()
             g.gap[i] = (k * 255.0 + 0.5).to_u8()

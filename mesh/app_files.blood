@@ -8,7 +8,7 @@ pub fn App.file_menu(mut a: App, i: u64) {
         1 => { if a.saved { a.errands.push(Errand { kind: 2, about: FOR_PROJECT, name: ".bmesh" }) } else { a.asking = 2 } }
         2 => { a.save(4) }
         3 => { a.save(1) }
-        4 => { a.errands.push(Errand { kind: 2, about: FOR_IMPORT, name: ".glb,.gltf,.obj" }) }
+        4 => { a.errands.push(Errand { kind: 2, about: FOR_IMPORT, name: ".glb,.gltf,.obj,.pipe,.sculta,.forma" }) }
         5 => { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
         6 => { a.export(0) }
         7 => { a.export(1) }
@@ -62,6 +62,8 @@ pub fn App.bag(mut a: App, mut b: Bag) {
     let p: u32 = a.palette.to_u32()
     b.whole("palette", mut p, 1000)
     a.palette = p.to_u64()
+    b.num("export_scale", mut a.how.scale)
+    a.how.scale = if a.how.scale > 0.0 { std.f32.clamp(a.how.scale, 0.0001, 1000.0) } else { 1.0 }
     a.stand.l.bag(mut b)
     a.stand.k.bag(mut b)
     a.ports[0].cam.bag(mut b, "camera")
@@ -121,11 +123,15 @@ pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     let end: str = std.text.ascii_lower_str(name[dot..].clone())
     let base: str = name[..dot].clone()
     let what: u32 = about
-    if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
+    if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" || script_of(end) { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
     if what == FOR_HABITS { let b: Bag = Bag.of(std.text.from_utf8_lossy(bytes)); a.habit(mut b); a.side_w = std.f32.clamp(a.side_w, 240.0, 460.0); a.apart = std.f32.clamp(a.apart, 0.0, 8000.0); a.habits = a.habit_text(); return }
     if what == FOR_PROJECT || what == FOR_RESTORE {
         a.load(bytes) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project() }) } else { a.saved = false }
+        return
+    }
+    if what == FOR_IMPORT && script_of(end) {
+        a.u.toast(if end == ".pipe" { "$name is a script. Export it first: bob eval --scene --out $base.glb $name" } else { "$name is a script. Export it first: sculta eval --scene --out $base.glb $name" })
         return
     }
     if what == FOR_IMPORT {
@@ -156,6 +162,8 @@ pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     }
     a.add_picture(p)
 }
+/// Models written as scripts for Bob and Sculta.
+priv fn script_of(end: str) -> bool { end == ".pipe" || end == ".sculta" || end == ".forma" }
 pub fn halved(p: Picture) -> Picture {
     let o: Picture = Picture { id: p.id, name: p.name.clone(), w: std.num.max(p.w / 2, 1), h: std.num.max(p.h / 2, 1) }
     let (w, h): (u64, u64) = (p.w.to_u64(), p.h.to_u64())
@@ -199,22 +207,42 @@ pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     for o in got.model.objs { for f in o.f { if !f.mapped { keep = false }; for c in f.c { if !(c.uv.x > -0.001 && c.uv.y > -0.001 && c.uv.x < 1.001 && c.uv.y < 1.001) { keep = false } } } }
     let most: u32 = 0
     for l in got.looks { for q in [l.color_map, l.normal_map, l.metal_rough_map, l.glow_map, l.specular_map] { if q is .Some(i) && i.to_u64() < got.pictures.len() { most = std.num.max(most, std.num.max(got.pictures[i.to_u64()].w, got.pictures[i.to_u64()].h)) } } }
-    for o in got.model.objs { let k: Obj = o.clone(); a.m.next += 1; k.id = a.m.next; k.name = a.free_name(k.name); k.sel = true; a.m.objs.push(k) }
+    let ids: Vec<(u32, u32)> = []
+    for o in got.model.objs { let k: Obj = o.clone(); a.m.next += 1; ids.push((o.id, a.m.next)); k.id = a.m.next; k.name = a.free_name(k.name); k.sel = true; a.m.objs.push(k) }
+    for i in at..a.m.objs.len() { let up: u32 = a.m.objs[i].up; a.m.objs[i].up = 0; if up != 0 { for q in ids { if q.0 == up { a.m.objs[i].up = q.1; break } } } }
     a.kind = OBJECTS
     let before: Head = a.s.head()
     let kept: Vec<Kept> = []
-    if first && most > 0 { let side: u32 = 32; while side < most && side < 2048 { side *= 2 }; kept.push(a.s.resize(side)) }
     let old: Model = a.m.clone()
-    if keep { a.auto_places = false } else {
-        for i in at..a.m.objs.len() { for f in mut a.m.objs[i].f { f.mapped = false } }
+    let sheet: u32 = 0
+    if first && !keep && most > 0 { let k: Model = a.m.clone(); if k.sheet(got, at) is .Some(s) { sheet = s; a.m = k } }
+    if sheet > 0 { kept.push(a.s.resize(sheet)) } else if first && most > 0 { let side: u32 = 32; while side < most && side < 2048 { side *= 2 }; kept.push(a.s.resize(side)) }
+    if keep || sheet > 0 { a.auto_places = false } else {
+        // Faces with a picture get more dots.
+        for i in at..a.m.objs.len() { for f in 0..a.m.objs[i].f.len() { let k: u64 = import_look(got, i - at, f); a.m.objs[i].f[f].mapped = false; if k < got.looks.len() && got.looks[k].color_map is .Some(_) { a.m.objs[i].f[f].fine = 2 } } }
         if first || a.m.unwrap(a.s.side, 2, false) <= 0.0 { let m0: Model = a.m.clone(); let _ = a.m.unwrap(a.s.side, 2, true); if !first { kept.push(a.s.follow(m0, a.m)) } }
     }
     a.s.fit(a.m)
     if most > 0 || got.looks.len() > 0 {
-        let l: Layer = import_layer(a.s.chart, got, old, at)
-        l.name = a.layer_name(if name.len() > 0 { name } else { "Imported" })
-        let i: u64 = a.s.add(l, a.s.layers.len())
-        a.layer = a.s.layers[i].id
+        // A material that is only numbers becomes a fill of its own, on the faces it was on. Pictures become paint.
+        let plain: Vec<bool> = []
+        let count: u64 = 0
+        for q in got.looks { let p: bool = q.color_map.is_none() && q.normal_map.is_none() && q.metal_rough_map.is_none() && q.glow_map.is_none() && q.specular_map.is_none() && q.shade_map.is_none(); plain.push(p); if p { count += 1 } }
+        if count > MOST_FILLS { for p in mut plain { p = false }; count = 0 }
+        if count < got.looks.len() {
+            let l: Layer = import_layer(a.s.chart, got, old, at, plain)
+            l.name = a.layer_name(if name.len() > 0 { name.clone() } else { "Imported" })
+            let i: u64 = a.s.add(l, a.s.layers.len())
+            a.layer = a.s.layers[i].id
+        }
+        for k in 0..got.looks.len() {
+            if !plain[k] { continue }
+            let l: Layer = import_fill(a.s.chart, got, k, at)
+            if l.mask.px.len() == 0 { continue }
+            l.name = a.layer_name(if got.looks[k].name.len() > 0 { got.looks[k].name } else { "Material" })
+            let i: u64 = a.s.add(l, a.s.layers.len())
+            a.layer = a.s.layers[i].id
+        }
     }
     for l in got.looks { if l.alpha > a.stand.k.alpha { a.stand.k.alpha = l.alpha }; if l.two_sided { a.stand.k.two_sided = true } }
     a.shape_changed()
@@ -227,8 +255,34 @@ pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     a.look_home(true)
     for n in got.notes { a.u.toast(n) }
 }
-/// Everything the materials of a file say, as paint. `old`: the shape with its places on the pictures, `at`: where the file's objects start.
-priv fn import_layer(c: Chart, got: Loaded, old: Model, at: u64) -> Layer {
+/// More plain materials than this become one layer of paint.
+const MOST_FILLS: u64 = 24
+fn import_look(got: Loaded, o: u64, f: u64) -> u64 { if o < got.face_look.len() && f < got.face_look[o].len() { got.face_look[o][f].to_u64() } else { 0 } }
+/// A linear color as sRGB bytes.
+fn import_srgb(c: V3) -> [u8; 3] { pix_bytes(v3(pix_gam(std.f32.clamp(c.x, 0.0, 1.0)), pix_gam(std.f32.clamp(c.y, 0.0, 1.0)), pix_gam(std.f32.clamp(c.z, 0.0, 1.0)))) }
+priv fn import_byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+/// A plain material as a fill. Its mask is empty if no face has it.
+priv fn import_fill(c: Chart, got: Loaded, k: u64, at: u64) -> Layer {
+    let q: view Look = got.looks[k]
+    let glow: f32 = q.glow[0] + q.glow[1] + q.glow[2]
+    let s: Stuff = Stuff { on: 7, color: import_srgb(v3(q.base[0], q.base[1], q.base[2])), rough: import_byte(q.rough), metal: import_byte(q.metal), spec: import_byte(q.spec), clear: import_byte(if q.alpha > 0 { q.base[3] } else { 1.0 }) }
+    if q.spec < 0.999 { s.on |= 1u32 << SPEC.to_u32() }
+    if glow > 0.0 { let m: f32 = std.f32.max(1.0, std.f32.max(q.glow[0], std.f32.max(q.glow[1], q.glow[2]))); s.on |= 1u32 << GLOW.to_u32(); s.glow = import_srgb(v3(q.glow[0] / m, q.glow[1] / m, q.glow[2] / m)) }
+    if q.alpha > 0 { s.on |= 1u32 << CLEAR.to_u32() }
+    let l: Layer = Layer { kind: FILL, a: s }
+    let px: Vec<u8> = Vec.filled(c.face.len(), 0)
+    let any: bool = false
+    for i in 0..px.len() {
+        let t: u32 = c.face[i]
+        if t == 0 { continue }
+        let r: Tri = c.tris[t.to_u64() - 1]
+        if r.obj.to_u64() >= at && import_look(got, r.obj.to_u64() - at, r.face.to_u64()) == k { px[i] = 255; any = true }
+    }
+    if any { l.mask = Plane { parts: 1, px } }
+    l
+}
+/// Everything the materials of a file say, as paint, but for the ones in `skip`. `old`: the shape with its places on the pictures, `at`: where the file's objects start.
+priv fn import_layer(c: Chart, got: Loaded, old: Model, at: u64, skip: Vec<bool>) -> Layer {
     let dots: u64 = c.side.to_u64() * c.side.to_u64()
     let l: Layer = Layer { kind: PAINT }
     for k in 0..MAPS { l.planes.push(Plane { parts: PARTS[k].to_u32() }) }
@@ -256,7 +310,7 @@ priv fn import_layer(c: Chart, got: Loaded, old: Model, at: u64) -> Layer {
         let w: V3 = import_weights(q.uv, c.middle(i))
         let p: V2 = uv[0].scale(w.x).add(uv[1].scale(w.y)).add(uv[2].scale(w.z))
         let k: u64 = if o - at < got.face_look.len() && f < got.face_look[o - at].len() { got.face_look[o - at][f].to_u64() } else { 0 }
-        if k >= got.looks.len() { continue }
+        if k >= got.looks.len() || skip[k] { continue }
         let s: view Look = got.looks[k]
         let b: [u8; 4] = import_dot(got, s.color_map, p, 255)
         for j in 0..3u64 { l.planes[COLOR].px[i * 4 + j] = import_tint(b[j], s.base[j]) }
@@ -274,7 +328,7 @@ priv fn import_layer(c: Chart, got: Loaded, old: Model, at: u64) -> Layer {
 }
 priv fn import_put(mut l: Layer, map: u64, i: u64, v: f32) { l.planes[map].px[i * 2] = (std.f32.clamp(v, 0.0, 255.0) + 0.5).to_u8(); l.planes[map].px[i * 2 + 1] = 255 }
 /// An sRGB byte times a linear factor.
-priv fn import_tint(b: u8, k: f32) -> u8 { if k >= 0.999 && k <= 1.001 { b } else { pix_bytes(light_linear([b, b, b]).scale(std.f32.clamp(k, 0.0, 1.0)))[0] } }
+priv fn import_tint(b: u8, k: f32) -> u8 { if k >= 0.999 && k <= 1.001 { b } else { import_srgb(light_linear([b, b, b]).scale(k))[0] } }
 priv fn import_dot(got: Loaded, m: Option<u32>, p: V2, or: u8) -> [u8; 4] {
     let .Some(i) = m else { return [or, or, or, 255] }
     if i.to_u64() >= got.pictures.len() { return [or, or, or, 255] }

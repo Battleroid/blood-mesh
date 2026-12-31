@@ -57,6 +57,7 @@ pub fn App.preview_panel(mut a: App) {
         if e.live { k.steps = n.to_u8() }
         c = c.or(e)
     }
+    if a.u.heading("Export") { let z: Change = a.u.number("Scale", mut a.how.scale, lo: 0.0001, hi: 1000.0, step: 0.1, drag: 0.01, digits: 4); if z.done { a.touched() } }
     if a.u.heading("Material") {
         let q: u64 = k.alpha.to_u64()
         if a.u.choice("Opacity", ["Solid", "Cut out", "See-through"], mut q) { k.alpha = q.to_u8(); c = c.or(DONE) }
