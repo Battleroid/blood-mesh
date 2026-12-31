@@ -114,6 +114,8 @@ pub struct App {
     pub stage: Stage = Stage {}
     pub flat: Flat2 = Flat2 {}
     pub apart: f32 = 0.0
+    /// How much of its height the first view is wide, 1 at the most.
+    pub narrow: f32 = 0.0
     pub side_w: f32 = 288.0
     pub spin: bool = false
     pub spun: f32 = 0.0
@@ -182,6 +184,7 @@ pub fn App.start(mut a: App) {
     a.undo = []
     a.fresh = Fresh {}
     a.look_home(true)
+    a.ports[0].cam.dist *= 1.5
     a.renew()
     a.saved = true
 }
@@ -371,9 +374,9 @@ pub fn App.top_bar(mut a: App, r: Rect) {
     a.u.at(b.cut_left(44.0))
     let view: Vec<Item> = [
         Item { name: "Whole model", icon: ICON_HOME, keys: "H" }, Item { name: "Four views", icon: ICON_FOUR_VIEWS, keys: "Q", on: a.four }, Item { name: "No perspective", keys: "P", on: a.ports[0].cam.flat },
-        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night },
+        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
     ]
-    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, _ => { a.night = !a.night } } }
+    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.night = !a.night }, _ => { a.asking = 3 } } }
     let _ = b.cut_left(8.0)
     a.u.at(b.cut_right(96.0))
     if a.u.button("Export", icon: ICON_EXPORT, kind: 1, keys: "Ctrl E", tip: "Export GLB") { a.export(0) }
@@ -407,6 +410,7 @@ pub fn App.go(mut a: App, mode: u64) {
 pub fn App.dialogs(mut a: App) {
     if a.asking == 0 { return }
     let what: u8 = a.asking
+    if what == 3 { a.help(); return }
     let name: str = if what == 1 { "Start a new project?" } else { "Open another project?" }
     if a.u.ask(name, "Changes since the last save will be lost.", ["Cancel", if what == 1 { "New" } else { "Open" }]) is .Some(i) {
         a.asking = 0
@@ -414,6 +418,18 @@ pub fn App.dialogs(mut a: App) {
     }
 }
 
+const HELP: [(str, str); 20] = [
+    ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube"),
+    ("Pick more", "Shift and click"), ("Pick a box", "Shift and drag beside the model"), ("Objects, faces, edges, points", "1  2  3  4"), ("Snap to grid", "G"), ("Without snapping", "Hold Ctrl"),
+    ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife", "C  K"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
+    ("Model, texture, paint, preview", "F1  F2  F3  F4"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Save, export", "Ctrl S, Ctrl E"),
+]
+pub fn App.help(mut a: App) {
+    let r: Rect = a.u.dialog("Keys and mouse", 520.0, 24.0 * HELP.len().to_f32() + 104.0)
+    for i in 0..HELP.len() { let c: Rect = r.cut_top(24.0); let _ = a.u.text(c, HELP[i].0); let _ = a.u.text(c, HELP[i].1, align: 2, color: a.u.t.dim) }
+    if a.u.dialog_buttons(mut r, ["Close"]) is .Some(_) { a.asking = 0 }
+    a.u.end_dialog()
+}
 pub fn App.keys(mut a: App) {
     if !a.u.keys_free() { return }
     if a.u.use_key(90, MOD_CTRL) { a.go_back() }

@@ -236,10 +236,7 @@ pub fn App.flat_view(mut a: App, r: Rect) {
     if a.flat.zoom <= 0.0 { a.flat.zoom = std.f32.max(std.f32.min(r.w, r.h) * 0.92 / side, 0.05) }
     a.u.fill(r, a.u.t.screen)
     a.u.clip_to(r)
-    a.u.at(rect(r.x + 8.0, r.y + 8.0, 104.0, 28.0).middle(104.0, 24.0))
-    let k: u64 = a.show.to_u64()
-    if a.u.choice("Map", SHOW_NAMES, mut k) { a.show = k.to_u8() }
-    a.u.at(rect(r.x + 116.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_HOME, "Whole texture", kind: 3) { a.flat.zoom = std.f32.min(r.w, r.h) * 0.92 / side; a.flat.at = v2(0.5, 0.5) }
+    a.u.at(rect(r.x + 8.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_HOME, "Whole texture", kind: 3) { a.flat.zoom = std.f32.min(r.w, r.h) * 0.92 / side; a.flat.at = v2(0.5, 0.5) }
     let act: Act = a.u.area("flat", r)
     let at: V2 = a.u.pointer.pos
     if act.over && a.u.pointer.wheel.y != 0.0 {
@@ -457,7 +454,7 @@ pub fn App.places_panel(mut a: App) {
 }
 pub fn App.symmetry(mut a: App) {
     let k: u64 = a.brush.mirror.to_u64()
-    if a.u.segments("Symmetry", ["No symmetry", "X", "Y", "Z"], mut k) { a.brush.mirror = k.to_u8() }
+    if a.u.choice("Symmetry", ["None", "X", "Y", "Z"], mut k) { a.brush.mirror = k.to_u8() }
     let _ = a.u.toggle("Only selected faces", mut a.brush.only)
 }
 /// The colors of the palette at hand.
@@ -647,21 +644,31 @@ pub fn App.layers_panel(mut a: App) {
             }
         }
     }
-    a.u.split(6, 28.0)
-    if a.u.icon_button(ICON_PAINT_LAYER, "Add paint layer") { a.add_layer(Layer { name: "Paint", kind: PAINT }) }
-    if a.u.icon_button(ICON_FILL_LAYER, "Add fill layer") { a.u.open_popup("ready new", a.u.last_place()) }
-    if a.u.icon_button(ICON_PICTURE_LAYER, "Add picture layer") { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
-    if a.u.icon_button(ICON_PIXEL_LAYER, "Add pixelize layer") { a.add_layer(Layer { name: "Pixelize", kind: PIXELIZE, tune: Tune { palette: 1, dither: 2, spread: 0.5 } }) }
+    a.u.split(3, 26.0)
+    if a.u.button("Paint", icon: ICON_PAINT_LAYER, tip: "Add paint layer") { a.add_layer(Layer { name: "Paint", kind: PAINT }) }
+    if a.u.button("Material", icon: ICON_FILL_LAYER, tip: "Add material layer") { a.u.open_popup("ready new", a.u.last_place()) }
+    if a.u.button("Picture", icon: ICON_PICTURE_LAYER, tip: "Add picture layer") { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
+    a.u.split(3, 26.0)
+    if a.u.button("Wear", icon: ICON_SPRAY, tip: "Add wear layer") { a.u.open_context("wear") }
+    if a.u.button("Pixelize", icon: ICON_PIXEL_LAYER, tip: "Add pixelize layer") { a.add_layer(Layer { name: "Pixelize", kind: PIXELIZE, tune: Tune { palette: 1, dither: 2, spread: 0.5 } }) }
     let at: Option<u64> = a.s.find(a.layer)
-    if a.u.icon_button(ICON_DUPLICATE, "Duplicate layer", off: at is .None) { if at is .Some(i) { let was: Head = a.s.head(); let k: u64 = a.s.double(i); a.layer = a.s.layers[k].id; a.s.layers[k].name = a.layer_name(a.s.layers[k].name); a.did_layers("Duplicate layer", was) } }
-    if a.u.icon_button(ICON_DELETE, "Delete layer", off: at is .None) { if at is .Some(i) { let was: Head = a.s.head(); a.s.remove(i, mut was); a.on_mask = false; if a.s.layers.len() > 0 { a.layer = a.s.layers[std.num.min(i, a.s.layers.len() - 1)].id }; a.did_layers("Delete layer", was) } }
+    let both: Rect = a.u.last_place()
+    let left: Rect = rect(both.x + both.w + 4.0, both.y, both.w, both.h)
+    a.u.at(left.split(2, 0, 4.0)); if a.u.icon_button(ICON_DUPLICATE, "Duplicate layer", off: at is .None) { if at is .Some(i) { let was: Head = a.s.head(); let k: u64 = a.s.double(i); a.layer = a.s.layers[k].id; a.s.layers[k].name = a.layer_name(a.s.layers[k].name); a.did_layers("Duplicate layer", was) } }
+    a.u.at(left.split(2, 1, 4.0)); if a.u.icon_button(ICON_DELETE, "Delete layer", off: at is .None) { a.delete_layer() }
     let wear: Vec<Item> = []
     for i in 0..wear_count() { wear.push(Item { name: wear_at(i).name }) }
-    let none: u64 = NO_TILE
-    a.u.split(1, 26.0)
-    if a.u.menu("Add wear", wear, ICON_PLUS) is .Some(i) { a.add_layer(wear_at(i)) }
+    if a.u.context_menu("wear", wear) is .Some(i) { a.add_layer(wear_at(i)) }
     a.new_fill()
     if a.s.find(a.layer) is .Some(i) { a.layer_panel(i) }
+}
+pub fn App.delete_layer(mut a: App) {
+    let .Some(i) = a.s.find(a.layer) else { return }
+    let was: Head = a.s.head()
+    a.s.remove(i, mut was)
+    a.on_mask = false
+    if a.s.layers.len() > 0 { a.layer = a.s.layers[std.num.min(i, a.s.layers.len() - 1)].id }
+    a.did_layers("Delete layer", was)
 }
 /// The materials that a new fill can be made of.
 pub fn App.new_fill(mut a: App) {

@@ -1,5 +1,5 @@
 namespace mesh
-fn font_loaded() -> Font needs { std.sys.Fs } { let f: Font = Font {}; f.load(std.sys.Fs.read("assets/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("assets/Barlow-SemiBold.ttf") ?? []); f }
+fn font_loaded() -> Font needs { std.sys.Fs } { let f: Font = Font {}; f.load(std.sys.Fs.read("web/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("web/Barlow-SemiBold.ttf") ?? []); f }
 test "letters cover what their outline does" {
     provide { std.sys.Host } {
         let f: Font = font_loaded()

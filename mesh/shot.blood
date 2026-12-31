@@ -87,7 +87,7 @@ pub fn Camera.frame(mut c: Camera, lo: V3, hi: V3, aspect: f32) {
     for i in 0..8u64 {
         let p: V3 = v3(if i % 2 == 0 { s.lo.x } else { s.hi.x }, if i / 2 % 2 == 0 { s.lo.y } else { s.hi.y }, if i / 4 == 0 { s.lo.z } else { s.hi.z }).sub(s.middle)
         let side: f32 = std.f32.max(std.f32.abs(p.dot(r)) / (c.half() * a), std.f32.abs(p.dot(u)) / c.half())
-        need = std.f32.max(need, side * 1.18 - (if c.flat { 0.0 } else { p.dot(f) }))
+        need = std.f32.max(need, side * 1.3 - (if c.flat { 0.0 } else { p.dot(f) }))
     }
     c.dist = std.f32.max(need, s.size * 0.6 / std.f32.max(t, 0.01))
     c = c.sane()

@@ -24,7 +24,7 @@ for (let n = 0; n < 3; n++) {
 export class Mock {
   constructor(scene = 0, night = 0) {
     this.x = new WebAssembly.Instance(module, {}).exports; this.x.__wasm_call_ctors?.(); this.now = 1000;
-    this.h = this.x.demo_new(scene, night); const f = ['Medium', 'SemiBold'].flatMap((n) => { const b = readFileSync(`${root}assets/Barlow-${n}.ttf`), p = this.room(b.length); new Uint8Array(this.x.memory.buffer).set(b, p); return [p, b.length]; });
+    this.h = this.x.demo_new(scene, night); const f = ['Medium', 'SemiBold'].flatMap((n) => { const b = readFileSync(`${root}web/Barlow-${n}.ttf`), p = this.room(b.length); new Uint8Array(this.x.memory.buffer).set(b, p); return [p, b.length]; });
     this.x.demo_font(this.h, ...f); this.info = this.room(32);
   }
   room(n) { return this.x.blood_alloc(n, 16) >>> 0; }

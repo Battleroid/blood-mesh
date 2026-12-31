@@ -1,0 +1,100 @@
+namespace mesh
+// What web/desk.js can call. Handles are boxes that hold the program.
+
+
+@export("bm_new") pub fn bm_new() -> u64 { std.hot.box_new<App>(App.new()) }
+@export("bm_font") pub fn bm_font(h: u64, medium: [u8], bold: [u8]) { std.hot.with_box_mut<App, ()>(h) { a => a.u.font(medium, bold) } }
+@export("bm_event") pub fn bm_event(h: u64, kind: u32, x: f32, y: f32, c: f32, key: u32) { std.hot.with_box_mut<App, ()>(h) { a => a.u.event(kind, x, y, c, key) } }
+/// 1 if another frame should follow.
+@export("bm_frame") pub fn bm_frame(h: u64, w: f32, tall: f32, dpr: f32, now: f64) -> u32 {
+    let a: App = std.hot.box_take<App>(h)
+    let more: bool = a.frame(w, tall, dpr, now)
+    std.hot.box_put<App>(h, move a)
+    if more { 1 } else { 0 }
+}
+/// How much there is to take, see `INFO` in web/desk.js.
+@export("bm_info") pub fn bm_info(h: u64, mut o: [u32]) {
+    let a: App = std.hot.box_take<App>(h)
+    let (x0, y0, x1, y1): (u32, u32, u32, u32) = a.s.taken() ?? (0, 0, 0, 0)
+    let v: [u32; 24] = [a.u.count().to_u32(), a.u.letters.w.to_u32(), a.u.letters.h.to_u32(), a.u.letters.lo.to_u32(), a.u.letters.hi.to_u32(), a.u.cursor,
+        a.out.vert.len().to_u32(), a.out.idx.len().to_u32(), a.out.range.len().to_u32(), a.out.parts.len().to_u32(), a.out.line.len().to_u32(), a.out.shot.len().to_u32(), a.out.shots.len().to_u32(), a.out.sky.len().to_u32(), a.out.sky_w,
+        a.s.side, x0, y0, x1, y1, a.errands.len().to_u32(), a.uploads.len().to_u32(), a.u.copy.len().to_u32(), if a.saved { 1 } else { 0 }]
+    for i in 0..std.num.min(o.len(), 24) { o[i] = v[i] }
+    std.hot.box_put<App>(h, move a)
+}
+fn give(from: [f32], mut to: [f32]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
+fn give_words(from: [u32], mut to: [u32]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
+fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
+/// 0 the interface, 1 corners of the shape, 2 lines, 3 what the views' shaders are told, 4 the surroundings.
+@export("bm_floats") pub fn bm_floats(h: u64, what: u32, mut o: [f32]) {
+    let a: App = std.hot.box_take<App>(h)
+    match what {
+        0 => give(a.u.out, mut o), 1 => { give(a.out.vert, mut o); a.out.vert = [] }, 2 => give(a.out.line, mut o), 3 => give(a.out.shot, mut o), 4 => { give(a.out.sky, mut o); a.out.sky = [] }
+        _ => {}
+    }
+    std.hot.box_put<App>(h, move a)
+}
+/// 0 indexes, 1 ranges, 2 parts, 3 views.
+@export("bm_words") pub fn bm_words(h: u64, what: u32, mut o: [u32]) {
+    let a: App = std.hot.box_take<App>(h)
+    match what {
+        0 => { give_words(a.out.idx, mut o); a.out.idx = [] }, 1 => { give_words(a.out.range, mut o); a.out.range = [] }, 2 => { give_words(a.out.parts, mut o); a.out.parts = [] }, 3 => give_words(a.out.shots, mut o)
+        _ => {}
+    }
+    std.hot.box_put<App>(h, move a)
+}
+/// 0 the letters, 1 text to copy.
+@export("bm_bytes") pub fn bm_bytes(h: u64, what: u32, mut o: [u8]) {
+    let a: App = std.hot.box_take<App>(h)
+    if what == 0 { give_bytes(a.u.letters.px, mut o); a.u.atlas_taken() } else { give_bytes(std.bytes.of_str(a.u.copy), mut o); a.u.copy = "" }
+    std.hot.box_put<App>(h, move a)
+}
+/// Part of a finished map, row by row. `which`: 0 color, 1 normal, 2 shade, roughness and metal, 3 specular, 4 glow, 5 height.
+@export("bm_map") pub fn bm_map(h: u64, which: u32, x0: u32, y0: u32, x1: u32, y1: u32, mut o: [u8]) {
+    let a: App = std.hot.box_take<App>(h)
+    let s: u64 = a.s.side.to_u64()
+    if x1 <= a.s.side && y1 <= a.s.side && x0 < x1 && y0 < y1 {
+        let wide: u64 = (x1 - x0).to_u64()
+        let at: u64 = 0
+        for y in y0.to_u64()..y1.to_u64() {
+            let from: u64 = y * s + x0.to_u64()
+            if which == 5 {
+                for x in 0..wide { if at + 4 <= o.len() && from + x < a.s.heights.len() { let b: u8 = a.s.heights[from + x]; o[at] = b; o[at + 1] = b; o[at + 2] = b; o[at + 3] = 255 }; at += 4 }
+            } else {
+                let p: view Vec<u8> = match which { 0 => a.s.out.color, 1 => a.s.out.normal, 2 => a.s.out.orm, 3 => a.s.out.spec, _ => a.s.out.glow }
+                if at + wide * 4 <= o.len() && (from + wide) * 4 <= p.len() { give_bytes(p[from * 4..(from + wide) * 4], mut o[at..at + wide * 4]) }
+                at += wide * 4
+            }
+        }
+    }
+    std.hot.box_put<App>(h, move a)
+}
+/// Takes in a file. See `FOR_*` in app.blood for `about`.
+@export("bm_file") pub fn bm_file(h: u64, about: u32, name: [u8], bytes: [u8]) {
+    let a: App = std.hot.box_take<App>(h)
+    a.file(about, std.text.from_utf8_lossy(name), bytes)
+    std.hot.box_put<App>(h, move a)
+}
+/// The first errand: kind, what about, length of its name and of its bytes.
+@export("bm_errand") pub fn bm_errand(h: u64, mut o: [u32]) {
+    let a: App = std.hot.box_take<App>(h)
+    if a.errands.len() > 0 { let v: [u32; 4] = [a.errands[0].kind, a.errands[0].about, a.errands[0].name.len().to_u32(), a.errands[0].bytes.len().to_u32()]; give_words(v, mut o) }
+    std.hot.box_put<App>(h, move a)
+}
+@export("bm_errand_take") pub fn bm_errand_take(h: u64, mut name: [u8], mut bytes: [u8]) {
+    let a: App = std.hot.box_take<App>(h)
+    if a.errands.len() > 0 { give_bytes(std.bytes.of_str(a.errands[0].name), mut name); give_bytes(a.errands[0].bytes, mut bytes); a.errands.drop_front(1) }
+    std.hot.box_put<App>(h, move a)
+}
+/// The first picture for the interface: number, width, height.
+@export("bm_upload") pub fn bm_upload(h: u64, mut o: [u32]) {
+    let a: App = std.hot.box_take<App>(h)
+    if a.uploads.len() > 0 { let v: [u32; 3] = [a.uploads[0].id, a.uploads[0].w, a.uploads[0].h]; give_words(v, mut o) }
+    std.hot.box_put<App>(h, move a)
+}
+@export("bm_upload_take") pub fn bm_upload_take(h: u64, mut o: [u8]) {
+    let a: App = std.hot.box_take<App>(h)
+    if a.uploads.len() > 0 { give_bytes(a.uploads[0].px, mut o); a.uploads.drop_front(1) }
+    std.hot.box_put<App>(h, move a)
+}
+@export("bm_say") pub fn bm_say(h: u64, text: [u8]) { std.hot.with_box_mut<App, ()>(h) { a => a.u.toast(std.text.from_utf8_lossy(text)) } }

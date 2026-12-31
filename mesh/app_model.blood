@@ -254,7 +254,9 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
         a.grip = g
         return
     }
-    a.grip = Grip { what: DO_BOX, port: i, from: at }
+    // Beside the model a drag turns the view, or draws a box to pick with. `axis` 9: a click there picks nothing.
+    let boxed: bool = a.tool == TOOL_SELECT || mods & MOD_SHIFT != 0 || a.ports[i].side != 0
+    a.grip = Grip { what: if boxed { DO_BOX } else { DO_ORBIT }, port: i, from: at, axis: 9 }
 }
 /// A double click: everything connected, the whole loop, or all that lies flat with it.
 pub fn App.pick_more(mut a: App, q: (u64, u64)) {

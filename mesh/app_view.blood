@@ -141,6 +141,9 @@ pub fn App.views(mut a: App, whole: Rect) {
         a.ports[1].r = l; a.ports[0].r = r; a.ports[2].r = m; a.ports[3].r = n
         for i in 0..4u64 { let q: Rect = a.ports[i].r; a.ports[i].r = rect(q.x, q.y, std.f32.max(q.w - 1.0, 1.0), std.f32.max(q.h - 1.0, 1.0)); a.over.push(i) }
     } else { a.ports[0].r = all; a.over.push(0) }
+    let narrow: f32 = std.f32.clamp(a.ports[0].r.w / std.f32.max(a.ports[0].r.h, 1.0), 0.2, 1.0)
+    if a.narrow > 0.0 && a.narrow != narrow { a.ports[0].cam.dist *= a.narrow / narrow }
+    a.narrow = narrow
     for k in 0..a.over.len() {
         let i: u64 = a.over[k]
         let r: Rect = a.ports[i].r
@@ -169,7 +172,7 @@ pub fn App.view_bar(mut a: App, r: Rect, main: bool) {
         let _ = b.cut_left(10.0)
         a.u.at(b.cut_left(28.0)); if a.u.icon_button(ICON_MAGNET, "Snap to grid", kind: 3, on: a.snap, keys: "G") { a.snap = !a.snap }
         let _ = b.cut_left(2.0)
-        a.u.at(b.cut_left(64.0).middle(64.0, 28.0)); let g: u64 = a.grid; if a.u.choice("Grid", GRID_NAMES, mut g) { a.grid = g }
+        a.u.at(b.cut_left(64.0).middle(64.0, 28.0)); let g: u64 = a.grid; if a.u.choice("", GRID_NAMES, mut g) { a.grid = g }
         let _ = b.cut_left(2.0)
         a.u.at(b.cut_left(28.0)); if a.u.icon_button(ICON_CUBE_SEE, "Pick through", kind: 3, on: a.xray, keys: "T") { a.xray = !a.xray }
     }
@@ -180,11 +183,11 @@ pub fn App.view_bar(mut a: App, r: Rect, main: bool) {
     a.u.at(b.cut_right(28.0)); if a.u.icon_button(ICON_WIREFRAME, "Edges", kind: 3, on: a.wire, keys: "Z") { a.wire = !a.wire }
     let _ = b.cut_right(6.0)
     if a.mode == MODEL {
-        a.u.at(b.cut_right(104.0).middle(104.0, 28.0))
+        a.u.at(b.cut_right(136.0).middle(136.0, 28.0))
         let k: u64 = if a.work == SHOW_CHECKS { 1 } else if a.work == SHOW_COLOR { 2 } else if a.work == SHOW_ALL { 3 } else if a.work == SHOW_WIRE { 4 } else { 0 }
         if a.u.choice("Show", ["Clay", "Texture grid", "Color", "Finished", "Edges only"], mut k) { a.work = [SHOW_CLAY, SHOW_CHECKS, SHOW_COLOR, SHOW_ALL, SHOW_WIRE][std.num.min(k, 4)]; a.new_tint = true }
     } else if a.mode != PREVIEW {
-        a.u.at(b.cut_right(104.0).middle(104.0, 28.0))
+        a.u.at(b.cut_right(136.0).middle(136.0, 28.0))
         let k: u64 = a.show.to_u64()
         if a.u.choice("Show", SHOW_NAMES, mut k) { a.show = k.to_u8() }
     }
@@ -275,7 +278,8 @@ pub fn App.let_go(mut a: App, i: u64, at: V2, mods: u32) {
     if what == DO_STROKE { a.stroke_off() }
     else if what == DO_BOX { a.box_pick(i, at, mods) }
     else if what == DO_LAMP { a.lamp_off() }
-    else if what != DO_ORBIT && what != DO_PAN { a.model_off(i, at) }
+    else if what == DO_ORBIT { if a.grip.axis == 9 && !a.grip.moved { a.pick_none() } }
+    else if what != DO_PAN { a.model_off(i, at) }
     a.grip = Grip {}
 }
 /// Finishes whatever the mouse was in the middle of.
@@ -394,7 +398,7 @@ pub fn App.build_shape(mut a: App) {
         for pass in 0..2u64 {
             let from: u64 = a.out.idx.len() - i0
             for f in 0..o.f.len() {
-                let on: bool = !plain && (if a.kind == OBJECTS { o.sel } else if a.kind == FACES { o.f[f].sel } else { false })
+                let on: bool = !plain && (if a.kind == OBJECTS { false } else if a.kind == FACES { o.f[f].sel } else { false })
                 if on != (pass == 1) { continue }
                 let e: u64 = if f + 1 < first.len() { first[f + 1] } else { n }
                 for q in first[f]..std.num.min(e, p.idx.len()) { a.out.idx.push(p.idx[q]) }

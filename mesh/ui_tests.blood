@@ -284,7 +284,7 @@ test "nothing stops it: no room, no numbers, no names, wild input" {
 test "a full panel is quick" {
     provide { std.sys.Host } {
         let u: Ui = Ui.new()
-        u.font(std.sys.Fs.read("assets/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("assets/Barlow-SemiBold.ttf") ?? [])
+        u.font(std.sys.Fs.read("web/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("web/Barlow-SemiBold.ttf") ?? [])
         let s: UiShow = UiShow {}
         ui_go(mut u, mut s, 3)
         assert u.count() > 90 && u.count() < 1500 && u.atlas_dirty()
