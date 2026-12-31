@@ -1,0 +1,278 @@
+namespace mesh
+// Icons: lines on a grid 20 units wide, corners rounded, the part a tool works on filled.
+// L points: line. Z points: closed line. P points: filled, with no hollows. O x y r: circle. D x y r: disc. A x y r from to: arc, in degrees, clockwise from the right.
+// E x y rx ry from to: arc of an ellipse. W: line width, 1.6 to start with. S: what follows is faint. I: no longer.
+
+pub const ICON_SELECT: u32 = 1
+pub const ICON_MOVE: u32 = 2
+pub const ICON_ROTATE: u32 = 3
+pub const ICON_SCALE: u32 = 4
+pub const ICON_EXTRUDE: u32 = 5
+pub const ICON_INSET: u32 = 6
+pub const ICON_BEVEL: u32 = 7
+pub const ICON_LOOP_CUT: u32 = 8
+pub const ICON_KNIFE: u32 = 9
+pub const ICON_SPLIT: u32 = 10
+pub const ICON_BRIDGE: u32 = 11
+pub const ICON_FILL: u32 = 12
+pub const ICON_MERGE: u32 = 13
+pub const ICON_WELD: u32 = 14
+pub const ICON_DISSOLVE: u32 = 15
+pub const ICON_DELETE: u32 = 16
+pub const ICON_FLIP: u32 = 17
+pub const ICON_MIRROR: u32 = 18
+pub const ICON_DUPLICATE: u32 = 19
+pub const ICON_DETACH: u32 = 20
+pub const ICON_JOIN: u32 = 21
+pub const ICON_FLATTEN: u32 = 22
+pub const ICON_BOX: u32 = 23
+pub const ICON_WEDGE: u32 = 24
+pub const ICON_PYRAMID: u32 = 25
+pub const ICON_CYLINDER: u32 = 26
+pub const ICON_CONE: u32 = 27
+pub const ICON_TUBE: u32 = 28
+pub const ICON_BALL: u32 = 29
+pub const ICON_RING: u32 = 30
+pub const ICON_PLANE: u32 = 31
+pub const ICON_STAIRS: u32 = 32
+pub const ICON_ARCH: u32 = 33
+pub const ICON_OBJECT: u32 = 34
+pub const ICON_FACE: u32 = 35
+pub const ICON_EDGE: u32 = 36
+pub const ICON_POINT: u32 = 37
+pub const ICON_EYE: u32 = 38
+pub const ICON_EYE_CLOSED: u32 = 39
+pub const ICON_LOCK: u32 = 40
+pub const ICON_UNLOCK: u32 = 41
+pub const ICON_LAYERS: u32 = 42
+pub const ICON_PAINT_LAYER: u32 = 43
+pub const ICON_FILL_LAYER: u32 = 44
+pub const ICON_PICTURE_LAYER: u32 = 45
+pub const ICON_PIXEL_LAYER: u32 = 46
+pub const ICON_MASK: u32 = 47
+pub const ICON_BRUSH: u32 = 48
+pub const ICON_SQUARE_BRUSH: u32 = 49
+pub const ICON_SPRAY: u32 = 50
+pub const ICON_BRISTLE: u32 = 51
+pub const ICON_STAMP: u32 = 52
+pub const ICON_ERASER: u32 = 53
+pub const ICON_BUCKET: u32 = 54
+pub const ICON_EYEDROPPER: u32 = 55
+pub const ICON_LINE: u32 = 56
+pub const ICON_RECTANGLE: u32 = 57
+pub const ICON_ELLIPSE: u32 = 58
+pub const ICON_PENCIL: u32 = 59
+pub const ICON_BLUR: u32 = 60
+pub const ICON_SYMMETRY: u32 = 61
+pub const ICON_GRID: u32 = 62
+pub const ICON_MAGNET: u32 = 63
+pub const ICON_SUN: u32 = 64
+pub const ICON_BULB: u32 = 65
+pub const ICON_CAMERA: u32 = 66
+pub const ICON_TURNTABLE: u32 = 67
+pub const ICON_SPHERE: u32 = 68
+pub const ICON_WIREFRAME: u32 = 69
+pub const ICON_UNDO: u32 = 70
+pub const ICON_REDO: u32 = 71
+pub const ICON_SAVE: u32 = 72
+pub const ICON_OPEN: u32 = 73
+pub const ICON_NEW_FILE: u32 = 74
+pub const ICON_EXPORT: u32 = 75
+pub const ICON_IMPORT: u32 = 76
+pub const ICON_PICTURE: u32 = 77
+pub const ICON_PALETTE: u32 = 78
+pub const ICON_PLUS: u32 = 79
+pub const ICON_MINUS: u32 = 80
+pub const ICON_CLOSE: u32 = 81
+pub const ICON_CHECK: u32 = 82
+pub const ICON_DOWN: u32 = 83
+pub const ICON_RIGHT: u32 = 84
+pub const ICON_UP: u32 = 85
+pub const ICON_LEFT: u32 = 86
+pub const ICON_DRAG: u32 = 87
+pub const ICON_MENU: u32 = 88
+pub const ICON_SETTINGS: u32 = 89
+pub const ICON_MOON: u32 = 90
+pub const ICON_SEARCH: u32 = 91
+pub const ICON_HOME: u32 = 92
+pub const ICON_ONE_VIEW: u32 = 93
+pub const ICON_FOUR_VIEWS: u32 = 94
+pub const ICON_LINK: u32 = 95
+pub const ICON_RESET: u32 = 96
+pub const ICON_DICE: u32 = 97
+pub const ICON_STAR: u32 = 98
+pub const ICON_SCREENSHOT: u32 = 99
+pub const ICON_KEYBOARD: u32 = 100
+pub const ICON_PLAY: u32 = 101
+pub const ICON_PAUSE: u32 = 102
+/// How many. 0 is no icon.
+pub const ICONS: u32 = 102
+
+const ICON_ART: [str; 102] = [
+    "Z 5.2 2.8 5.2 15.4 8.4 12.6 10.6 17.2 13 16 10.8 11.6 15 11.2",
+    "L 10 2.8 10 17.2 L 2.8 10 17.2 10 L 15.2 11.9 17.4 10 15.2 8.1 L 8.1 15.2 10 17.4 11.9 15.2 L 4.8 8.1 2.6 10 4.8 11.9 L 11.9 4.8 10 2.6 8.1 4.8",
+    "A 10 10 6.6 -155 -20 A 10 10 6.6 25 160 L 13.8 6.1 16.3 8 17.8 5.3 L 6.2 13.9 3.7 12 2.2 14.7 D 10 10 1.8",
+    "P 3.2 10.4 9.6 10.4 9.6 16.8 3.2 16.8 Z 3.2 10.4 9.6 10.4 9.6 16.8 3.2 16.8 L 3.2 7 3.2 3.2 7 3.2 L 13 16.8 16.8 16.8 16.8 13 L 11.4 8.6 16.8 3.2 L 12.2 3.2 16.8 3.2 16.8 7.8",
+    "P 10 2.4 14.8 5.2 10 8 5.2 5.2 Z 10 2.4 14.8 5.2 10 8 5.2 5.2 L 5.2 5.2 5.2 11.4 10 14.2 14.8 11.4 14.8 5.2 L 10 8 10 14.2 L 5.2 9.8 1.8 11.8 10 17.4 18.2 11.8 14.8 9.8",
+    "Z 3 3 17 3 17 17 3 17 P 7 7 13 7 13 13 7 13 W 1.3 L 3 3 7 7 L 17 3 13 7 L 17 17 13 13 L 3 17 7 13",
+    "Z 10 2.4 16.6 6.2 16.6 13.8 12.8 16 7.2 16 3.4 13.8 3.4 6.2 P 7.2 8.4 12.8 8.4 12.8 16 7.2 16 L 3.4 6.2 7.2 8.4 12.8 8.4 16.6 6.2",
+    "W 1.3 Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6 W 2.6 L 3.4 10 10 13.8 16.6 10",
+    "Z 7.8 9.6 17 2.8 10.4 12.2 P 7.8 9.6 17 2.8 10.4 12.2 W 3.4 L 4 16 7.4 12.6",
+    "Z 3 3 17 3 17 17 3 17 L 3 7 17 13 D 3 7 2.3 D 17 13 2.3",
+    "P 2.4 6 5.4 3.8 5.4 13.8 2.4 16 Z 2.4 6 5.4 3.8 5.4 13.8 2.4 16 P 14.6 6 17.6 3.8 17.6 13.8 14.6 16 Z 14.6 6 17.6 3.8 17.6 13.8 14.6 16 L 5.4 5 14.6 5 L 5.4 14.8 14.6 14.8",
+    "Z 10 2.6 17.6 8.1 14.7 17.1 5.3 17.1 2.4 8.1 P 10 5.7 14.7 9.1 12.9 14.6 7.1 14.6 5.3 9.1",
+    "D 10 10 2.5 L 1.8 10 5.4 10 L 3.4 12 5.6 10 3.4 8 L 18.2 10 14.6 10 L 16.6 8 14.4 10 16.6 12 L 10 1.8 10 3.6 L 10 18.2 10 16.4",
+    "L 3 3.6 10 10 3 16.4 L 17 3.6 10 10 17 16.4 D 10 10 3",
+    "Z 3 3 17 3 17 17 3 17 L 10 5.8 10 6.8 L 10 9.5 10 10.5 L 10 13.2 10 14.2",
+    "L 3.4 5.4 16.6 5.4 L 7.4 5.4 7.4 2.8 12.6 2.8 12.6 5.4 L 5 5.4 5.8 17.2 14.2 17.2 15 5.4 W 1.4 L 8.3 8.6 8.5 14 L 11.7 8.6 11.5 14",
+    "L 2.8 10 17.2 10 L 6.6 7.4 6.6 2.8 L 8.6 4.8 6.6 2.6 4.6 4.8 L 13.4 12.6 13.4 17.2 L 11.4 15.2 13.4 17.4 15.4 15.2",
+    "P 7.6 4.4 7.6 15.6 2.2 15.6 Z 7.6 4.4 7.6 15.6 2.2 15.6 Z 12.4 4.4 12.4 15.6 17.8 15.6 W 1.3 L 10 2.4 10 4.4 L 10 7.2 10 9.2 L 10 12 10 14 L 10 16.8 10 17.6",
+    "Z 7.4 7.4 17 7.4 17 17 7.4 17 L 4.6 12.6 3 12.6 3 3 12.6 3 12.6 4.6",
+    "Z 3 6.4 8.8 6.4 8.8 11.2 13.6 11.2 13.6 17 3 17 P 12 3 17 3 17 8 12 8 Z 12 3 17 3 17 8 12 8",
+    "S P 3 3 12 3 12 12 3 12 P 12 8 17 8 17 17 12 17 P 8 12 12 12 12 17 8 17 I Z 3 3 12 3 12 8 17 8 17 17 8 17 8 12 3 12",
+    "L 3 7 6.5 3 10 7 13.5 3 17 7 L 10 9.6 10 13.4 L 7.8 11.4 10 13.6 12.2 11.4 W 2.4 L 3 17 17 17",
+    "Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6",
+    "Z 2.4 16.8 12 16.8 12 6.4 L 12 6.4 17.6 3 17.6 13.4 12 16.8",
+    "Z 10 2.6 17.2 13.4 10 17.4 2.8 13.4 L 10 2.6 10 17.4",
+    "E 10 5 6.2 2.5 0 360 L 3.8 5 3.8 15 L 16.2 5 16.2 15 E 10 15 6.2 2.5 0 180",
+    "L 3.4 14.6 10 2.6 16.6 14.6 E 10 14.6 6.6 2.7 0 180",
+    "E 10 5.4 7 3 0 360 E 10 5.4 3 1.1 0 360 L 3 5.4 3 14.6 L 17 5.4 17 14.6 E 10 14.6 7 3 0 180",
+    "O 10 10 7.2 W 1.3 E 10 10 7.2 2.8 0 180 E 10 10 2.8 7.2 90 270",
+    "E 10 10 7.8 5.4 0 360 E 10 9.2 3.2 1.7 0 360",
+    "S P 10 5.2 18 9.8 10 14.4 2 9.8 I Z 10 5.2 18 9.8 10 14.4 2 9.8",
+    "Z 3 17 3 12.6 7.6 12.6 7.6 8 12.2 8 12.2 3.4 17 3.4 17 17",
+    "A 10 9.8 7 180 360 A 10 9.8 3.2 180 360 L 3 9.8 3 17 6.8 17 6.8 9.8 L 13.2 9.8 13.2 17 17 17 17 9.8",
+    "P 3.4 6.2 10 10 10 17.6 3.4 13.8 S P 10 10 16.6 6.2 16.6 13.8 10 17.6 I Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6",
+    "P 10 10 16.6 6.2 16.6 13.8 10 17.6 Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6",
+    "W 1.3 Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6 W 3.6 L 10 10 10 17.2",
+    "W 1.3 Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 3.4 6.2 10 10 16.6 6.2 L 10 10 10 17.6 D 10 10 3.2",
+    "A 10 13.2 8.7 202 338 A 10 6.8 8.7 22 158 D 10 10 2.7",
+    "A 10 4.6 8.8 26 154 L 10 13.6 10 16.6 L 5.2 12.2 3.6 14.8 L 14.8 12.2 16.4 14.8",
+    "P 4.4 9 15.6 9 15.6 17 4.4 17 Z 4.4 9 15.6 9 15.6 17 4.4 17 L 6.8 9 6.8 6.2 A 10 6.2 3.2 180 360 L 13.2 6.2 13.2 9",
+    "Z 4.4 9 15.6 9 15.6 17 4.4 17 L 6.8 9 6.8 5.8 A 10 5.8 3.2 180 350",
+    "P 10 2.8 17.6 7 10 11.2 2.4 7 Z 10 2.8 17.6 7 10 11.2 2.4 7 L 2.4 10.4 10 14.6 17.6 10.4 L 2.4 13.8 10 18 17.6 13.8",
+    "Z 3 3 17 3 17 13.4 3 13.4 L 4.6 17 15.4 17 P 8.4 7.4 10.4 9.4 9 11.4 5.4 11.4 6.8 9.8 W 2.2 L 10.6 7.4 13.8 5.4",
+    "Z 3 3 17 3 17 13.4 3 13.4 L 4.6 17 15.4 17 P 3 3 17 3 17 13.4 3 13.4",
+    "Z 3 3 17 3 17 13.4 3 13.4 L 4.6 17 15.4 17 D 7 6.4 1.4 L 3 11.8 7.4 8.8 9.8 10.8 13 7.4 17 11",
+    "Z 3 3 17 3 17 13.4 3 13.4 L 4.6 17 15.4 17 P 3 3 6.5 3 6.5 6.5 3 6.5 P 10 3 13.5 3 13.5 6.5 10 6.5 P 6.5 6.5 10 6.5 10 10 6.5 10 P 13.5 6.5 17 6.5 17 10 13.5 10 P 3 10 6.5 10 6.5 13.4 3 13.4 P 10 10 13.5 10 13.5 13.4 10 13.4",
+    "Z 3 3 17 3 17 17 3 17 D 10 10 4.2",
+    "P 8.4 9.2 10.8 11.6 9.6 15 2.8 17.2 5 10.4 Z 8.4 9.2 10.8 11.6 9.6 15 2.8 17.2 5 10.4 W 2.6 L 11.4 8.6 16.6 3.4",
+    "W 2.6 L 10 2.6 10 6 W 1.6 Z 4.6 6.6 15.4 6.6 15.4 10.4 4.6 10.4 P 4.6 10.4 15.4 10.4 15.4 15 4.6 17.4 Z 4.6 10.4 15.4 10.4 15.4 15 4.6 17.4",
+    "Z 8.6 8.4 16.4 8.4 16.4 17.4 8.6 17.4 L 10.6 8.4 10.6 4.8 14.4 4.8 14.4 8.4 D 7 5.4 1.1 D 3.8 3.6 1.1 D 3.8 7.4 1.1 D 5.4 10.2 0.8 L 8.6 12.2 16.4 12.2",
+    "W 2.6 L 10 2.6 10 7.4 W 1.6 Z 4.6 7.4 15.4 7.4 15.4 10.6 4.6 10.6 L 5 13 4.4 17.2 L 8.4 13 8.2 17.2 L 11.6 13 11.8 17.2 L 15 13 15.6 17.2",
+    "P 3.6 11.8 16.4 11.8 16.4 15 3.6 15 Z 3.6 11.8 16.4 11.8 16.4 15 3.6 15 L 8.4 11.6 8.8 8 L 11.6 11.6 11.2 8 O 10 5.4 2.8 L 5 18 15 18",
+    "P 7 7.8 11 3.8 17 9.8 13 13.8 Z 11 3.8 17 9.8 9.8 17 6.8 17 3 13.2 2.8 12 L 7 7.8 13 13.8 L 6.8 17 17 17",
+    "P 3 10.4 15.2 10.4 8.8 16.8 Z 8.8 4 15.4 10.6 8.8 17 2.4 10.4 L 5.8 2.6 10.6 7.4 P 17 11.8 18.4 14.8 17 16.6 15.6 14.8 D 17 15.2 1.6",
+    "L 10 7 4 13 2.8 17.2 7 16 13 10 L 9 6 14 11 W 4.4 L 12.6 7.4 15.4 4.6",
+    "L 4 16 16 4 D 4 16 2.3 D 16 4 2.3",
+    "Z 2.8 4.8 17.2 4.8 17.2 15.2 2.8 15.2",
+    "E 10 10 7.6 5.6 0 360",
+    "Z 2.8 17.2 4 12.8 13.4 3.4 16.6 6.6 7.2 16 L 11.2 5.6 14.4 8.8 P 2.8 17.2 3.6 14.4 5.6 16.4",
+    "A 10 11.8 5.6 -34 214 L 5.4 8.7 10 2.4 14.6 8.7 S D 10 11.8 5.4 I A 10 11.8 2.6 20 95",
+    "L 10 2.4 10 17.6 P 7 5 7 15 2.4 13.4 2.4 6.6 Z 13 5 17.6 6.6 17.6 13.4 13 15 Z 7 5 7 15 2.4 13.4 2.4 6.6",
+    "Z 2.8 2.8 17.2 2.8 17.2 17.2 2.8 17.2 W 1.3 L 7.6 2.8 7.6 17.2 L 12.4 2.8 12.4 17.2 L 2.8 7.6 17.2 7.6 L 2.8 12.4 17.2 12.4",
+    "P 3.4 3 7.6 3 7.6 6.6 3.4 6.6 P 12.4 3 16.6 3 16.6 6.6 12.4 6.6 A 10 10.4 6.6 0 180 A 10 10.4 2.4 0 180 L 3.4 10.4 3.4 3 7.6 3 7.6 10.4 L 12.4 10.4 12.4 3 16.6 3 16.6 10.4 L 3.4 6.6 7.6 6.6 L 12.4 6.6 16.6 6.6",
+    "O 10 10 3.3 L 16 10 17.8 10 L 14.2 14.2 15.5 15.5 L 10 16 10 17.8 L 5.8 14.2 4.5 15.5 L 4 10 2.2 10 L 5.8 5.8 4.5 4.5 L 10 4 10 2.2 L 14.2 5.8 15.5 4.5",
+    "A 10 7.8 5.4 128 412 L 6.7 12.1 7.6 14.4 12.4 14.4 13.3 12.1 L 8 17.4 12 17.4",
+    "Z 2.4 6 6.6 6 8 3.6 12 3.6 13.4 6 17.6 6 17.6 16.4 2.4 16.4 O 10 11 3",
+    "Z 10 2.3 14.1 4.6 14.1 9.4 10 11.7 5.9 9.4 5.9 4.6 L 5.9 4.6 10 7 14.1 4.6 L 10 7 10 11.7 E 10 13 7.8 4 -28 208 L 4 13.9 3.2 11 0.4 12",
+    "S D 10 10 7.2 I O 10 10 7.2 W 1.8 A 10 10 4 188 262",
+    "W 1.4 Z 10 2.4 16.6 6.2 16.6 13.8 10 17.6 3.4 13.8 3.4 6.2 L 10 2.4 10 17.6 L 3.4 6.2 16.6 13.8 L 16.6 6.2 3.4 13.8",
+    "L 7 3.4 3 7.4 7 11.4 L 3 7.4 12 7.4 A 12 12 4.6 -90 90 L 12 16.6 6.6 16.6",
+    "L 13 3.4 17 7.4 13 11.4 L 17 7.4 8 7.4 A 8 12 4.6 90 270 L 8 16.6 13.4 16.6",
+    "Z 3 3 14 3 17 6 17 17 3 17 L 6.4 3 6.4 7.4 12.6 7.4 12.6 3 L 6 17 6 11 14 11 14 17",
+    "L 2.4 16.4 2.4 4 7.6 4 9.4 6.4 15.6 6.4 15.6 9 Z 2.4 16.4 5.2 9 18.2 9 15.6 16.4",
+    "Z 4.2 2.6 11.6 2.6 15.8 6.8 15.8 17.4 4.2 17.4 L 11.4 2.8 11.4 7 15.6 7 L 10 9.4 10 14.6 L 7.4 12 12.6 12",
+    "L 3 11.6 3 17 17 17 17 11.6 L 10 12.6 10 3 L 6 6.8 10 2.8 14 6.8",
+    "L 3 11.6 3 17 17 17 17 11.6 L 10 2.8 10 12.4 L 6 8.6 10 12.6 14 8.6",
+    "Z 2.6 3.8 17.4 3.8 17.4 16.2 2.6 16.2 D 6.6 7.6 1.6 L 2.6 14.2 7.6 10.4 10.4 12.6 13.6 8.8 17.4 13",
+    "A 10 10 7.4 60 385 L 13.7 16.4 12.2 13.6 13.6 11.8 16.7 13.1 D 6 9.6 1.4 D 8.4 6 1.4 D 12.8 6.2 1.4 D 7.6 13.6 1.4",
+    "L 10 4 10 16 L 4 10 16 10",
+    "L 4 10 16 10",
+    "L 5 5 15 15 L 15 5 5 15",
+    "W 2 L 4 10.6 8.2 14.8 16 5.8",
+    "L 5 7.6 10 12.6 15 7.6",
+    "L 7.6 5 12.6 10 7.6 15",
+    "L 5 12.4 10 7.4 15 12.4",
+    "L 12.4 5 7.4 10 12.4 15",
+    "D 7.2 4.8 1.3 D 12.8 4.8 1.3 D 7.2 10 1.3 D 12.8 10 1.3 D 7.2 15.2 1.3 D 12.8 15.2 1.3",
+    "L 3 5 17 5 L 3 10 17 10 L 3 15 17 15",
+    "O 10 10 5.2 O 10 10 1.9 W 2.6 L 16.4 10 17.2 10 L 14.5 14.5 15.1 15.1 L 10 16.4 10 17.2 L 5.5 14.5 4.9 15.1 L 3.6 10 2.8 10 L 5.5 5.5 4.9 4.9 L 10 3.6 10 2.8 L 14.5 5.5 15.1 4.9",
+    "A 9.4 10.6 7 7 263 A 13.6 6.4 5.8 62 208",
+    "O 8.6 8.6 5.4 W 2 L 12.8 12.8 17 17",
+    "L 3 6.6 3 3 6.6 3 L 13.4 3 17 3 17 6.6 L 17 13.4 17 17 13.4 17 L 6.6 17 3 17 3 13.4 Z 10 5.8 13.6 7.9 13.6 12.1 10 14.2 6.4 12.1 6.4 7.9 L 6.4 7.9 10 10 13.6 7.9 L 10 10 10 14.2 P 10 5.8 13.6 7.9 10 10 6.4 7.9",
+    "S P 2.8 3.8 17.2 3.8 17.2 16.2 2.8 16.2 I Z 2.8 3.8 17.2 3.8 17.2 16.2 2.8 16.2",
+    "S P 2.8 3.8 10 3.8 10 10 2.8 10 I Z 2.8 3.8 17.2 3.8 17.2 16.2 2.8 16.2 L 10 3.8 10 16.2 L 2.8 10 17.2 10",
+    "L 8.4 6.4 6 6.4 A 6 10 3.6 90 270 L 6 13.6 8.4 13.6 L 11.6 6.4 14 6.4 A 14 10 3.6 -90 90 L 14 13.6 11.6 13.6 L 7 10 13 10",
+    "L 3.4 3 3.4 7.4 7.8 7.4 A 10 10.4 6.8 -154 122",
+    "Z 3 3 17 3 17 17 3 17 D 6.8 6.8 1.5 D 13.2 6.8 1.5 D 10 10 1.5 D 6.8 13.2 1.5 D 13.2 13.2 1.5",
+    "Z 10 2.8 12.1 7.8 17.4 8.2 13.3 11.7 14.6 16.9 10 14.1 5.4 16.9 6.7 11.7 2.6 8.2 7.9 7.8",
+    "L 3 6.6 3 3 6.6 3 L 13.4 3 17 3 17 6.6 L 17 13.4 17 17 13.4 17 L 6.6 17 3 17 3 13.4 O 10 10 3.4",
+    "Z 1.8 4.8 18.2 4.8 18.2 15.2 1.8 15.2 D 5 8.2 0.9 D 8.3 8.2 0.9 D 11.7 8.2 0.9 D 15 8.2 0.9 L 6.4 12 13.6 12",
+    "P 6 3.6 16.4 10 6 16.4 Z 6 3.6 16.4 10 6 16.4",
+    "W 3.2 L 7 4.8 7 15.2 L 13 4.8 13 15.2",
+]
+
+/// One line, arc, disc or filled patch of an icon.
+/// `kind`: 0 line from `a` to `b`, 1 arc around `a` with radius `b.x` from `c.x` to `c.y`, 2 disc around `a` with radius `b.x`, 3 filled `a b c d` (`d` may equal `c`).
+/// `rim`: which of the four sides are the outside of the patch, one bit each.
+@derive(Copy) pub struct Stroke { pub kind: u8, pub a: V2, pub b: V2, pub c: V2 = V2 {}, pub d: V2 = V2 {}, pub w: f32 = 1.6, pub faint: bool = false, pub rim: u32 = 15 }
+
+/// The icon as strokes. Nothing for a number that has none.
+pub fn icon_strokes(i: u32) -> Vec<Stroke> {
+    let o: Vec<Stroke> = []
+    if i == 0 || i > ICONS { return o }
+    let s: str = ICON_ART[i.to_u64() - 1]
+    let op: u8 = 0
+    let n: Vec<f32> = []
+    let w: f32 = 1.6
+    let faint: bool = false
+    let k: u64 = 0
+    while k <= s.len() {
+        let c: u8 = if k < s.len() { s.byte(k) } else { 'L' }
+        if c >= 'A' && c <= 'Z' {
+            icon_op(mut o, op, n, w, faint)
+            if op == 'W' && n.len() == 1 { w = n[0] }
+            op = c
+            n.clear()
+            if c == 'S' { faint = true } else if c == 'I' { faint = false }
+            k += 1
+        } else if c == ' ' { k += 1 }
+        else {
+            let e: u64 = k
+            while e < s.len() && s.byte(e) != ' ' { e += 1 }
+            n.push(std.num.parse_f32(s[k..e]) ?? 0.0)
+            k = e
+        }
+    }
+    o
+}
+fn icon_op(mut o: Vec<Stroke>, op: u8, n: [f32], w: f32, faint: bool) {
+    let k: u64 = n.len()
+    if op == 'L' || op == 'Z' {
+        for i in 0..(if op == 'Z' { k / 2 } else { std.num.max(k / 2, 1) - 1 }) {
+            let j: u64 = (i + 1) % (k / 2)
+            o.push(Stroke { kind: 0, a: v2(n[i * 2], n[i * 2 + 1]), b: v2(n[j * 2], n[j * 2 + 1]), w, faint })
+        }
+    } else if op == 'P' {
+        let m: u64 = k / 2
+        for i in 1..std.num.max(m, 2) - 1 {
+            if i % 2 == 0 { continue }
+            let e: u64 = std.num.min(i + 2, m - 1)
+            let rim: u32 = 2 | (if i == 1 { 1 } else { 0 }) | (if e == i + 2 { 4 } else { 0 }) | (if e == m - 1 { 8 } else { 0 })
+            o.push(Stroke { kind: 3, a: v2(n[0], n[1]), b: v2(n[i * 2], n[i * 2 + 1]), c: v2(n[i * 2 + 2], n[i * 2 + 3]), d: v2(n[e * 2], n[e * 2 + 1]), w, faint, rim })
+        }
+    } else if op == 'O' && k == 3 { o.push(Stroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(0.0, 360.0), w, faint }) }
+    else if op == 'D' && k == 3 { o.push(Stroke { kind: 2, a: v2(n[0], n[1]), b: v2(n[2], 0.0), w, faint }) }
+    else if op == 'A' && k == 5 { o.push(Stroke { kind: 1, a: v2(n[0], n[1]), b: v2(n[2], 0.0), c: v2(n[3], n[4]), w, faint }) }
+    else if op == 'E' && k == 6 {
+        let m: u64 = std.num.max((std.f32.abs(n[5] - n[4]) / 15.0).to_u64(), 3)
+        let p: V2 = V2 {}
+        for i in 0..=m {
+            let (y, x): (f32, f32) = std.f32.sin_cos((n[4] + (n[5] - n[4]) * i.to_f32() / m.to_f32()) * 0.017453293)
+            let q: V2 = v2(n[0] + n[2] * x, n[1] + n[3] * y)
+            if i > 0 { o.push(Stroke { kind: 0, a: p, b: q, w, faint }) }
+            p = q
+        }
+    }
+}
