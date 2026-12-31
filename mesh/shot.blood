@@ -1,0 +1,343 @@
+namespace mesh
+// Cameras, how a view should look, and everything a view's shaders are told.
+//
+// The numbers, in rows of four. The same list is `struct Shot` in web/shade.wgsl.
+//   0- 3  world to screen, column by column
+//   4     eye.xyz, 1 if there is no perspective
+//   5     right.xyz times half the width (at distance 1, or in meters without perspective), near
+//   6     up.xyz times half the height, far
+//   7     forward.xyz, real pixels for each interface pixel
+//   8     width and height in real pixels, width and height the model is drawn at
+//   9     show, 1 if single maps are lit, seconds, how many dots the texture is wide
+//  10     filter (0 nearest, 1 smooth, 2 crisp), alpha (0 solid, 1 cut-out, 2 see-through), two-sided, samples (1 or 4)
+//  11     snap, warp, dither, bits for each color (0: all)
+//  12     flat shading, light steps (0: smooth), light worked out at the corners, bloom
+//  13-15  the light that casts shadows, looking at the model: right.xyz and offset, up.xyz and offset, forward.xyz and offset
+//  16     width of its picture (meters for the sun, at distance 1 for a lamp), depth of its picture in meters, who: 0 nobody, 1 the sun, 2 to 4 a lamp, how wide the light is
+//  17     way to the sun.xyz, how wide it is (tangent)
+//  18     sunlight rgb, strength of shadows
+//  19-27  three lamps: place.xyz and size squared; light rgb and 1 / reach squared; aim.xyz and cosine at the edge of its cone (-2: all around)
+//  28     surroundings: cosine and sine of their turn, exposure, curve (0 true colors, 1 film, 2 none)
+//  29     background (0 two colors, 1 one color, 2 surroundings, 3 stars, 4 see-through), blur 0..1, floor (0 none, 1 shadows, 2 lit), its height
+//  30     background at the top, sRGB 0..1; glow strength
+//  31     background at the bottom, sRGB 0..1; normal strength
+//  32     floor color, linear; its radius
+//  33     middle of the model.xyz, its size
+//  34     clay, sRGB 0..1; 1 if faces seen from behind get their own color
+//  35     selected faces, sRGB 0..1; how strongly
+//  36     the face under the mouse, sRGB 0..1; how strongly
+//  37     low corner of the model.xyz, how much the background is raised when looking down or up, 0..1
+//  38     high corner of the model.xyz, unused
+//  39     background of single maps in the sheet, sRGB 0..1, unused
+pub const SHOT_FLOATS: u64 = 160
+
+/// Goes around `target` at `dist`. `yaw` 0 looks from the front (from +z), a quarter turn from the right (+x). `pitch` is how far above, both in radians. `wide`: degrees from top to bottom. `flat`: no perspective, sized so that `target` looks the same.
+@derive(Copy) pub struct Camera { pub target: V3 = V3 { x: 0.0, y: 0.5, z: 0.0 }, pub yaw: f32 = 0.6, pub pitch: f32 = 0.42, pub dist: f32 = 4.0, pub wide: f32 = 32.0, pub flat: bool = false }
+
+pub const LOOK_FRONT: u8 = 0
+pub const LOOK_BACK: u8 = 1
+pub const LOOK_RIGHT: u8 = 2
+pub const LOOK_LEFT: u8 = 3
+pub const LOOK_TOP: u8 = 4
+pub const LOOK_BOTTOM: u8 = 5
+priv const SHOT_UP: f32 = 1.5707963
+
+/// Any numbers at all become ones that can be worked with.
+pub fn Camera.sane(c: Camera) -> Camera {
+    Camera { target: light_ok3(c.target), yaw: std.f32.rem_euclid(light_ok(c.yaw, 0.0) + std.f32.PI, std.f32.TAU) - std.f32.PI, pitch: std.f32.clamp(light_ok(c.pitch, 0.0), -SHOT_UP, SHOT_UP), dist: std.f32.clamp(light_ok(c.dist, 4.0), 0.001, 1e6), wide: std.f32.clamp(light_ok(c.wide, 32.0), 1.0, 150.0), flat: c.flat }
+}
+/// Right, up, and forward.
+pub fn Camera.basis(c: Camera) -> (V3, V3, V3) {
+    let (sy, cy): (f32, f32) = std.f32.sin_cos(c.yaw)
+    let (sp, cp): (f32, f32) = std.f32.sin_cos(c.pitch)
+    (v3(cy, 0.0, -sy), v3(-sy * sp, cp, -cy * sp), v3(-sy * cp, -sp, -cy * cp))
+}
+pub fn Camera.eye(c: Camera) -> V3 { c.target.along(c.basis().2, -c.dist) }
+/// Tangent of half the height's angle.
+priv fn Camera.half(c: Camera) -> f32 { std.f32.tan(c.wide * std.f32.PI / 360.0) }
+/// How many meters one pixel is at the target, in a view `h` pixels high.
+pub fn Camera.pixel(c: Camera, h: f32) -> f32 { c.dist * c.half() * 2.0 / std.f32.max(h, 1.0) }
+
+/// Turns with the mouse: pixels it moved, y down.
+pub fn Camera.orbit(mut c: Camera, dx: f32, dy: f32) { c.yaw -= dx * 0.008; c.pitch += dy * 0.008; c = c.sane() }
+/// Moves so that the target stays under the mouse. `h`: the view's height in the same pixels.
+pub fn Camera.pan(mut c: Camera, dx: f32, dy: f32, h: f32) {
+    let (r, u, _): (V3, V3, V3) = c.basis()
+    let k: f32 = c.pixel(h)
+    c.target = c.target.along(r, -dx * k).along(u, dy * k)
+    c = c.sane()
+}
+/// `f` below 1 goes closer. `toward`: a point that stays where it is on the screen.
+pub fn Camera.zoom(mut c: Camera, f: f32, toward: Option<V3>) {
+    let was: f32 = c.dist
+    c.dist = c.dist * std.f32.clamp(light_ok(f, 1.0), 0.01, 100.0)
+    c = c.sane()
+    if toward is .Some(p) { c.target = p.lerp(c.target, c.dist / was) }
+    c = c.sane()
+}
+/// Shows the whole box, without turning. `aspect`: width by height.
+pub fn Camera.frame(mut c: Camera, lo: V3, hi: V3, aspect: f32) {
+    let s: Stage = Stage.of(lo, hi)
+    let a: f32 = std.f32.clamp(light_ok(aspect, 1.0), 0.05, 20.0)
+    let t: f32 = c.half() * std.f32.min(a, 1.0)
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    c.target = s.middle
+    // Every corner has to fit, with a little room to spare.
+    let need: f32 = 0.0
+    for i in 0..8u64 {
+        let p: V3 = v3(if i % 2 == 0 { s.lo.x } else { s.hi.x }, if i / 2 % 2 == 0 { s.lo.y } else { s.hi.y }, if i / 4 == 0 { s.lo.z } else { s.hi.z }).sub(s.middle)
+        let side: f32 = std.f32.max(std.f32.abs(p.dot(r)) / (c.half() * a), std.f32.abs(p.dot(u)) / c.half())
+        need = std.f32.max(need, side * 1.18 - (if c.flat { 0.0 } else { p.dot(f) }))
+    }
+    c.dist = std.f32.max(need, s.size * 0.6 / std.f32.max(t, 0.01))
+    c = c.sane()
+}
+/// Straight from one side, see `LOOK_FRONT` and the others.
+pub fn Camera.from_side(c: Camera, side: u8) -> Camera {
+    let (yaw, pitch): (f32, f32) = match side {
+        1 => (std.f32.PI, 0.0)
+        2 => (SHOT_UP, 0.0)
+        3 => (-SHOT_UP, 0.0)
+        4 => (0.0, SHOT_UP)
+        5 => (0.0, -SHOT_UP)
+        _ => (0.0, 0.0)
+    }
+    Camera { target: c.target, yaw, pitch, dist: c.dist, wide: c.wide, flat: true }
+}
+/// Nearest and farthest depth that is drawn.
+priv fn Camera.reach(c: Camera, s: Stage) -> (f32, f32) {
+    let far: f32 = c.target.dist(s.middle) + s.size * 40.0 + c.dist * 3.0
+    if c.flat { (c.dist - far, c.dist + far) } else { (c.dist * 0.01, c.dist + far) }
+}
+/// World to screen. `aspect`: width by height.
+pub fn Camera.matrix(c: Camera, s: Stage, aspect: f32) -> M4 {
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    let (near, far): (f32, f32) = c.reach(s)
+    let v: M4 = M4.view(c.eye(), r, u, f)
+    if c.flat { M4.ortho(c.dist * c.half(), aspect, near, far).mul(v) } else { M4.perspective(c.half(), aspect, near, far).mul(v) }
+}
+/// Where a line from the eye through pixel `x`, `y` starts, and its direction. `w`, `h`: the view's size.
+pub fn Camera.ray(c: Camera, x: f32, y: f32, w: f32, h: f32) -> (V3, V3) {
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    let t: f32 = c.half()
+    let a: f32 = std.f32.max(h, 1.0)
+    let sx: f32 = (x * 2.0 - w) / a * t
+    let sy: f32 = (a - y * 2.0) / a * t
+    if c.flat { (c.eye().along(r, sx * c.dist).along(u, sy * c.dist), f) } else { (c.eye(), f.along(r, sx).along(u, sy).unit()) }
+}
+/// The pixel a point falls on, and how far in front of the eye it is. Behind the eye that is below 0, and the pixel means nothing.
+pub fn Camera.to_screen(c: Camera, p: V3, w: f32, h: f32) -> (V2, f32) {
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    let q: V3 = p.sub(c.eye())
+    let z: f32 = q.dot(f)
+    let far: f32 = if c.flat { c.dist } else if std.f32.abs(z) > 1e-6 { z } else { 1e-6 }
+    let k: f32 = h * 0.5 / (c.half() * far)
+    (v2(w * 0.5 + q.dot(r) * k, h * 0.5 - q.dot(u) * k), z)
+}
+
+/// A camera on its way from one place to another. `t` goes from 0 to 1.
+@derive(Copy) pub struct Turn { pub from: Camera, pub to: Camera, pub t: f32 = 0.0, pub seconds: f32 = 0.25 }
+/// Moves on by `dt` seconds. The second answer is true once it has arrived.
+pub fn Turn.step(mut m: Turn, dt: f32) -> (Camera, bool) {
+    m.t = std.f32.min(m.t + std.f32.max(light_ok(dt, 0.0), 0.0) / std.f32.max(m.seconds, 0.01), 1.0)
+    if m.t >= 1.0 { return (m.to, true) }
+    let k: f32 = m.t * m.t * (3.0 - 2.0 * m.t)
+    let a: Camera = m.from.sane()
+    let b: Camera = m.to.sane()
+    // The shorter way around, and distances by how many times farther.
+    let d: f32 = std.f32.rem_euclid(b.yaw - a.yaw + std.f32.PI, std.f32.TAU) - std.f32.PI
+    let c: Camera = Camera { target: a.target.lerp(b.target, k), yaw: a.yaw + d * k, pitch: a.pitch + (b.pitch - a.pitch) * k, dist: a.dist * std.f32.pow(b.dist / a.dist, k), wide: a.wide + (b.wide - a.wide) * k, flat: a.flat && b.flat }
+    (c.sane(), false)
+}
+
+pub const SHOW_ALL: u8 = 0
+pub const SHOW_COLOR: u8 = 1
+pub const SHOW_NORMAL: u8 = 2
+pub const SHOW_ROUGH: u8 = 3
+pub const SHOW_METAL: u8 = 4
+pub const SHOW_SPEC: u8 = 5
+pub const SHOW_BUMP: u8 = 6
+pub const SHOW_SHADE: u8 = 7
+pub const SHOW_GLOW: u8 = 8
+pub const SHOW_CLAY: u8 = 9
+pub const SHOW_CHECKS: u8 = 10
+pub const SHOW_WIRE: u8 = 11
+/// Three by three: everything together, then the eight maps in the order above.
+pub const SHOW_SHEET: u8 = 12
+
+/// How a view looks. `show`: one of the numbers above. `lit`: single maps get light and shadow.
+/// `filter`: 0 nearest, 1 smooth, 2 crisp (hard dots with clean edges). `alpha`: 0 solid, 1 cut-out, 2 see-through.
+/// The old consoles, each piece on its own: `low_height` draws that many lines and enlarges them (0: all pixels), `snap` puts corners on whole pixels, `warp` 0..1 bends textures as without perspective, `bits` for each color (0: all) with `dither`, `flat_shade` gives each face one light, in `steps` (0: smooth), `corner_light` works out light only at corners, so without the normal and roughness maps.
+/// `glow`, `normal`: how strong those maps are. `bloom`: light around glowing dots, 0 none.
+/// `clay`, `tint`, `hover`: colors for modeling. `work_top`, `work_low`: the background behind everything but the finished picture. `wrong`: shows faces that look inward.
+@derive(Copy) pub struct Shot {
+    pub show: u8 = 0
+    pub lit: bool = false
+    pub filter: u8 = 0
+    pub alpha: u8 = 0
+    pub two_sided: bool = false
+    pub glow: f32 = 1.0
+    pub normal: f32 = 1.0
+    pub bloom: f32 = 0.0
+    pub shadows: bool = true
+    pub low_height: u32 = 0
+    pub snap: bool = false
+    pub warp: f32 = 0.0
+    pub dither: bool = false
+    pub bits: u8 = 0
+    pub flat_shade: bool = false
+    pub steps: u8 = 0
+    pub corner_light: bool = false
+    pub clay: [u8; 3] = [176, 178, 184]
+    pub tint: [u8; 3] = [255, 138, 40]
+    pub hover: [u8; 3] = [255, 200, 120]
+    pub work_top: [u8; 3] = [58, 60, 66]
+    pub work_low: [u8; 3] = [38, 39, 43]
+    pub wrong: bool = true
+}
+pub const STYLES: u64 = 3
+pub fn style_name(k: u8) -> str { match k { 1 => "PlayStation", 2 => "32X", _ => "Clean" } }
+/// Sets everything that belongs to a style: 0 clean, 1 PlayStation, 2 32X.
+pub fn Shot.styled(mut k: Shot, style: u8) {
+    let old: bool = style == 1 || style == 2
+    k.low_height = if style == 1 { 240 } else if style == 2 { 224 } else { 0 }
+    k.snap = old
+    k.warp = if style == 1 { 1.0 } else { 0.0 }
+    k.dither = style == 1
+    k.bits = if old { 5 } else { 0 }
+    k.flat_shade = style == 2
+    k.steps = if style == 2 { 12 } else { 0 }
+    k.corner_light = false
+    k.filter = if old { 0 } else { k.filter }
+}
+/// The style these settings are, or 3 if they were changed by hand.
+pub fn Shot.style(k: Shot) -> u8 {
+    for s in 0..3u8 {
+        let a: Shot = k
+        a.styled(s)
+        if a.low_height == k.low_height && a.snap == k.snap && a.warp == k.warp && a.dither == k.dither && a.bits == k.bits && a.flat_shade == k.flat_shade && a.steps == k.steps && a.corner_light == k.corner_light { return s }
+    }
+    3
+}
+
+priv fn shot_on(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+priv fn shot_row(mut o: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for x in [a, b, c, d] { o.push(light_ok(x, 0.0)) } }
+priv fn shot_row3(mut o: Vec<f32>, a: V3, d: f32) { shot_row(mut o, a.x, a.y, a.z, d) }
+priv fn shot_screen(c: [u8; 3]) -> V3 { v3(c[0].to_f32(), c[1].to_f32(), c[2].to_f32()).scale(1.0 / 255.0) }
+
+/// Everything a view's shaders are told: `SHOT_FLOATS` numbers. `width`, `height`: the view in real pixels, `dpr` of them to an interface pixel. `side`: dots across the texture. `time`: seconds, for lamps that waver.
+pub fn Shot.pack(k: Shot, camera: Camera, l: Lights, s: Stage, width: f32, height: f32, dpr: f32, side: u32, time: f32) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(SHOT_FLOATS)
+    let c: Camera = camera.sane()
+    let w: f32 = std.f32.clamp(light_ok(width, 1.0), 1.0, 16384.0)
+    let h: f32 = std.f32.clamp(light_ok(height, 1.0), 1.0, 16384.0)
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    let (near, far): (f32, f32) = c.reach(s)
+    let eye: V3 = c.eye()
+    for x in c.matrix(s, w / h).m { o.push(light_ok(x, 0.0)) }
+    shot_row3(mut o, eye, shot_on(c.flat))
+    let t: f32 = c.half() * (if c.flat { c.dist } else { 1.0 })
+    shot_row3(mut o, r.scale(t * w / h), near)
+    shot_row3(mut o, u.scale(t), far)
+    shot_row3(mut o, f, std.f32.clamp(light_ok(dpr, 1.0), 0.25, 8.0))
+    // Modeling views stay sharp whatever the style.
+    let game: bool = k.show <= SHOW_GLOW || k.show == SHOW_SHEET
+    let low: f32 = if k.show == SHOW_SHEET { k.low_height.to_f32() * 3.0 } else { k.low_height.to_f32() }
+    let small: bool = game && low >= 1.0 && low < h
+    let ih: f32 = if small { low } else { h }
+    let iw: f32 = if small { std.f32.max(std.f32.round(low * w / h), 1.0) } else { w }
+    shot_row(mut o, w, h, iw, ih)
+    shot_row(mut o, k.show.to_f32(), shot_on(k.lit), std.f32.rem_euclid(light_ok(time, 0.0), 3600.0), std.num.max(side, 1).to_f32())
+    shot_row(mut o, k.filter.to_f32(), k.alpha.to_f32(), shot_on(k.two_sided), if small { 1.0 } else { 4.0 })
+    shot_row(mut o, shot_on(game && k.snap), if game { light_fit(light_ok(k.warp, 0.0)) } else { 0.0 }, shot_on(game && k.dither), if game { std.num.min(k.bits, 8).to_f32() } else { 0.0 })
+    shot_row(mut o, shot_on(game && k.flat_shade), if game { k.steps.to_f32() } else { 0.0 }, shot_on(game && k.corner_light), if l.back == 4 { 0.0 } else { std.f32.clamp(light_ok(k.bloom, 0.0), 0.0, 4.0) })
+    l.pack(mut o, c, k, s, time)
+    shot_row3(mut o, if game && k.show != SHOW_ALL && k.show != SHOW_SHEET || !game { shot_screen(k.work_top) } else { shot_screen(l.back_top) }, std.f32.max(light_ok(k.glow, 1.0), 0.0))
+    shot_row3(mut o, if game && k.show != SHOW_ALL && k.show != SHOW_SHEET || !game { shot_screen(k.work_low) } else { shot_screen(l.back_low) }, std.f32.clamp(light_ok(k.normal, 1.0), 0.0, 8.0))
+    shot_row3(mut o, light_linear(l.floor_color), s.size * 4.5)
+    shot_row3(mut o, s.middle, s.size)
+    shot_row3(mut o, shot_screen(k.clay), shot_on(k.wrong))
+    shot_row3(mut o, shot_screen(k.tint), 0.62)
+    shot_row3(mut o, shot_screen(k.hover), 0.35)
+    shot_row3(mut o, s.lo, if l.picture == 0 && l.back == 2 { 0.62 } else { 0.0 })
+    shot_row3(mut o, s.hi, 0.0)
+    shot_row3(mut o, shot_screen(k.work_low), 0.0)
+    o
+}
+/// Rows 13 to 29: all the light.
+pub fn Lights.pack(l: Lights, mut o: Vec<f32>, c: Camera, k: Shot, s: Stage, time: f32) {
+    let (r, u, f): (V3, V3, V3) = c.basis()
+    let sun: V3 = l.sun_way()
+    let bright: f32 = if l.sun_on { std.f32.max(light_ok(l.sun_power, 0.0), 0.0) } else { 0.0 }
+    let soft: f32 = std.f32.tan(std.f32.clamp(light_ok(l.sun_soft, 0.0), 0.0, 60.0) * std.f32.PI / 360.0)
+    // Where the lamps are, and how bright.
+    let at: [V3; 3] = [V3 {}, V3 {}, V3 {}]
+    let aim: [V3; 3] = [V3 {}, V3 {}, V3 {}]
+    let light: [V3; 3] = [V3 {}, V3 {}, V3 {}]
+    let size: [f32; 3] = [0.0, 0.0, 0.0]
+    // The strongest light casts the shadows.
+    let who: u64 = if bright > 0.0 { 1 } else { 0 }
+    let most: f32 = bright
+    for i in 0..3u64 {
+        let a: Lamp = l.lamps[i]
+        let p: f32 = if a.on { std.f32.max(light_ok(a.power, 0.0), 0.0) } else { 0.0 }
+        let q: V3 = light_ok3(a.at)
+        let near: f32 = s.size
+        at[i] = l.lamp_place(i, s)
+        aim[i] = s.middle.along(light_ok3(a.aim), s.size)
+        if a.follow {
+            at[i] = c.eye().along(r, q.x * c.dist).along(u, q.y * c.dist).along(f, -q.z * c.dist)
+            aim[i] = c.target
+            // Just as bright from any distance.
+            near = c.dist
+        }
+        size[i] = std.f32.clamp(light_ok(a.size, 0.0), 0.0, 10.0) * near
+        light[i] = light_linear(a.color).scale(p * light_waver(l.flicker, time, i) * near * near)
+        let there: f32 = p * near * near / std.f32.max(at[i].sub(s.middle).dot(at[i].sub(s.middle)), s.size * s.size * 0.25)
+        if there > most { most = there; who = i + 2 }
+    }
+    if !k.shadows { who = 0 }
+    // Its view of the model.
+    let ahead: V3 = if who >= 2 { s.middle.sub(at[who - 2]).unit() } else { sun.scale(-1.0) }
+    if ahead.dot(ahead) < 0.5 { ahead = v3(0.0, -1.0, 0.0) }
+    let sr: V3 = ahead.side()
+    let su: V3 = sr.cross(ahead)
+    if who >= 2 {
+        let from: V3 = at[who - 2]
+        let d: f32 = from.dist(s.middle)
+        let half: f32 = std.f32.min(s.size * 1.05 / std.f32.sqrt(std.f32.max(d * d - s.size * s.size * 1.1, s.size * s.size * 0.06)), 4.5)
+        shot_row3(mut o, sr, -sr.dot(from))
+        shot_row3(mut o, su, -su.dot(from))
+        shot_row3(mut o, ahead, -ahead.dot(from))
+        shot_row(mut o, half * 2.0, d + s.size * 1.2, who.to_f32(), std.f32.max(size[who - 2], s.size * 0.01))
+    } else {
+        // Just large enough for the box around the model.
+        let lo: V3 = v3(1e30, 1e30, 1e30)
+        let hi: V3 = v3(-1e30, -1e30, -1e30)
+        for i in 0..8u64 {
+            let p: V3 = v3(if i % 2 == 0 { s.lo.x } else { s.hi.x }, if i / 2 % 2 == 0 { s.lo.y } else { s.hi.y }, if i / 4 == 0 { s.lo.z } else { s.hi.z })
+            let q: V3 = v3(p.dot(sr), p.dot(su), p.dot(ahead))
+            lo = lo.min(q)
+            hi = hi.max(q)
+        }
+        let wide: f32 = std.f32.max(hi.x - lo.x, hi.y - lo.y) * 1.03 + s.size * 0.01
+        let deep: f32 = (hi.z - lo.z) + s.size * 0.1
+        shot_row3(mut o, sr, -(lo.x + hi.x) / 2.0)
+        shot_row3(mut o, su, -(lo.y + hi.y) / 2.0)
+        shot_row3(mut o, ahead, s.size * 0.05 - lo.z)
+        shot_row(mut o, wide, deep, who.to_f32(), std.f32.max(soft, 0.004))
+    }
+    shot_row3(mut o, sun, soft)
+    shot_row3(mut o, light_linear(l.sun_color).scale(bright), 1.0)
+    for i in 0..3u64 {
+        let a: Lamp = l.lamps[i]
+        let far: f32 = s.size * 14.0 + (if a.follow { c.dist * 6.0 } else { 0.0 })
+        shot_row3(mut o, at[i], size[i] * size[i])
+        shot_row3(mut o, light[i], 1.0 / (far * far))
+        shot_row3(mut o, aim[i].sub(at[i]).unit(), if light_ok(a.cone, 180.0) >= 179.0 { -2.0 } else { std.f32.cos(std.f32.clamp(light_ok(a.cone, 90.0), 1.0, 179.0) * std.f32.PI / 180.0) })
+    }
+    let (ts, tc): (f32, f32) = std.f32.sin_cos(light_ok(l.turn, 0.0) * std.f32.PI / 180.0)
+    shot_row(mut o, tc, ts, std.f32.exp2(std.f32.clamp(light_ok(l.exposure, 0.0), -10.0, 10.0)), l.curve.to_f32())
+    let whole: bool = k.show == SHOW_ALL || k.show == SHOW_SHEET
+    shot_row(mut o, if whole { l.back.to_f32() } else { 0.0 }, light_fit(light_ok(l.back_blur, 0.0)), if whole { l.floor.to_f32() } else { 0.0 }, s.floor)
+}

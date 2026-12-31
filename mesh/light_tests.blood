@@ -1,0 +1,151 @@
+namespace mesh
+
+priv fn light_close(a: f32, b: f32, e: f32) -> bool { std.f32.abs(a - b) <= e }
+/// The brightness of a level of the surroundings in direction `d`, nearest dot.
+priv fn light_read(e: Vec<f32>, w: u32, level: u64, d: V3) -> f32 {
+    let at: u64 = 0
+    for i in 0..level { let n: u64 = env_wide(w, i); at += n * n / 2 * 4 }
+    let n: u64 = env_wide(w, level)
+    let u: f32 = std.f32.atan2(d.x, -d.z) / std.f32.TAU + 0.5
+    let v: f32 = std.f32.acos(std.f32.clamp(d.y, -1.0, 1.0)) / std.f32.PI
+    let x: u64 = std.num.min((u * n.to_f32()).to_u64(), n - 1)
+    let y: u64 = std.num.min((v * (n / 2).to_f32()).to_u64(), n / 2 - 1)
+    e[at + (y * n + x) * 4 + 1]
+}
+
+test "setups have names and sane numbers" {
+    assert lights_count() == 15
+    assert lights_name(0) == "Studio"
+    assert lights_name(99) == "Custom"
+    let s: Stage = Stage.of(v3(-1.0, 0.0, -1.0), v3(1.0, 2.0, 1.0))
+    for i in 0..lights_count() + 2 {
+        let l: Lights = lights_at(i)
+        for j in 0..i { if i < lights_count() { assert lights_name(j) != lights_name(i) } }
+        let f: Vec<f32> = Shot {}.pack(Camera {}, l, s, 800.0, 600.0, 2.0, 256, 1.5)
+        assert f.len() == SHOT_FLOATS
+        for x in f { assert std.f32.is_finite(x) }
+        // Something lights every setup.
+        let e: Vec<f32> = l.env(.None, 64)
+        let sum: f32 = 0.0
+        for x in e { assert std.f32.is_finite(x) && x >= 0.0; sum += x }
+        assert sum > 0.0
+    }
+}
+test "even light stays even however it is blurred" {
+    let e: Vec<f32> = lights_at(14).env(.None, 128)
+    let n: u64 = 0
+    for i in 0..ENV_LEVELS { let w: u64 = env_wide(128, i); n += w * w * 2 }
+    assert e.len() == n
+    for x in e { assert light_close(x, 1.0, 0.0005) }
+}
+test "a light on the right is on the right in every level" {
+    let p: Vec<f32> = Vec.filled(64 * 32 * 3, 0.0)
+    // One bright spot at three quarters of the width: +x, level with the eye.
+    for y in 14..18u64 { for x in 46..50u64 { for c in 0..3u64 { p[(y * 64 + x) * 3 + c] = 100.0 } } }
+    let e: Vec<f32> = Lights { sky_power: 1.0 }.env(.Some(Sphere { w: 64, h: 32, px: move p }), 128)
+    for i in 0..ENV_LEVELS {
+        let there: f32 = light_read(e, 128, i, v3(1.0, 0.0, 0.0))
+        for d in [v3(-1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0)] { assert there > light_read(e, 128, i, d) + 0.001 }
+    }
+    // Matt surfaces: the light times the part of the view it fills, a cosine, and no more light than there was.
+    let solid: f32 = 16.0 * (std.f32.TAU / 64.0) * (std.f32.PI / 32.0)
+    let got: f32 = light_read(e, 128, 7, v3(1.0, 0.0, 0.0))
+    assert light_close(got, 100.0 * solid / std.f32.PI, 0.15)
+}
+test "the sun's glow is where the sun is" {
+    let l: Lights = lights_at(4)
+    let e: Vec<f32> = l.env(.None, 128)
+    assert light_read(e, 128, 0, light_way(l.sun_turn, l.sun_height)) > 1.3 * light_read(e, 128, 0, light_way(l.sun_turn + 180.0, l.sun_height))
+    assert light_way(0.0, 0.0).dist(v3(0.0, 0.0, 1.0)) < 1e-5
+    assert light_way(90.0, 0.0).dist(v3(1.0, 0.0, 0.0)) < 1e-5
+    assert light_way(20.0, 90.0).dist(v3(0.0, 1.0, 0.0)) < 1e-5
+}
+test "surroundings are only built again when they changed" {
+    let a: Lights = lights_at(0)
+    let b: Lights = a
+    b.exposure = 1.0; b.sun_turn = 99.0; b.turn = 30.0; b.floor = 0
+    assert a.same_env(b)
+    b.haze = 1.0
+    assert !a.same_env(b)
+    let c: Lights = b
+    c.sun_turn = 1.0
+    assert !c.same_env(b)
+    b.picture = 3; c.picture = 3
+    assert c.same_env(b)
+}
+test "lamps go where they are dragged" {
+    let s: Stage = Stage.of(v3(-1.0, 0.0, 2.0), v3(3.0, 1.0, 5.0))
+    let l: Lights = lights_at(7)
+    l.turn = 77.0
+    for p in [v3(4.0, 1.0, -2.0), v3(0.0, 0.0, 0.0), v3(1.0, 9.0, 3.5)] { l.lamp_put(1, p, s); assert l.lamp_place(1, s).dist(p) < 1e-4 }
+    l.lamp_put(9, V3 {}, s)
+}
+
+/// A .hdr file, `w` by `h`: the dot at x, y holds x, y and 128, times one. `kind` 0 plain, 1 packed as runs, 2 with old repeats.
+priv fn hdr_make(w: u64, h: u64, kind: u64) -> Vec<u8> {
+    let o: Vec<u8> = std.bytes.of_str("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y $h +X $w\n")
+    for y in 0..h {
+        if kind == 1 {
+            for b in [2u8, 2, (w / 256).to_u8(), (w % 256).to_u8()] { o.push(b) }
+            for c in 0..4u64 {
+                if c == 0 { let x: u64 = 0; while x < w { let n: u64 = std.num.min(w - x, 100); o.push(n.to_u8()); for i in 0..n { o.push(((x + i) % 256).to_u8()) }; x += n } }
+                else { let x: u64 = 0; while x < w { let n: u64 = std.num.min(w - x, 127); o.push((128 + n).to_u8()); o.push(if c == 1 { (y % 256).to_u8() } else if c == 2 { 128 } else { 136 }); x += n } }
+            }
+        } else if kind == 2 {
+            for b in [5u8, (y % 256).to_u8(), 128, 136, 1, 1, 1, (w - 1).to_u8()] { o.push(b) }
+        } else { for x in 0..w { for b in [(x % 256).to_u8(), (y % 256).to_u8(), 128u8, 136] { o.push(b) } } }
+    }
+    o
+}
+test "reads radiance pictures" {
+    for kind in [0u64, 1, 2] {
+        let b: Vec<u8> = hdr_make(200, 100, kind)
+        let .Some(s) = hdr_read(b) else { assert false; return }
+        assert s.w == 200 && s.h == 100 && s.px.len() == 60000
+        for at in [(0u64, 0u64), (199, 99), (17, 60)] {
+            let i: u64 = (at.1 * 200 + at.0) * 3
+            assert s.px[i] == (if kind == 2 { 5.0 } else { at.0.to_f32() })
+            assert s.px[i + 1] == at.1.to_f32()
+            assert s.px[i + 2] == 128.0
+        }
+        // And from a saved project, about as good.
+        let .Some(t) = Sphere.from_bytes(s.w, s.h, s.bytes()) else { assert false; return }
+        for i in 0..s.px.len() { assert light_close(s.px[i], t.px[i], 1.01) }
+    }
+    let .Some(big) = hdr_read(hdr_make(1300, 700, 1)) else { assert false; return }
+    assert big.w == 512 && big.h == 256
+}
+test "broken radiance pictures are refused" {
+    let b: Vec<u8> = hdr_make(20, 5, 1)
+    for n in 0..b.len() - 1 { assert hdr_read(b.view_of()[0..n]).is_none() }
+    let r: u64 = 12345
+    for _ in 0..3000u64 {
+        let c: Vec<u8> = hdr_make(20, 5, r % 3)
+        for _ in 0..3u64 { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); c[(r >> 33) % c.len()] = (r >> 24).to_u8() }
+        let _ = hdr_read(c)
+    }
+    assert hdr_read(std.bytes.of_str("#?RADIANCE\n\n-Y 99999999999999999999 +X 9\n")).is_none()
+    assert hdr_read(std.bytes.of_str("#?RADIANCE\n\n-Y 5 +X 5 7\nabc")).is_none()
+}
+test "photos become surroundings" {
+    let p: Picture = Picture { w: 1000, h: 500, px: Vec.filled(2000000, 255) }
+    let .Some(s) = Sphere.of(p, 3.0) else { assert false; return }
+    assert s.w == 512 && s.h == 256
+    for x in s.px { assert light_close(x, 3.0, 0.01) }
+    assert Sphere.of(Picture { w: 10, h: 10, px: [1, 2, 3] }, 1.0).is_none()
+    assert Sphere.of(Picture {}, 1.0).is_none()
+}
+test "wild light settings do no harm" {
+    let bad: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, -1e30, 0.0, 1e12, -3.0]
+    for i in 0..60u64 {
+        let l: Lights = lights_at(i % 15)
+        let x: f32 = bad[i % 6]
+        l.sun_power = x; l.sun_soft = bad[i / 6 % 6]; l.exposure = x; l.haze = bad[i / 2 % 6]; l.sky_power = bad[i / 3 % 6]; l.room_power = x; l.turn = x; l.sun_turn = x; l.sun_height = x; l.flicker = x; l.room = (i * 7).to_u8(); l.back_blur = x
+        l.lamps = [Lamp { on: true, at: v3(x, x, 0.0), power: x, size: x, cone: x, aim: v3(0.0, x, 0.0) }, Lamp { on: true, at: V3 {}, follow: true, power: 1.0, size: 0.0 }, Lamp { on: true, power: bad[i / 6 % 6] }]
+        let k: Shot = Shot { show: (i % 14).to_u8() }
+        for v in k.pack(Camera {}, l, Stage.of(v3(x, x, x), v3(1.0, x, 2.0)), 300.0, x, x, 0, x) { assert std.f32.is_finite(v) }
+        let _ = l.env(.None, 64)
+    }
+    let e: Vec<f32> = lights_at(0).env(.Some(Sphere { w: 9, h: 9, px: [1.0] }), 0)
+    assert e.len() > 0
+}

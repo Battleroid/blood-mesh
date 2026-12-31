@@ -1,0 +1,127 @@
+namespace mesh
+
+priv fn shot_cameras() -> Vec<Camera> {
+    let o: Vec<Camera> = []
+    for i in 0..24u64 {
+        let k: f32 = i.to_f32()
+        o.push(Camera { target: v3(k * 0.3 - 2.0, 1.0, 0.5 * k), yaw: k * 0.7 - 3.0, pitch: std.f32.sin(k * 1.7) * SHOT_UP, dist: 0.5 + k, wide: 20.0 + k * 3.0, flat: i % 3 == 0 })
+    }
+    for s in 0..6u8 { o.push(Camera { dist: 3.0 }.from_side(s)) }
+    o
+}
+
+test "a line through a pixel comes back to that pixel" {
+    for c in shot_cameras() {
+        for at in [(0.0f32, 0.0f32), (320.0, 200.0), (639.0, 1.0), (100.5, 399.0)] {
+            let (from, way): (V3, V3) = c.ray(at.0, at.1, 640.0, 400.0)
+            assert std.f32.abs(way.len() - 1.0) < 1e-4
+            for t in [0.7f32, 1.0, 1.4] {
+                let p: V3 = from.along(way, c.dist * t)
+                let (q, z): (V2, f32) = c.to_screen(p, 640.0, 400.0)
+                assert z > 0.0
+                assert std.f32.abs(q.x - at.0) < 0.05 && std.f32.abs(q.y - at.1) < 0.05
+                // The shader's matrix puts it in the same place.
+                let (g, w): (V3, f32) = c.matrix(Stage {}, 1.6).apply(p)
+                assert std.f32.abs((g.x / w * 0.5 + 0.5) * 640.0 - at.0) < 0.1 && std.f32.abs((0.5 - g.y / w * 0.5) * 400.0 - at.1) < 0.1
+                assert g.z / w > 0.0 && g.z / w < 1.0
+            }
+        }
+    }
+}
+test "cameras look the way they say" {
+    assert Camera { target: V3 {}, yaw: 0.0, pitch: 0.0, dist: 2.0 }.eye().dist(v3(0.0, 0.0, 2.0)) < 1e-5
+    assert Camera { target: V3 {}, dist: 2.0 }.from_side(LOOK_RIGHT).eye().dist(v3(2.0, 0.0, 0.0)) < 1e-5
+    assert Camera { target: V3 {}, dist: 2.0 }.from_side(LOOK_TOP).eye().dist(v3(0.0, 2.0, 0.0)) < 1e-5
+    // From above, the right is still the right, and the back is up.
+    let (r, u, f): (V3, V3, V3) = Camera {}.from_side(LOOK_TOP).basis()
+    assert r.dist(v3(1.0, 0.0, 0.0)) < 1e-5 && u.dist(v3(0.0, 0.0, -1.0)) < 1e-5 && f.dist(v3(0.0, -1.0, 0.0)) < 1e-5
+    for c in shot_cameras() { let (r, u, f): (V3, V3, V3) = c.basis(); assert r.cross(f).dist(u) < 1e-4 }
+}
+test "panning and zooming keep what is under the mouse" {
+    for c in shot_cameras() {
+        let p: V3 = c.target
+        let d: Camera = c
+        d.pan(30.0, -12.0, 400.0)
+        let (q, _): (V2, f32) = d.to_screen(p, 640.0, 400.0)
+        assert std.f32.abs(q.x - 350.0) < 0.1 && std.f32.abs(q.y - 188.0) < 0.1
+        // A point at the target's depth, away from the middle.
+        let (r, u, _): (V3, V3, V3) = c.basis()
+        let away: V3 = c.target.along(r, c.dist * 0.1).along(u, c.dist * 0.05)
+        let (before, _): (V2, f32) = c.to_screen(away, 640.0, 400.0)
+        let e: Camera = c
+        e.zoom(0.5, .Some(away))
+        let (after, _): (V2, f32) = e.to_screen(away, 640.0, 400.0)
+        assert before.sub(after).len() < 0.1
+        assert std.f32.abs(e.dist - c.dist / 2.0) < 1e-3
+    }
+}
+test "framing shows everything and wastes little" {
+    let lo: V3 = v3(-2.0, 0.0, -0.3)
+    let hi: V3 = v3(1.0, 1.0, 0.8)
+    for was in shot_cameras() {
+        for a in [0.5f32, 1.0, 2.2] {
+            let c: Camera = was
+            c.frame(lo, hi, a)
+            let most: f32 = 0.0
+            for i in 0..8u64 {
+                let (q, z): (V2, f32) = c.to_screen(v3(if i % 2 == 0 { lo.x } else { hi.x }, if i / 2 % 2 == 0 { lo.y } else { hi.y }, if i / 4 == 0 { lo.z } else { hi.z }), a * 100.0, 100.0)
+                assert z > 0.0
+                most = std.f32.max(most, std.f32.max(std.f32.abs(q.x / a / 50.0 - 1.0), std.f32.abs(q.y / 50.0 - 1.0)))
+            }
+            assert most < 1.0 && most > 0.3
+        }
+    }
+}
+test "turning takes the short way and arrives" {
+    let a: Camera = Camera { yaw: 3.0, dist: 1.0 }
+    let b: Camera = Camera { yaw: -3.0, dist: 4.0, pitch: 0.0 }
+    let m: Turn = Turn { from: a, to: b, seconds: 0.2 }
+    for i in 0..10u64 {
+        let (c, done): (Camera, bool) = m.step(0.021)
+        assert std.f32.abs(c.yaw) > 2.9
+        assert c.dist >= 0.99 && c.dist <= 4.01
+        assert done == (i >= 9)
+    }
+    let (c, _): (Camera, bool) = m.step(1.0)
+    assert c.yaw == b.yaw && c.dist == b.dist
+}
+test "the light that casts shadows sees the whole model" {
+    let s: Stage = Stage.of(v3(-1.0, 0.0, -2.0), v3(3.0, 1.0, 1.0))
+    for i in 0..lights_count() {
+        let f: Vec<f32> = Shot {}.pack(Camera {}, lights_at(i), s, 100.0, 100.0, 1.0, 64, 0.0)
+        let who: f32 = f[66]
+        if who == 0.0 { continue }
+        for k in 0..8u64 {
+            let p: V3 = v3(if k % 2 == 0 { s.lo.x } else { s.hi.x }, if k / 2 % 2 == 0 { s.lo.y } else { s.hi.y }, if k / 4 == 0 { s.lo.z } else { s.hi.z })
+            let q: V3 = v3(v3(f[52], f[53], f[54]).dot(p) + f[55], v3(f[56], f[57], f[58]).dot(p) + f[59], v3(f[60], f[61], f[62]).dot(p) + f[63])
+            let wide: f32 = f[64] / 2.0 * (if who > 1.5 { q.z } else { 1.0 })
+            assert q.z > 0.0 && q.z < f[65]
+            assert std.f32.abs(q.x) <= wide && std.f32.abs(q.y) <= wide
+        }
+    }
+    // None if shadows are off.
+    assert Shot { shadows: false }.pack(Camera {}, Lights {}, s, 100.0, 100.0, 1.0, 64, 0.0)[66] == 0.0
+}
+test "styles are recognized" {
+    let k: Shot = Shot { filter: 2 }
+    assert k.style() == 0
+    for s in 0..3u8 { k.styled(s); assert k.style() == s }
+    k.steps = 5
+    assert k.style() == 3
+    k.styled(1)
+    let f: Vec<f32> = k.pack(Camera {}, Lights {}, Stage {}, 1600.0, 900.0, 1.0, 64, 0.0)
+    assert f[32] == 1600.0 && f[33] == 900.0 && f[34] == 427.0 && f[35] == 240.0 && f[43] == 1.0 && f[47] == 5.0
+    // Modeling views are never coarse.
+    k.show = SHOW_CLAY
+    let g: Vec<f32> = k.pack(Camera {}, Lights {}, Stage {}, 1600.0, 900.0, 1.0, 64, 0.0)
+    assert g[35] == 900.0 && g[43] == 4.0 && g[44] == 0.0
+}
+test "wild cameras do no harm" {
+    let bad: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, -1e30, 0.0, 1e12, 1e-30]
+    for i in 0..216u64 {
+        let c: Camera = Camera { target: v3(bad[i % 6], 0.0, bad[i / 6 % 6]), yaw: bad[i / 36], pitch: bad[i % 6], dist: bad[i / 6 % 6], wide: bad[i / 36], flat: i % 2 == 0 }.sane()
+        c.orbit(bad[i % 6], bad[i / 6 % 6]); c.pan(bad[i % 6], 1.0, bad[i / 36]); c.zoom(bad[i / 6 % 6], .Some(v3(bad[i % 6], 0.0, 0.0))); c.frame(v3(bad[i % 6], 0.0, 0.0), v3(1.0, bad[i / 36], 1.0), bad[i / 6 % 6])
+        let k: Shot = Shot { warp: bad[i % 6], bloom: bad[i / 6 % 6], low_height: 4000000000, bits: 255 }
+        for x in k.pack(c, Lights {}, Stage {}, bad[i % 6], 10.0, bad[i / 6 % 6], 4294967295, bad[i / 36]) { assert std.f32.is_finite(x) }
+    }
+}
