@@ -283,11 +283,27 @@ pub fn App.let_go(mut a: App, i: u64, at: V2, mods: u32) {
     a.grip = Grip {}
 }
 /// Finishes whatever the mouse was in the middle of.
-pub fn App.drop_grip(mut a: App) { if a.grip.what == DO_STROKE { a.stroke_off() } else if a.grip.shape.len() > 0 { a.model_off(a.grip.port, a.u.pointer.pos) }; a.grip = Grip {} }
+pub fn App.drop_grip(mut a: App) {
+    let what: u8 = a.grip.what
+    if what == DO_STROKE || what == DO_DRAW { a.stroke_off() }
+    else if what == DO_PLACES { a.places_off() }
+    else if what == DO_LAMP { a.lamp_off() }
+    else if a.grip.shape.len() > 0 { a.model_off(a.grip.port, a.u.pointer.pos) }
+    a.grip = Grip {}
+}
 /// Puts everything back as it was before the mouse was pressed.
 pub fn App.cancel_grip(mut a: App) {
-    if a.grip.what == DO_STROKE { let p: Patch = a.s.stroke_end(); let _ = a.s.swap(mut p); a.new_layers = true }
-    else if a.grip.shape.len() > 0 { let m: Model = a.grip.shape.pop() catch { _ => return }; a.m = m; a.shape_changed() }
+    let what: u8 = a.grip.what
+    if what == DO_STROKE || what == DO_DRAW {
+        let p: Patch = a.s.stroke_end()
+        let _ = a.s.swap(mut p)
+        for h in mut a.held { a.s.swap_head(mut h) }
+        a.held = []
+        a.new_layers = true
+        a.fix()
+    }
+    else if what == DO_LAMP { for t in mut a.held_stand { std.mem.swap(mut a.stand, mut t) }; a.held_stand = []; a.new_sky = 2 }
+    else if a.grip.shape.len() > 0 { let m: Model = a.grip.shape.pop() catch { _ => return }; a.m = m; if what == DO_PLACES { a.new_shape = true } else { a.shape_changed() } }
     a.grip = Grip {}
 }
 pub fn App.hover(mut a: App, i: u64, at: V2) {

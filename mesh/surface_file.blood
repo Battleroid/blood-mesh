@@ -358,7 +358,7 @@ pub fn Model.read(bytes: [u8], mut at: u64) -> Model fails { FileError } {
             _ => {}
         }
     }
-    for o in m.objs { if o.id >= m.next { m.next = o.id.wrapping_add(1) } }
+    for o in m.objs { m.next = std.num.max(m.next, o.id) }
     at = c.at
     m
 }

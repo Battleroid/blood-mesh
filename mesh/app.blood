@@ -406,7 +406,7 @@ pub fn App.top_bar(mut a: App, r: Rect) {
     if a.u.mode_tabs(["Model", "Texture", "Paint", "Preview"], [ICON_BOX, ICON_PIXEL_LAYER, ICON_BRUSH, ICON_SPHERE], mut mode) { a.go(mode) }
 }
 pub fn App.go(mut a: App, mode: u64) {
-    if a.mode == mode || a.grip.what == DO_STROKE { return }
+    if a.mode == mode { return }
     a.drop_grip()
     if a.mode == TEXTURE || a.mode == PAINTING { if mode == PAINTING && a.brush.stuff.on == 1 { a.brush.stuff.on = 7 }; if mode == TEXTURE { a.brush.stuff.on = 1; a.brush.tip = if a.brush.tip == 1 { 1 } else { 0 }; a.brush.hard = 1.0; if a.brush.size > 4.0 { a.brush.size = 1.0 } } }
     if a.mode == MODEL && mode == TEXTURE { a.brush.stuff.on = 1; if a.brush.size > 4.0 { a.brush.size = 1.0 }; a.brush.hard = 1.0 }
@@ -447,6 +447,8 @@ pub fn App.help(mut a: App) {
 }
 pub fn App.keys(mut a: App) {
     if !a.u.keys_free() { return }
+    // While something is being dragged, only giving up works.
+    if a.grip.what != 0 && a.grip.what != DO_ORBIT && a.grip.what != DO_PAN { if a.u.use_key(KEY_ESC) { a.cancel_grip() }; return }
     if a.u.use_key(90, MOD_CTRL) { a.go_back() }
     if a.u.use_key(89, MOD_CTRL) || a.u.use_key(90, MOD_CTRL | MOD_SHIFT) { a.go_on() }
     if a.u.use_key(83, MOD_CTRL) { a.file_menu(2) }
@@ -455,7 +457,7 @@ pub fn App.keys(mut a: App) {
     if a.u.use_key(69, MOD_CTRL) { a.export(0) }
     if a.u.use_key(65, MOD_CTRL) { a.pick_all() }
     if a.u.use_key(68, MOD_CTRL) { a.act(ACT_DUPLICATE) }
-    if a.u.use_key(KEY_ESC) { if a.grip.what != 0 { a.cancel_grip() } else { a.pick_none() } }
+    if a.u.use_key(KEY_ESC) { a.pick_none() }
     if a.u.use_key(KEY_DELETE) || a.u.use_key(KEY_BACK) { a.act(ACT_DELETE) }
     for i in 0..4u64 { if a.u.use_key(KEY_F1 + i.to_u32()) { a.go(i) } }
     if a.u.use_key(72) { a.look_home(false) }

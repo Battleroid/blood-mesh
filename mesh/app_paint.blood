@@ -334,8 +334,7 @@ pub fn App.flat_mouse(mut a: App, act: Act, at: V2) {
                 if a.pen == PEN_LINE { a.s.dot_line(g.x, g.y, k.x, k.y) } else if a.pen == PEN_RECT { a.s.dot_rect(g.x, g.y, k.x, k.y, a.filled) } else if a.pen == PEN_ELLIPSE { a.s.dot_ellipse(g.x, g.y, k.x, k.y, a.filled) }
                 a.stroke_off()
             } else if what == DO_PLACES {
-                let was: Model = a.grip.shape.pop() catch { _ => Model {} }
-                if a.grip.moved { a.auto_places = false; a.did(Step { name: "Move on texture", shape: [was] }); a.s.fit(a.m); a.new_shape = true }
+                a.places_off()
             } else if what == DO_BOX {
                 if mods & (MOD_SHIFT | MOD_CTRL) == 0 { a.pick_none() }
                 if a.grip.moved {
@@ -359,6 +358,11 @@ pub fn App.flat_mouse(mut a: App, act: Act, at: V2) {
             else { let m: V2 = p.lerp(q, 0.5); a.u.circle(m, (q.x - p.x) * 0.5, 2.5, 0x00000090); a.u.circle(m, (q.x - p.x) * 0.5, 1.0, 0xffffffff) }
         }
     }
+}
+/// Ends moving faces on the texture.
+pub fn App.places_off(mut a: App) {
+    let was: Model = a.grip.shape.pop() catch { _ => return }
+    if a.grip.moved { a.auto_places = false; a.did(Step { name: "Move on texture", shape: [was] }); a.s.fit(a.m); a.new_shape = true }
 }
 /// The line, rectangle or ellipse that is being drawn.
 pub fn App.draw_ahead(mut a: App, k: V2) {

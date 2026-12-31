@@ -98,7 +98,7 @@ test "only the maps of the material change, and erasing takes it away" {
     assert brush_t_count(s, ROUGH) == 0 && brush_t_count(s, BUMP) == 0 && s.layers[0].planes[0].px.len() == 0
 }
 test "undo and redo give back every byte" {
-    let (m, s): (Model, Surface) = brush_t_paint(64)
+    let (m, s): (Model, Surface) = brush_t_paint(128)
     let states: Vec<Vec<u8>> = [[]]
     let undo: Vec<Patch> = []
     for k in 0..8u32 {
@@ -114,7 +114,7 @@ test "undo and redo give back every byte" {
         for k in 0..8u64 { assert s.swap(mut undo[k]) && brush_same(s.layers[0].planes[0].px, states[k + 1]) }
     }
     // Only squares that changed are kept.
-    assert undo[0].bytes() < 9000
+    assert undo[0].bytes() < 128 * 128 * 4 / 2
     let far: Patch = Patch { side: 32, layer: 1 }
     far.parts.push(PatchPart { map: 0, was: true, fill: 0 })
     assert !s.swap(mut far)
