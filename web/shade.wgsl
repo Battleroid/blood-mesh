@@ -165,6 +165,7 @@ struct Mid {
   @location(5) @interpolate(flat) corner: vec3f, @location(6) @interpolate(flat) kind: u32,
   // For shadows on round shapes: moves a point of a flat face out to the round surface it stands for.
   @location(7) r0: vec3f, @location(8) r1: vec3f, @location(9) r2: vec3f, @location(10) light: vec3f,
+  @location(11) spot: vec2f, // the place on the screen, times the depth
 }
 fn place(p: vec3f) -> vec4f {
   var q = s.world * vec4f(p, 1.0);
@@ -172,7 +173,7 @@ fn place(p: vec3f) -> vec4f {
   return q;
 }
 @vertex fn vs(v: In) -> Mid {
-  var o: Mid; o.at = place(v.p); o.p = v.p; o.n = v.n; o.t = v.t; o.uv = v.uv; o.bent = vec3f(v.uv, 1.0) * o.at.w; o.corner = v.p; o.kind = v.kind;
+  var o: Mid; o.at = place(v.p); o.spot = o.at.xy; o.p = v.p; o.n = v.n; o.t = v.t; o.uv = v.uv; o.bent = vec3f(v.uv, 1.0) * o.at.w; o.corner = v.p; o.kind = v.kind;
   let q = v.p - s.mid.xyz; let n = v.n; let k = dot(q, n) * n;
   o.r0 = k; o.r1 = n * n; o.r2 = n.yzx * n.zxy;
   if (s.faces.z > 0.5) {
@@ -254,10 +255,24 @@ fn look(v: Mid, front: bool) -> Seen {
 }
 /// The last number is what bloom starts from when there is bloom, otherwise how solid the picture is.
 fn fourth(c: vec4f) -> f32 { return select(1.0, c.a, s.faces.w > 0.0 && s.mode.x < 0.5); }
-@fragment fn fs(v: Mid, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn solid(v: Mid, front: bool) -> vec4f {
   let o = look(v, front); if (o.cover < select(0.5, SOLID, s.tex.y > 1.5)) { discard; }
   return vec4f(o.color.rgb, fourth(o.color));
 }
+@fragment fn fs(v: Mid, @builtin(front_facing) front: bool) -> @location(0) vec4f { return solid(v, front); }
+@fragment fn fs_clear(v: Mid, @builtin(front_facing) front: bool) -> @location(0) vec4f { return clear(v, front); }
+struct Old { @location(0) c: vec4f, @builtin(frag_depth) z: f32 }
+/// How far away the face is at this pixel had its corners not moved to whole pixels. Keeps a thin plate in front of what it lies on.
+/// The back of a face lies a pixel or two farther, so that it never shows around the outline.
+fn still(v: Mid, front: bool) -> f32 {
+  let q = s.world * vec4f(v.p, 1.0); let n = q.xyz / q.w; let a = dpdx(n); let b = dpdy(n); let d = v.spot / v.bent.z - n.xy; let k = a.x * b.y - a.y * b.x;
+  let far = 1.5 * (length(dpdx(v.p)) + length(dpdy(v.p))); var z = v.at.z;
+  if (abs(k) > 1e-12) { let x = clamp((d.x * b.y - d.y * b.x) / k, -2.0, 2.0); let y = clamp((a.x * d.y - a.y * d.x) / k, -2.0, 2.0); z = n.z + a.z * x + b.z * y; }
+  if (!front) { let r = s.world * vec4f(v.p + select(normalize(v.p - s.eye.xyz), s.ahead.xyz, s.eye.w > 0.5) * far, 1.0); z += r.z / r.w - n.z; }
+  return clamp(z, 0.0, 1.0);
+}
+@fragment fn fs_old(v: Mid, @builtin(front_facing) front: bool) -> Old { let z = still(v, front); return Old(solid(v, front), z); }
+@fragment fn fs_old_clear(v: Mid, @builtin(front_facing) front: bool) -> Old { let z = still(v, front); return Old(clear(v, front), z); }
 struct Cut { @location(0) c: vec4f, @builtin(sample_mask) mask: u32 }
 /// Cut-out with smooth edges: covers some of each pixel's four samples.
 @fragment fn fs_cut(v: Mid, @builtin(front_facing) front: bool) -> Cut {
@@ -265,7 +280,7 @@ struct Cut { @location(0) c: vec4f, @builtin(sample_mask) mask: u32 }
   return Cut(vec4f(o.color.rgb, fourth(o.color)), (1u << k) - 1u);
 }
 /// The dots that let light through, after everything solid.
-@fragment fn fs_clear(v: Mid, @builtin(front_facing) front: bool) -> @location(0) vec4f { let o = look(v, front); if (o.cover < 0.004 || o.cover >= SOLID) { discard; } return vec4f(o.color.rgb, o.cover); }
+fn clear(v: Mid, front: bool) -> vec4f { let o = look(v, front); if (o.cover < 0.004 || o.cover >= SOLID) { discard; } return vec4f(o.color.rgb, o.cover); }
 
 // ---------- Background ----------
 

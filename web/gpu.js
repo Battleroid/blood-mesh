@@ -11,7 +11,7 @@ const STRIDE = 768, FLOATS = 160, TILES = 9, VIEWS = 8, DARK = 2048, UNDER = 256
 const VERTEX = 48, LINE = 64, HDR = 'rgba16float', DEPTH = 'depth32float';
 const MAPS = { color: ['rgba8unorm-srgb', [200, 200, 200, 255]], normal: ['rgba8unorm', [128, 128, 255, 255]], orm: ['rgba8unorm', [255, 180, 0, 255]], spec: ['rgba8unorm', [255, 255, 255, 255]], glow: ['rgba8unorm-srgb', [0, 0, 0, 255]], bump: ['rgba8unorm', [128, 128, 128, 255]] };
 // Where to find what this file itself has to know, as places in a view's numbers.
-const WIDE = 32, SHOW = 36, SIDE = 39, FILTER = 40, ALPHA = 41, TWO = 42, SAMPLES = 43, DITHER = 46, BITS = 47, BLOOM = 51, CASTER = 52, BACK = 116, FLOOR = 118, FLOOR_Y = 119, WRONG = 139, BOX = 148;
+const WIDE = 32, SHOW = 36, SIDE = 39, FILTER = 40, ALPHA = 41, TWO = 42, SAMPLES = 43, SNAP = 44, DITHER = 46, BITS = 47, BLOOM = 51, CASTER = 52, BACK = 116, FLOOR = 118, FLOOR_Y = 119, WRONG = 139, BOX = 148;
 
 const half32 = new Float32Array(1), half_bits = new Uint32Array(half32.buffer);
 /** A number as a 16-bit float, 0 to 65504. */
@@ -62,8 +62,9 @@ export class Renderer {
     const over = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }, keep = { ...over, alpha: { srcFactor: 'zero', dstFactor: 'one' } }, m = { samples, cull }, F = this.p;
     switch (kind) {
       case 'solid': return S(shade, 'vs', 'fs', F.full, [{ format }], { ...m, buffers: corner, depth: ['less', true] });
+      case 'old': return S(shade, 'vs', 'fs_old', F.full, [{ format }], { ...m, buffers: corner, depth: ['less', true] });
       case 'cut': return S(shade, 'vs', 'fs_cut', F.full, [{ format }], { ...m, buffers: corner, depth: ['less', true] });
-      case 'clear': case 'clear bloom': return S(shade, 'vs', 'fs_clear', F.full, [{ format, blend: kind === 'clear' ? over : keep }], { ...m, buffers: corner, depth: ['less', false] });
+      case 'clear': case 'clear bloom': case 'old clear': case 'old clear bloom': return S(shade, 'vs', kind.startsWith('old') ? 'fs_old_clear' : 'fs_clear', F.full, [{ format, blend: kind.endsWith('bloom') ? keep : over }], { ...m, buffers: corner, depth: ['less', false] });
       case 'back': return S(shade, 'vs_back', 'fs_back', F.full, [{ format }], { samples, depth: ['always', false] });
       case 'floor': case 'floor bloom': return S(shade, 'vs_floor', 'fs_floor', F.full, [{ format, blend: kind === 'floor' ? over : keep }], { samples, cull: 'back', depth: ['less', false] });
       case 'dark': return S(shade, 'vs_dark', 'fs_dark', F.bare, [], { buffers: just, depth: ['less', true] });
@@ -84,7 +85,7 @@ export class Renderer {
   }
   /** Gets the usual ones ready, so that nothing stutters later. */
   async warm() {
-    const f = this.format, list = [['solid', f, 4, 'back'], ['solid', f, 4, 'none'], ['solid', f, 1, 'back'], ['back', f, 4, 'none'], ['back', f, 1, 'none'], ['floor', f, 4, 'none'], ['floor', f, 1, 'none'], ['fs', f, 1, 'none'], ['dark', DEPTH, 1, 'none'], ['depth', DEPTH, 1, 'none'], ['line hidden', f, 1, 'none'], ['line open', f, 1, 'none'], ['line top', f, 1, 'none'], ['tall', 'rg16float', 1, 'none'], ['under', 'r8unorm', 1, 'none'], ['dfg', 'rg16float', 1, 'none']];
+    const f = this.format, list = [['solid', f, 4, 'back'], ['solid', f, 4, 'none'], ['solid', f, 1, 'back'], ['old', f, 1, 'back'], ['back', f, 4, 'none'], ['back', f, 1, 'none'], ['floor', f, 4, 'none'], ['floor', f, 1, 'none'], ['fs', f, 1, 'none'], ['dark', DEPTH, 1, 'none'], ['depth', DEPTH, 1, 'none'], ['line hidden', f, 1, 'none'], ['line open', f, 1, 'none'], ['line top', f, 1, 'none'], ['tall', 'rg16float', 1, 'none'], ['under', 'r8unorm', 1, 'none'], ['dfg', 'rg16float', 1, 'none']];
     await Promise.all(list.map(async (a) => { try { this.pipes.set(a.join(' '), await this.device.createRenderPipelineAsync({ label: a.join(' '), ...this.recipe(...a) })); } catch (e) { this.fault(`${a[0]}: ${e.message}`); } }));
     if (this.faults.length) return;
     const e = this.device.createCommandEncoder(), p = this.pass(e, this.dfg.createView()); p.setPipeline(this.pipe('dfg', 'rg16float')); p.draw(3); p.end(); this.device.queue.submit([e.finish()]);
@@ -194,10 +195,10 @@ export class Renderer {
     for (const t of tiles) {
       const cull = u[TWO] || (t.show >= 9 && u[WRONG]) ? 'none' : 'back'; p.setViewport(...t.box, 0, 1); p.setScissorRect(...t.box); p.setBindGroup(0, this.group, [t.at]);
       p.setPipeline(this.pipe('back', f, samples)); p.draw(3); if (t.show === 11) continue;
-      p.setPipeline(this.pipe(t.show < 9 && u[ALPHA] === 1 && multi ? 'cut' : 'solid', f, samples, cull)); this.shapes(p, true);
+      p.setPipeline(this.pipe(t.show < 9 && u[ALPHA] === 1 && multi ? 'cut' : u[SNAP] ? 'old' : 'solid', f, samples, cull)); this.shapes(p, true);
       if (t.show) continue;
       if (u[FLOOR]) { p.setPipeline(this.pipe(bloom ? 'floor bloom' : 'floor', f, samples)); p.draw(6); }
-      if (u[ALPHA] === 2) { p.setPipeline(this.pipe(bloom ? 'clear bloom' : 'clear', f, samples, cull)); this.sorted(p, u, index); }
+      if (u[ALPHA] === 2) { p.setPipeline(this.pipe(`${u[SNAP] ? 'old ' : ''}clear${bloom ? ' bloom' : ''}`, f, samples, cull)); this.sorted(p, u, index); }
     }
     p.end(); if (after) this.finish(e, v, target, w, h, u, bloom);
     if (!sheet && lines?.length && this.line_count) {
