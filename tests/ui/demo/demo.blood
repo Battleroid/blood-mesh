@@ -1,0 +1,220 @@
+namespace demo
+// A mock of the program that shows every widget, to look at and to press in tests. `look.mjs` builds and draws it.
+
+pub struct Demo {
+    u: mesh.Ui
+    scene: u32 = 0
+    mode: u64 = 2
+    tool: u64 = 0
+    size: f32 = 24.0
+    hard: f32 = 0.8
+    flow: f32 = 1.0
+    space: f32 = 0.12
+    rough: f32 = 0.72
+    metal: f32 = 0.0
+    bump: f32 = -0.25
+    color: [u8; 3] = [168, 92, 54]
+    maps: [bool; 5] = [true, true, false, true, false]
+    x: f32 = 0.0
+    y: f32 = 1.25
+    z: f32 = -0.5
+    blend: u64 = 2
+    shape: u64 = 0
+    light: mesh.V3 = mesh.V3 { x: 0.4, y: 0.6, z: 0.6 }
+    snap: bool = true
+    mirror: bool = false
+    name: str = "Crate lid"
+    at: u64 = 1
+    rows: Vec<str> = ["Edge wear", "Dirt", "Stencil 04", "Rust", "Base paint"]
+    shown: Vec<bool> = [true, true, false, true, true]
+    panel: f32 = 280.0
+    tile: u64 = 1
+    asked: bool = false
+    log: str = ""
+    strokes: u64 = 0
+}
+const PAL: [[u8; 3]; 24] = [[26, 28, 44], [93, 39, 93], [177, 62, 83], [239, 125, 87], [255, 205, 117], [167, 240, 112], [56, 183, 100], [37, 113, 121], [41, 54, 111], [59, 93, 201], [65, 166, 246], [115, 239, 247], [244, 244, 244], [148, 176, 194], [86, 108, 134], [51, 60, 87], [90, 62, 40], [130, 92, 58], [168, 92, 54], [201, 146, 93], [70, 74, 60], [104, 110, 82], [143, 148, 112], [190, 190, 150]]
+const NAMES: [str; 102] = ["Select", "Move", "Rotate", "Scale", "Extrude", "Inset", "Bevel", "Loop cut", "Knife", "Split", "Bridge", "Fill", "Merge", "Weld", "Dissolve", "Delete", "Flip", "Mirror", "Duplicate", "Detach", "Join", "Flatten", "Box", "Wedge", "Pyramid", "Cylinder", "Cone", "Tube", "Ball", "Ring", "Plane", "Stairs", "Arch", "Objects", "Faces", "Edges", "Points", "Eye", "Eye closed", "Lock", "Unlock", "Layers", "Paint layer", "Fill layer", "Picture layer", "Pixel layer", "Mask", "Brush", "Square", "Spray", "Bristle", "Stamp", "Eraser", "Bucket", "Eyedropper", "Line", "Rectangle", "Ellipse", "Pencil", "Blur", "Symmetry", "Grid", "Magnet", "Sun", "Bulb", "Camera", "Turntable", "Sphere", "Wireframe", "Undo", "Redo", "Save", "Open", "New file", "Export", "Import", "Picture", "Palette", "Plus", "Minus", "Close", "Check", "Down", "Right", "Up", "Left", "Drag", "Menu", "Settings", "Moon", "Search", "Home", "One view", "Four views", "Link", "Reset", "Dice", "Star", "Screenshot", "Keyboard", "Play", "Pause"]
+
+fn note(mut d: Demo, s: str) { if d.log.len() > 4000 { d.log = "" }; d.log.push(s); d.log.push("\n") }
+fn told(mut d: Demo, s: str, c: mesh.Change) { if c.start { note(mut d, "$s start") }; if c.live { note(mut d, "$s live") }; if c.done { note(mut d, "$s done") } }
+
+fn run(mut d: Demo, w: f32, h: f32) {
+    if d.scene == 1 { icons(mut d, w, h); return }
+    let all: mesh.Rect = mesh.rect(0.0, 0.0, w, h)
+    top_bar(mut d, all.cut_top(44.0))
+    tools(mut d, all.cut_left(72.0))
+    let side: mesh.Rect = all.cut_right(d.panel)
+    let bar: mesh.Rect = all.cut_right(1.0)
+    let back: mesh.Rect = all
+    // The view: the program draws there itself.
+    d.u.fill(back, d.u.t.screen)
+    let over: mesh.Rect = mesh.rect(back.x + back.w - 100.0, back.y + 8.0, 92.0, 28.0)
+    for i in 0..3u64 {
+        d.u.at(over.split(3, i, 4.0))
+        let _ = d.u.icon_button([mesh.ICON_HOME, mesh.ICON_ONE_VIEW, mesh.ICON_FOUR_VIEWS][i], ["Frame", "One view", "Four views"][i], kind: 3)
+    }
+    let a: mesh.Act = d.u.area("view", back)
+    if a.over || a.held { d.u.cursor = mesh.CURSOR_CROSS }
+    if a.begin && d.u.pointer.pressed == 1 { d.strokes += 1; note(mut d, "stroke") }
+    if a.click && d.u.pointer.released == 4 { d.u.open_context("view") }
+    view(mut d, back)
+    told(mut d, "panel", d.u.splitter("side", bar, mut d.panel, 200.0, 420.0, back: true))
+    panel(mut d, side)
+    if d.u.context_menu("view", [mesh.Item { name: "Duplicate", icon: mesh.ICON_DUPLICATE, keys: "Ctrl D" }, mesh.Item { name: "Mirror", icon: mesh.ICON_MIRROR }, mesh.Item { name: "Delete", icon: mesh.ICON_DELETE, keys: "Del", line: true }]) is .Some(i) { note(mut d, "context $i") }
+    if d.asked {
+        if d.u.ask("Replace the texture?", "The new size is smaller. Painted detail finer than one dot is lost.", ["Cancel", "Replace"]) is .Some(i) { note(mut d, "answer $i"); d.asked = false; d.u.toast("Texture replaced") }
+    }
+}
+fn top_bar(mut d: Demo, r: mesh.Rect) {
+    d.u.panel(r)
+    let b: mesh.Rect = r.inset2(8.0, 8.0)
+    let file: Vec<mesh.Item> = [
+        mesh.Item { name: "New", icon: mesh.ICON_NEW_FILE, keys: "Ctrl N" }, mesh.Item { name: "Open…", icon: mesh.ICON_OPEN, keys: "Ctrl O" }, mesh.Item { name: "Save", icon: mesh.ICON_SAVE, keys: "Ctrl S" },
+        mesh.Item { name: "Import model…", icon: mesh.ICON_IMPORT, line: true }, mesh.Item { name: "Export GLB…", icon: mesh.ICON_EXPORT, keys: "Ctrl E" }, mesh.Item { name: "Export OBJ…", off: true },
+        mesh.Item { name: "Night theme", icon: mesh.ICON_MOON, line: true, on: d.scene == 9 },
+    ]
+    for i in 0..3u64 {
+        let n: str = ["File", "Edit", "View"][i]
+        d.u.at(b.cut_left(44.0))
+        if d.u.menu(n, file) is .Some(k) { note(mut d, "$n $k"); if k == 4 { d.asked = true } }
+    }
+    let _ = b.cut_left(8.0)
+    d.u.text(b.cut_left(140.0), "crate_01.blood", color: d.u.t.dim)
+    d.u.at(b.cut_right(96.0))
+    if d.u.button("Export", icon: mesh.ICON_EXPORT, kind: 1) { note(mut d, "export"); d.asked = true }
+    let _ = b.cut_right(12.0)
+    d.u.at(b.cut_right(28.0)); let _ = d.u.icon_button(mesh.ICON_REDO, "Redo", keys: "Ctrl Y", off: true)
+    let _ = b.cut_right(4.0)
+    d.u.at(b.cut_right(28.0)); let _ = d.u.icon_button(mesh.ICON_UNDO, "Undo", keys: "Ctrl Z")
+    d.u.at(r.middle(440.0, 32.0))
+    if d.u.mode_tabs(["Model", "Texture", "Paint", "Preview"], [mesh.ICON_BOX, mesh.ICON_PIXEL_LAYER, mesh.ICON_BRUSH, mesh.ICON_SPHERE], mut d.mode) { let m: u64 = d.mode; note(mut d, "mode $m") }
+}
+fn tools(mut d: Demo, r: mesh.Rect) {
+    d.u.panel(r)
+    d.u.rule_down(r.x + r.w - 1.0, r.y, r.h, d.u.t.panel_edge)
+    d.u.column(r, name: "tools", pad: 6.0, top: 8.0, gap: 2.0)
+    let icons: [u32; 12] = [mesh.ICON_BRUSH, mesh.ICON_SQUARE_BRUSH, mesh.ICON_SPRAY, mesh.ICON_BRISTLE, mesh.ICON_STAMP, mesh.ICON_ERASER, mesh.ICON_BUCKET, mesh.ICON_EYEDROPPER, mesh.ICON_LINE, mesh.ICON_RECTANGLE, mesh.ICON_BLUR, mesh.ICON_SYMMETRY]
+    let names: [str; 12] = ["Brush", "Square", "Spray", "Bristle", "Stamp", "Eraser", "Fill", "Pick", "Line", "Rectangle", "Blur", "Symmetry"]
+    for i in 0..12u64 { if d.u.tool_button(icons[i], names[i], on: d.tool == i, keys: "$i", off: i == 11) { d.tool = i; note(mut d, "tool $i") } }
+    let _ = d.u.end_column()
+}
+fn view(mut d: Demo, r: mesh.Rect) {
+    let u: u32 = 0xd8dadc50
+    d.u.clip_to(r)
+    let m: mesh.V2 = r.center()
+    for i in 0..9u64 { let k: f32 = i.to_f32() * 60.0 - 240.0; d.u.line(mesh.v2(m.x + k * 1.2 - 200.0, m.y + 60.0 + k * 0.5), mesh.v2(m.x + k * 1.2 + 200.0, m.y + 60.0 + k * 0.5 - 180.0), 1.0, 0xffffff18) }
+    d.u.patch(mesh.v2(m.x, m.y - 130.0), mesh.v2(m.x + 130.0, m.y - 60.0), mesh.v2(m.x, m.y + 10.0), mesh.v2(m.x - 130.0, m.y - 60.0), 0xb0673fff)
+    d.u.patch(mesh.v2(m.x - 130.0, m.y - 60.0), mesh.v2(m.x, m.y + 10.0), mesh.v2(m.x, m.y + 160.0), mesh.v2(m.x - 130.0, m.y + 90.0), 0x7c4429ff)
+    d.u.patch(mesh.v2(m.x, m.y + 10.0), mesh.v2(m.x + 130.0, m.y - 60.0), mesh.v2(m.x + 130.0, m.y + 90.0), mesh.v2(m.x, m.y + 160.0), 0x93522fff)
+    d.u.dashes(mesh.v2(m.x - 130.0, m.y - 60.0), mesh.v2(m.x + 130.0, m.y - 60.0), 1.5, u, 6.0, 4.0)
+    d.u.polyline([mesh.v2(m.x, m.y - 130.0), mesh.v2(m.x + 130.0, m.y - 60.0), mesh.v2(m.x, m.y + 10.0), mesh.v2(m.x - 130.0, m.y - 60.0)], 2.0, 0xff5a70ff, true)
+    d.u.circle(d.u.pointer.pos, d.size * 0.5, 1.25, 0xffffffcc)
+    d.u.unclip()
+}
+fn panel(mut d: Demo, r: mesh.Rect) {
+    d.u.panel(r)
+    d.u.column(r, name: "side")
+    if d.u.heading("Brush") {
+        told(mut d, "size", d.u.slider("Size", mut d.size, lo: 1.0, hi: 256.0, reset: 24.0, step: 1.0, unit: " px", curve: 2.5))
+        told(mut d, "hard", d.u.slider("Hardness", mut d.hard, reset: 0.8, unit: "%", mul: 100.0))
+        told(mut d, "flow", d.u.slider("Flow", mut d.flow, reset: 1.0, unit: "%", mul: 100.0))
+        told(mut d, "space", d.u.slider("Spacing", mut d.space, reset: 0.12, unit: "%", mul: 100.0))
+        if d.u.segments("Shape", ["Round", "Square", "Slant"], mut d.shape) { note(mut d, "shape") }
+        if d.u.choice("Blend", ["Normal", "Multiply", "Screen", "Overlay", "Add", "Subtract", "Lighten", "Darken", "Soft light", "Hard light", "Difference", "Hue", "Saturation", "Color", "Value", "Dissolve", "Divide", "Height"], mut d.blend) { let b: u64 = d.blend; note(mut d, "blend $b") }
+    }
+    if d.u.heading("Material") {
+        told(mut d, "color", d.u.swatch("Color", mut d.color, PAL))
+        d.u.split(5)
+        for i in 0..5u64 { let on: bool = d.maps[i]; if d.u.button(["Col", "Rgh", "Met", "Bmp", "Glw"][i], on: on) { d.maps[i] = !on } }
+        told(mut d, "rough", d.u.slider("Roughness", mut d.rough))
+        told(mut d, "metal", d.u.slider("Metal", mut d.metal))
+        told(mut d, "bump", d.u.slider("Height", mut d.bump, lo: -1.0, hi: 1.0, reset: 0.0))
+    }
+    if d.u.heading("Layers") {
+        let rows: Vec<mesh.ListRow> = []
+        for i in 0..d.rows.len() { rows.push(mesh.ListRow { name: d.rows[i].clone(), image: if i == 4 { 0 } else { 20 + i.to_u32() % 3 }, icon: mesh.ICON_FILL_LAYER, shown: d.shown[i], sel: i == d.at, extra: if i % 2 == 0 { mesh.ICON_MASK } else { 0 }, extra_on: i == 0 }) }
+        let e: mesh.ListEvent = d.u.list("layers", rows)
+        if e.what == .Select { d.at = e.i }
+        if e.what == .Eye { d.shown[e.i] = !d.shown[e.i] }
+        if e.what == .Rename { d.rows[e.i] = e.name.clone() }
+        if e.what == .Move {
+            let n: str = d.rows.remove(e.i) catch { _ => "" }
+            d.rows.insert(e.to, n) catch { _ => () }
+            let s: bool = d.shown.remove(e.i) catch { _ => true }
+            d.shown.insert(e.to, s) catch { _ => () }
+            d.at = e.to
+            let (a, b): (u64, u64) = (e.i, e.to)
+            note(mut d, "row $a to $b")
+        }
+        d.u.split(4, 28.0)
+        for i in 0..4u64 { let _ = d.u.icon_button([mesh.ICON_PAINT_LAYER, mesh.ICON_FILL_LAYER, mesh.ICON_PICTURE_LAYER, mesh.ICON_PIXEL_LAYER][i], ["Add paint layer", "Add fill layer", "Add picture layer", "Add pixelize layer"][i]) }
+    }
+    if d.u.heading("Object") {
+        if d.u.text_field("Name", mut d.name) { note(mut d, "name") }
+        d.u.split(3)
+        told(mut d, "x", d.u.number("X", mut d.x)); told(mut d, "y", d.u.number("Y", mut d.y)); told(mut d, "z", d.u.number("Z", mut d.z))
+        if d.u.toggle("Snap to grid", mut d.snap) { note(mut d, "snap") }
+        if d.u.checkbox("Mirror across X", mut d.mirror) { note(mut d, "mirror") }
+        d.u.split(2, 28.0)
+        let _ = d.u.button("Reset", icon: mesh.ICON_RESET)
+        let _ = d.u.button("Delete", icon: mesh.ICON_DELETE, kind: 2)
+    }
+    if d.u.heading("Light") {
+        told(mut d, "light", d.u.direction("sun", mut d.light, 104.0, true))
+        let tiles: Vec<mesh.Tile> = []
+        for i in 0..4u64 { tiles.push(mesh.Tile { name: ["Studio", "Noon", "Dusk", "Arcade"][i].clone(), image: 20 + i.to_u32() % 3 }) }
+        if d.u.tiles("setups", tiles, d.tile, 56.0) is .Some(i) { d.tile = i; note(mut d, "tile $i") }
+        d.u.progress(0.4, "Baking")
+    }
+    let _ = d.u.end_column()
+}
+fn icons(mut d: Demo, w: f32, h: f32) {
+    let all: mesh.Rect = mesh.rect(0.0, 0.0, w, h)
+    d.u.panel(all)
+    let n: u64 = 12
+    for i in 0..mesh.ICONS.to_u64() {
+        let c: mesh.Rect = mesh.rect(16.0 + (i % n).to_f32() * 104.0, 12.0 + (i / n).to_f32() * 82.0, 100.0, 78.0)
+        d.u.fill(c, 0x00000008, round: 3.0)
+        d.u.icon(mesh.rect(c.x + 4.0, c.y + 4.0, 44.0, 50.0), i.to_u32() + 1, size: 40.0)
+        d.u.icon(mesh.rect(c.x + 52.0, c.y + 4.0, 22.0, 50.0), i.to_u32() + 1, size: 22.0)
+        d.u.icon(mesh.rect(c.x + 76.0, c.y + 4.0, 20.0, 50.0), i.to_u32() + 1, size: 18.0)
+        d.u.text(mesh.rect(c.x, c.y + 56.0, c.w, 18.0), NAMES[i], size: 12.0, align: 1)
+    }
+}
+
+@export("demo_new") pub fn demo_new(scene: u32, night: u32) -> u64 { let u: mesh.Ui = mesh.Ui.new(); u.theme(night == 1); for i in [0u64, 3, 9, 14, 17] { u.used_color(PAL[i]) }; std.hot.box_new<Demo>(Demo { u: move u, scene }) }
+@export("demo_font") pub fn demo_font(h: u64, medium: [u8], bold: [u8]) { std.hot.with_box_mut<Demo, ()>(h) { d => d.u.font(medium, bold) } }
+@export("demo_event") pub fn demo_event(h: u64, kind: u32, a: f32, b: f32, c: f32, key: u32) { std.hot.with_box_mut<Demo, ()>(h) { d => d.u.event(kind, a, b, c, key) } }
+/// 1 if another frame should follow.
+@export("demo_frame") pub fn demo_frame(h: u64, w: f32, hh: f32, dpr: f32, now: f64) -> u32 {
+    let d: Demo = std.hot.box_take<Demo>(h)
+    d.u.begin(w, hh, dpr, now)
+    run(mut d, w, hh)
+    let more: bool = d.u.end()
+    std.hot.box_put<Demo>(h, move d)
+    if more { 1 } else { 0 }
+}
+/// `o`: how many shapes, the letters' width and height, their new rows from and to, the cursor.
+@export("demo_info") pub fn demo_info(h: u64, mut o: [u32]) {
+    let d: Demo = std.hot.box_take<Demo>(h)
+    let v: [u32; 6] = [d.u.count().to_u32(), d.u.letters.w.to_u32(), d.u.letters.h.to_u32(), d.u.letters.lo.to_u32(), d.u.letters.hi.to_u32(), d.u.cursor]
+    for i in 0..std.num.min(o.len(), 6) { o[i] = v[i] }
+    std.hot.box_put<Demo>(h, move d)
+}
+@export("demo_take") pub fn demo_take(h: u64, mut o: [f32], mut px: [u8]) {
+    let d: Demo = std.hot.box_take<Demo>(h)
+    for i in 0..std.num.min(o.len(), d.u.out.len()) { o[i] = d.u.out[i] }
+    for i in 0..std.num.min(px.len(), d.u.letters.px.len()) { px[i] = d.u.letters.px[i] }
+    d.u.atlas_taken()
+    std.hot.box_put<Demo>(h, move d)
+}
+/// What happened since it was last asked, in lines. Gives how many bytes.
+@export("demo_log") pub fn demo_log(h: u64, mut o: [u8]) -> u32 {
+    let d: Demo = std.hot.box_take<Demo>(h)
+    let n: u64 = std.num.min(o.len(), d.log.len())
+    for i in 0..n { o[i] = d.log.byte(i) }
+    d.log = ""
+    std.hot.box_put<Demo>(h, move d)
+    n.to_u32()
+}

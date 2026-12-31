@@ -1,0 +1,242 @@
+namespace mesh
+// Letters, drawn from the font files at their real size in pixels, when they are first needed, into one gray picture.
+
+const FONT_FAST: u64 = 0x250
+const FONT_TOP: u64 = 4096
+
+/// A letter in the picture: its place there, and where it goes from the pen (`dx` right, `dy` down from the baseline), in pixels.
+@derive(Copy) pub struct Glyph { pub x: u32 = 0, pub y: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub dx: i32 = 0, pub dy: i32 = 0 }
+/// Letters of one size and weight. `at`: 1 + place in `Font.g`, for every character below `FONT_FAST` in four positions within a pixel.
+struct FontCut { size: u32, bold: bool, at: Vec<u32>, more: Map<u64, u32>, xh: f32, cap: f32 }
+/// `adv`, `gid`: width in ems and glyph number of every character below `FONT_FAST`.
+struct FontFace { id: text.font.FaceId, em: f32, adv: Vec<f32>, gid: Vec<u32>, xh: f32, cap: f32, digit: f32 }
+/// `px`: `w` times `h` gray dots. Rows `lo` until `hi` changed since they were last taken.
+pub struct Font {
+    pub w: u64 = 1024
+    pub h: u64 = 0
+    pub px: Vec<u8> = []
+    pub lo: u64 = 0
+    pub hi: u64 = 0
+    pub full: bool = false
+    priv store: text.font.Store = text.font.Store.new()
+    priv faces: Vec<FontFace> = []
+    priv cuts: Vec<FontCut> = []
+    priv last: u64 = 0
+    priv g: Vec<Glyph> = []
+    priv x: u64 = 1
+    priv y: u64 = 1
+    priv tall: u64 = 0
+    priv pen: FontPen = FontPen {}
+    priv scratch: text.font.Scratch = text.font.Scratch.new()
+    priv sums: Vec<f32> = []
+}
+
+/// Collects an outline as straight pieces, four numbers each.
+struct FontPen { l: Vec<f32> = [], x: f32 = 0.0, y: f32 = 0.0, sx: f32 = 0.0, sy: f32 = 0.0 }
+impl text.font.OutlineSink for FontPen {
+    fn move_to(mut sink: FontPen, x: f32, y: f32) { sink.x = x; sink.y = y; sink.sx = x; sink.sy = y }
+    fn line_to(mut sink: FontPen, x: f32, y: f32) { for v in [sink.x, sink.y, x, y] { sink.l.push(v) }; sink.x = x; sink.y = y }
+    fn quad_to(mut sink: FontPen, cx: f32, cy: f32, x: f32, y: f32) {
+        let x0: f32 = sink.x
+        let y0: f32 = sink.y
+        for i in 1..=6u64 {
+            let t: f32 = i.to_f32() / 6.0
+            let s: f32 = 1.0 - t
+            sink.line_to(s * s * x0 + 2.0 * s * t * cx + t * t * x, s * s * y0 + 2.0 * s * t * cy + t * t * y)
+        }
+    }
+    fn cubic_to(mut sink: FontPen, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        let x0: f32 = sink.x
+        let y0: f32 = sink.y
+        for i in 1..=8u64 {
+            let t: f32 = i.to_f32() / 8.0
+            let s: f32 = 1.0 - t
+            sink.line_to(s * s * s * x0 + 3.0 * s * s * t * c1x + 3.0 * s * t * t * c2x + t * t * t * x, s * s * s * y0 + 3.0 * s * s * t * c1y + 3.0 * s * t * t * c2y + t * t * t * y)
+        }
+    }
+    fn close(mut sink: FontPen) { let (x, y): (f32, f32) = (sink.sx, sink.sy); sink.line_to(x, y) }
+}
+
+/// Takes the two weights. A file it cannot read leaves the letters out, with their places kept.
+pub fn Font.load(mut f: Font, medium: [u8], bold: [u8]) {
+    f.store = text.font.Store.new()
+    f.faces = []
+    f.reset()
+    for i in 0..2u64 {
+        let id: Option<text.font.FaceId> = try f.store.insert(if i == 0 { medium.to_vec() } else { bold.to_vec() })
+        let .Some(n) = id else { return }
+        let .Some(face) = f.store.face(n) else { return }
+        let m: text.font.Face.Metrics = face.metrics()
+        let em: f32 = std.num.max(m.units_per_em, 1).to_f32()
+        let k: FontFace = FontFace { id: n, em, adv: [], gid: [], xh: m.x_height.to_f32() / em, cap: m.cap_height.to_f32() / em, digit: 0.0 }
+        for c in 0..FONT_FAST {
+            let g: text.font.GlyphId = face.glyph_id(c.to_u32()) ?? text.font.GlyphId.NOTDEF
+            k.gid.push(g.to_u32())
+            k.adv.push(face.advance_width(g).to_f32() / em)
+        }
+        for c in 48..58u64 { k.digit = std.f32.max(k.digit, k.adv[c]) }
+        f.faces.push(move k)
+    }
+}
+/// Forgets every letter, to start on an empty picture.
+pub fn Font.reset(mut f: Font) {
+    f.h = 512
+    f.px = Vec.filled(f.w * f.h, 0)
+    f.cuts = []
+    f.g = []
+    f.x = 1; f.y = 1; f.tall = 0; f.last = 0
+    f.lo = 0; f.hi = f.h; f.full = false
+}
+
+/// How far the pen moves for a character, in ems. `even`: digits all take the same room.
+@inline pub fn Font.step(f: Font, c: u32, bold: bool, even: bool) -> f32 {
+    let b: u64 = if bold { 1 } else { 0 }
+    if b >= f.faces.len() { return 0.55 }
+    if even && c >= 48 && c < 58 { return f.faces[b].digit }
+    if c < FONT_FAST { return f.faces[b].adv[c.to_u64()] }
+    let .Some(face) = f.store.face(f.faces[b].id) else { return 0.55 }
+    face.advance_width(face.glyph_id(c) ?? text.font.GlyphId.NOTDEF).to_f32() / f.faces[b].em
+}
+pub fn Font.width(f: Font, s: str, size: f32, bold: bool = false) -> f32 {
+    let w: f32 = 0.0
+    for ch in s.chars() { let c: u32 = ch; w += f.step(c, bold, false) }
+    w * size
+}
+/// The text, or as much of it as fits with an ellipsis behind.
+pub fn Font.fit(f: Font, s: str, size: f32, bold: bool, w: f32) -> str {
+    if f.width(s, size, bold) <= w + 0.01 { return s.clone() }
+    let o: str = ""
+    let at: f32 = f.step(0x2026, bold, false) * size
+    if !(at <= w) { return o }
+    for ch in s.chars() {
+        let c: u32 = ch
+        at += f.step(c, bold, false) * size
+        if at > w { break }
+        std.text.push_char(mut o, ch)
+    }
+    while o.ends_with(" ") { o = o[0..o.len() - 1].clone() }
+    o.push("…")
+    o
+}
+/// Height of an H and of an x, in ems.
+pub fn Font.heights(f: Font, bold: bool) -> (f32, f32) { let b: u64 = if bold { 1 } else { 0 }; if b < f.faces.len() { (f.faces[b].cap, f.faces[b].xh) } else { (0.7, 0.5) } }
+
+/// The letter at a size in pixels, `sub` quarters of a pixel to the right. None for blanks, and when the picture is full.
+pub fn Font.glyph(mut f: Font, c: u32, size: f32, bold: bool, sub: u32) -> Option<Glyph> {
+    let b: u64 = if bold { 1 } else { 0 }
+    if c <= 32 || b >= f.faces.len() || !(size >= 4.0 && size <= 200.0) { return .None }
+    let key: u32 = (size * 8.0 + 0.5).to_u32()
+    if f.last >= f.cuts.len() || f.cuts[f.last].size != key || f.cuts[f.last].bold != bold {
+        f.last = f.cuts.len()
+        for i in 0..f.cuts.len() { if f.cuts[i].size == key && f.cuts[i].bold == bold { f.last = i } }
+        if f.last == f.cuts.len() {
+            // Small letters get their two heights rounded to whole pixels, so that their tops are sharp.
+            let s: f32 = key.to_f32() / 8.0
+            let xh: f32 = f.faces[b].xh * s
+            let cap: f32 = f.faces[b].cap * s
+            let up: bool = s < 40.0 && xh > 1.0 && cap > xh + 1.0
+            f.cuts.push(FontCut { size: key, bold, at: Vec.filled(FONT_FAST * 4, 0), more: Map.new(), xh: if up { std.f32.round(xh) / xh } else { 1.0 }, cap: if up { (std.f32.round(cap) - std.f32.round(xh)) / (cap - xh) } else { 1.0 } })
+        }
+    }
+    let n: u64 = f.last
+    let q: u64 = c.to_u64() * 4 + (sub & 3).to_u64()
+    let at: u32 = if c < FONT_FAST { f.cuts[n].at[q] } else { f.cuts[n].more.lookup(q) ?? 0 }
+    if at == 0 {
+        if f.full { return .None }
+        let .Some(g) = f.draw(c, key.to_f32() / 8.0, b, (sub & 3).to_f32() / 4.0, f.cuts[n].xh, f.cuts[n].cap) else { return .None }
+        f.g.push(g)
+        at = f.g.len().to_u32()
+        if c < FONT_FAST { f.cuts[n].at[q] = at } else { f.cuts[n].more.insert(q, at) }
+    }
+    let g: Glyph = f.g[at.to_u64() - 1]
+    if g.w == 0 { .None } else { .Some(g) }
+}
+
+fn Font.draw(mut f: Font, c: u32, size: f32, b: u64, sub: f32, xs: f32, cs: f32) -> Option<Glyph> {
+    f.pen.l.clear()
+    let .Some(face) = f.store.face(f.faces[b].id) else { return .Some(Glyph {}) }
+    let id: text.font.GlyphId = face.glyph_id(c) ?? text.font.GlyphId.NOTDEF
+    face.outline_into(id, mut f.scratch, mut f.pen) catch { _ => f.pen.l.clear() }
+    if f.pen.l.len() < 8 { return .Some(Glyph {}) }
+    let k: f32 = size / f.faces[b].em
+    let xh: f32 = f.faces[b].xh * size
+    let x0: f32 = 1e9
+    let y0: f32 = 1e9
+    let x1: f32 = -1e9
+    let y1: f32 = -1e9
+    for i in 0..f.pen.l.len() / 2 {
+        let x: f32 = f.pen.l[i * 2] * k + sub
+        let y: f32 = f.pen.l[i * 2 + 1] * k
+        y = if y <= 0.0 { y } else if y < xh { y * xs } else { xh * xs + (y - xh) * cs }
+        f.pen.l[i * 2] = x
+        f.pen.l[i * 2 + 1] = -y
+        x0 = std.f32.min(x0, x); x1 = std.f32.max(x1, x); y0 = std.f32.min(y0, -y); y1 = std.f32.max(y1, -y)
+    }
+    let ox: f32 = std.f32.floor(x0)
+    let oy: f32 = std.f32.floor(y0)
+    let w: u64 = (std.f32.ceil(x1) - ox).to_u64() + 1
+    let h: u64 = (std.f32.ceil(y1) - oy).to_u64() + 1
+    if w > 400 || h > 400 { return .Some(Glyph {}) }
+    // Rows of letters, each as tall as its tallest.
+    if f.x + w + 1 > f.w { f.x = 1; f.y += f.tall + 1; f.tall = 0 }
+    while f.y + h + 1 > f.h {
+        if f.h >= FONT_TOP { f.full = true; return .None }
+        f.px.resize_u8(f.w * f.h * 2, 0)
+        f.h *= 2
+        f.lo = 0; f.hi = f.h
+    }
+    f.sums.clear()
+    for _ in 0..(w + 2) * h { f.sums.push(0.0) }
+    for i in 0..f.pen.l.len() / 4 { font_edge(mut f.sums, w + 2, h, f.pen.l[i * 4] - ox, f.pen.l[i * 4 + 1] - oy, f.pen.l[i * 4 + 2] - ox, f.pen.l[i * 4 + 3] - oy) }
+    for y in 0..h {
+        let s: f32 = 0.0
+        for x in 0..w {
+            s += f.sums[y * (w + 2) + x]
+            f.px[(f.y + y) * f.w + f.x + x] = (std.f32.min(std.f32.abs(s), 1.0) * 255.0 + 0.5).to_u8()
+        }
+    }
+    if f.lo >= f.hi { f.lo = f.y; f.hi = f.y + h } else { f.lo = std.num.min(f.lo, f.y); f.hi = std.num.max(f.hi, f.y + h) }
+    let g: Glyph = Glyph { x: f.x.to_u32(), y: f.y.to_u32(), w: w.to_u32(), h: h.to_u32(), dx: ox.to_i32(), dy: oy.to_i32() }
+    f.x += w + 1
+    f.tall = std.num.max(f.tall, h)
+    .Some(g)
+}
+
+/// Adds the area an edge covers to its right, as changes along each row: their running sum is the coverage.
+fn font_edge(mut a: Vec<f32>, w: u64, h: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let dir: f32 = if ay < by { 1.0 } else { -1.0 }
+    let (x, y, xe, ye): (f32, f32, f32, f32) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope: f32 = (xe - x) / (ye - y)
+    for r in y.to_u64()..std.num.min(h, std.f32.ceil(ye).to_u64()) {
+        let dy: f32 = std.f32.min((r + 1).to_f32(), ye) - std.f32.max(r.to_f32(), y)
+        let next: f32 = x + slope * dy
+        let d: f32 = dy * dir
+        let l: f32 = std.f32.max(std.f32.min(x, next), 0.0)
+        let e: f32 = std.f32.max(std.f32.max(x, next), 0.0)
+        let li: u64 = std.num.min(l.to_u64(), w - 2)
+        let ei: u64 = std.num.min(std.f32.ceil(e).to_u64(), w - 1)
+        let o: u64 = r * w
+        let lf: f32 = l - li.to_f32()
+        if ei <= li + 1 {
+            let m: f32 = 0.5 * (l + e) - li.to_f32()
+            a[o + li] += d - d * m
+            a[o + li + 1] += d * m
+        } else {
+            let s: f32 = 1.0 / (e - l)
+            let a0: f32 = 0.5 * s * (1.0 - lf) * (1.0 - lf)
+            let ef: f32 = e - ei.to_f32() + 1.0
+            let am: f32 = 0.5 * s * ef * ef
+            a[o + li] += d * a0
+            if ei == li + 2 { a[o + li + 1] += d * (1.0 - a0 - am) }
+            else {
+                let a1: f32 = s * (1.5 - lf)
+                a[o + li + 1] += d * (a1 - a0)
+                for i in li + 2..ei - 1 { a[o + i] += d * s }
+                a[o + ei - 1] += d * (1.0 - a1 - (ei - li - 3).to_f32() * s - am)
+            }
+            a[o + ei] += d * am
+        }
+        x = next
+    }
+}
