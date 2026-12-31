@@ -1,0 +1,40 @@
+namespace mesh
+test "the built-in palettes are full and without doubles" {
+    assert palettes().len() == palette_count()
+    let seen: Set<str> = Set.new()
+    for i in 0..palette_count() {
+        let p: Palette = palette_at(i)
+        assert !p.name.is_empty() && seen.insert(p.name.clone())
+        if i == PAL_15BIT { assert p.c.len() == 0; continue }
+        assert p.c.len() >= 8 && (p.c.len() <= 64 || i == PAL_WEB)
+        for a in 0..p.c.len() { for b in a + 1..p.c.len() { assert p.c[a] != p.c[b] } }
+    }
+    assert palette_at(9999).c.len() == 0
+}
+test "palette files read back" {
+    let p: Palette = palette_at(7)
+    let .Some(q) = Palette.read(std.bytes.of_str(p.write_hex()), "again") else { assert false; return }
+    assert q.c == p.c && q.name == "again"
+    let gpl: str = "GIMP Palette\r\nName: Two\r\nColumns: 2\r\n#\r\n  0  10 255\tBlue\r\n200 0 1\r\n"
+    let .Some(g) = Palette.read(std.bytes.of_str(gpl), "x") else { assert false; return }
+    assert g.c == [[0u8, 10, 255], [200, 0, 1]] && g.name == "Two"
+    let .Some(j) = Palette.read(std.bytes.of_str("JASC-PAL\n0100\n2\n1 2 3\n255 254 253\n"), "x") else { assert false; return }
+    assert j.c == [[1u8, 2, 3], [255, 254, 253]]
+}
+test "a picture gives its colors" {
+    let px: Vec<u8> = []
+    for i in 0..60u8 { px.push(i * 4); px.push(200); px.push(9); px.push(255) }
+    let .Ok(png) = try image.png_encode(image.Image { w: 10, h: 6, pixels: px }) else { assert false; return }
+    let .Some(p) = Palette.read(png, "pic") else { assert false; return }
+    assert p.c.len() == 60 && p.name == "pic" && p.c.contains([236, 200, 9])
+}
+test "what is no palette is turned down" {
+    for s in ["", "hello", "\n\n", "12345", "GIMP Palette\n", "JASC-PAL", "JASC-PAL\n0100\n1\n999 1 1\n", "#\n", "ff00zz\n", "é"] { assert Palette.read(std.bytes.of_str(s), "x").is_none() }
+    assert Palette.read([255u8, 0, 137, 80], "x").is_none()
+    let s: u32 = 5
+    for n in 0..200u64 {
+        let b: Vec<u8> = []
+        for _ in 0..n { s = s.wrapping_mul(1664525).wrapping_add(1013904223); b.push((s >> 20).to_u8()) }
+        let _ = Palette.read(b, "x")
+    }
+}
