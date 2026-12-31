@@ -8,7 +8,7 @@ export class Person {
   static async make(w = 1440, h = 900, dpr = 1) {
     const p = new Person(); p.gpu = globalThis.__gpu ??= create([]); const a = await p.gpu.requestAdapter(); p.device = await a.requestDevice({ requiredLimits: { maxTextureDimension2D: a.limits.maxTextureDimension2D } }); p.faults = [];
     p.device.addEventListener('uncapturederror', (e) => { p.faults.push(e.error.message); }); Object.assign(p, { w, h, dpr, now: 2000, x: 0, y: 0, files: [], wants: [] });
-    p.desk = await Desk.make(p.device, async (n) => readFileSync(root + 'web/' + n), 'rgba8unorm'); p.resize(w, h, dpr);
+    p.desk = await Desk.make(p.device, async (n) => readFileSync(n === 'mesh.wasm' && process.env.WASM || root + 'web/' + n), 'rgba8unorm'); p.resize(w, h, dpr);
     p.desk.errand = (kind, about, name, bytes) => { if (kind === 1 || kind === 4) p.files.push({ name, bytes }); else if (kind === 2) p.wants.push({ about, name }); }; return p;
   }
   resize(w, h, dpr = this.dpr) { Object.assign(this, { w, h, dpr }); this.target?.destroy(); this.target = this.device.createTexture({ size: [Math.round(w * dpr), Math.round(h * dpr)], format: 'rgba8unorm', usage: 17 }); this.view = this.target.createView(); }

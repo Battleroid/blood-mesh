@@ -692,6 +692,8 @@ pub fn App.picked_panel(mut a: App) {
     if c.done { a.end_shape("Measure") }
     if a.kind == OBJECTS {
         a.buttons([ACT_DUPLICATE, ACT_JOIN, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_GROUND, ACT_MIDDLE, ACT_GRID, ACT_OUT, ACT_WELD, ACT_DELETE], [ICON_DUPLICATE, ICON_JOIN, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_DOWN, ICON_HOME, ICON_GRID, ICON_FLIP, ICON_WELD, ICON_DELETE])
+        // A step may have taken the object away.
+        if a.kind != OBJECTS || i >= a.m.objs.len() { return }
         let m: u64 = a.m.objs[i].mirror.to_u64()
         let was: Model = Model {}
         if a.u.choice("Mirror", ["Off", "Across X", "Across Y", "Across Z"], mut m) { was = a.m.clone(); for o in mut a.m.objs { if o.sel { o.mirror = m.to_u8() } }; a.did_shape("Mirror", was) }

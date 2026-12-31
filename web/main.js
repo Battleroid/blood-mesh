@@ -4,7 +4,7 @@ import { CURSORS, listen } from './ui.js';
 
 const canvas = document.querySelector('canvas'), note = document.querySelector('#note');
 const say = (text) => { note.textContent = text; note.hidden = false; canvas.hidden = true; };
-const PROJECT = 1, PICTURE = 3, ANYTHING = 7, RESTORE = 8;
+const PROJECT = 1, PICTURE = 3, ANYTHING = 7, RESTORE = 8, HABITS = 9;
 
 // ---------- The kept copy ----------
 const store = (mode, f) => new Promise((ok, no) => {
@@ -48,6 +48,7 @@ async function start() {
     else if (kind === 2) { const i = document.createElement('input'); i.type = 'file'; i.accept = name; i.onchange = () => { if (i.files[0]) { if (about === PROJECT) handle = null; read(about, i.files[0]); } }; i.click(); }
     else if (kind === 3) keep(bytes).catch((e) => console.warn('not kept', e));
     else if (kind === 5) picture(desk, name);
+    else if (kind === 6) try { localStorage.setItem('blood-mesh window', new TextDecoder().decode(bytes)); } catch { /* a browser that keeps nothing */ }
   };
   desk.copy = (text) => navigator.clipboard?.writeText(text);
   function frame(now) {
@@ -59,6 +60,7 @@ async function start() {
   addEventListener('dragover', (e) => e.preventDefault());
   addEventListener('drop', (e) => { e.preventDefault(); for (const f of e.dataTransfer.files) read(ANYTHING, f); });
   addEventListener('paste', (e) => { for (const f of e.clipboardData?.files ?? []) if (f.type.startsWith('image/')) read(PICTURE, f); });
+  const habits = (() => { try { return localStorage.getItem('blood-mesh window'); } catch { return null; } })(); if (habits) desk.file(HABITS, 'window', new TextEncoder().encode(habits));
   const old = await kept(); if (old?.length) { desk.kept = old; desk.file(RESTORE, 'project.bmesh', old); }
   canvas.focus(); wake(); window.desk = desk;
 }

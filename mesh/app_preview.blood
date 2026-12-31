@@ -10,7 +10,7 @@ pub fn App.shows(mut a: App, r: Rect) {
         let show: u8 = if i == 9 { SHOW_SHEET } else { i.to_u8() }
         let c: Rect = a.u.row(30.0)
         a.u.at(c)
-        if a.u.button(if i == 9 { "All maps" } else { SHOW_NAMES[i] }, icon: VIEW_ICONS[i], on: a.show == show) { a.show = show }
+        if a.u.button(if i == 9 { "All maps" } else { SHOW_NAMES[i] }, icon: VIEW_ICONS[i], left: true, on: a.show == show) { a.show = show }
     }
     let _ = a.u.end_column()
 }

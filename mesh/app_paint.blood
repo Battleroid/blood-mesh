@@ -239,6 +239,7 @@ pub fn App.flat_view(mut a: App, r: Rect) {
     a.u.fill(r, a.u.t.screen)
     a.u.clip_to(r)
     a.u.at(rect(r.x + 8.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_HOME, "Whole texture", kind: 3) { a.flat.zoom = std.f32.min(r.w, r.h) * 0.92 / side; a.flat.at = v2(0.5, 0.5) }
+    a.u.at(rect(r.x + 38.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_MIRROR, "Swap texture and model", kind: 3, keys: "N") { a.swapped = !a.swapped }
     let act: Act = a.u.area("flat", r)
     let at: V2 = a.u.pointer.pos
     if act.over && a.u.pointer.wheel.y != 0.0 {

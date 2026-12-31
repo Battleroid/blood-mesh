@@ -65,6 +65,12 @@ pub fn App.bag(mut a: App, mut b: Bag) {
     a.stand.k.bag(mut b)
     a.ports[0].cam.bag(mut b, "camera")
 }
+/// How the person likes the window, for the next visit. It belongs to the browser and not to a project.
+pub fn App.habit(mut a: App, mut b: Bag) {
+    b.inside("window")
+    b.flag("night", mut a.night); b.flag("swapped", mut a.swapped); b.num("side_w", mut a.side_w); b.num("apart", mut a.apart); b.flag("four", mut a.four); b.flag("same_light", mut a.same_light)
+}
+pub fn App.habit_text(mut a: App) -> str { let b: Bag = Bag {}; a.habit(mut b); b.text.clone() }
 /// Everything, as a file.
 pub fn App.project(mut a: App) -> Vec<u8> {
     let o: Vec<u8> = std.bytes.of_str(PROJECT)
@@ -115,6 +121,7 @@ pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     let base: str = name[..dot].clone()
     let what: u32 = about
     if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
+    if what == FOR_HABITS { let b: Bag = Bag.of(std.text.from_utf8_lossy(bytes)); a.habit(mut b); a.side_w = std.f32.clamp(a.side_w, 240.0, 460.0); a.apart = std.f32.clamp(a.apart, 0.0, 8000.0); a.habits = a.habit_text(); return }
     if what == FOR_PROJECT || what == FOR_RESTORE {
         a.load(bytes) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project() }) } else { a.saved = false }

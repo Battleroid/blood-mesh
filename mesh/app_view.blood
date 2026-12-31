@@ -337,15 +337,16 @@ pub fn App.build(mut a: App, dpr: f32) {
         if a.mode == MODEL { k = Shot { show: a.work, filter: a.stand.k.filter, tint: [255, 138, 40] }; if a.work == SHOW_ALL { k.shadows = true } }
         else if a.mode == PREVIEW { k.show = a.show }
         else { k = Shot { show: a.show, filter: 2, alpha: a.stand.k.alpha, two_sided: a.stand.k.two_sided, glow: a.stand.k.glow, normal: a.stand.k.normal } }
-        let l: Lights = a.stand.l
+        let l: Lights = a.light()
         if a.mode != PREVIEW { l.floor = 0; l.back = 0; l.back_top = [70, 73, 79]; l.back_low = [44, 46, 50] }
         a.out.shot.append_move(k.pack(p.eyes(), l, st, w, h, dpr, a.s.side, (a.now / 1000.0).to_f32()))
         for n in [i.to_u32(), w.to_u32(), h.to_u32(), from.to_u32(), (a.out.line.len() / 16 - from).to_u32()] { a.out.shots.push(n) }
     }
     if a.new_sky > 0 && a.lit() {
-        let wide: u32 = if a.new_sky == 1 { 128 } else if a.stand.l.picture != 0 { 512 } else { 256 }
-        let photo: Option<Sphere> = if a.stand.l.picture != 0 && a.sky.len() > 0 { .Some(a.sky[0].clone()) } else { .None }
-        a.out.sky = a.stand.l.env(photo, wide)
+        let l: Lights = a.light()
+        let wide: u32 = if a.new_sky == 1 { 128 } else if l.picture != 0 { 512 } else { 256 }
+        let photo: Option<Sphere> = if l.picture != 0 && a.sky.len() > 0 { .Some(a.sky[0].clone()) } else { .None }
+        a.out.sky = l.env(photo, wide)
         a.out.sky_w = wide
         a.new_sky = 0
     }

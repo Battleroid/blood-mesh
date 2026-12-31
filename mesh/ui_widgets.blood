@@ -117,7 +117,7 @@ fn ui_overlays(mut u: Ui) {
 
 // ---------- Buttons ----------
 /// `kind`: 0 plain, 1 the one that matters, 2 takes something away. `off`: cannot be pressed now. `on`: held down.
-pub struct Button { pub icon: u32 = 0, pub kind: u32 = 0, pub off: bool = false, pub on: bool = false, pub tip: str = "", pub keys: str = "" }
+pub struct Button { pub icon: u32 = 0, pub kind: u32 = 0, pub off: bool = false, pub on: bool = false, pub tip: str = "", pub keys: str = "", pub left: bool = false }
 pub fn Ui.button(mut u: Ui, name: str, o: Button = Button {}) -> bool {
     let r: Rect = u.next(28.0)
     let id: u64 = u.id(name)
@@ -126,7 +126,7 @@ pub fn Ui.button(mut u: Ui, name: str, o: Button = Button {}) -> bool {
     if o.off { u.fill(r, faded(u.t.knob_low, 0.5), round: 3.0, edge: faded(u.t.knob_edge, 0.45)) } else { ui_knob(mut u, r, a, lit) }
     let c: u32 = if o.off { u.t.off } else if lit { u.t.on_accent } else if o.kind == 2 { u.t.mark } else { u.t.text }
     let w: f32 = u.measure(name, bold: o.kind == 1) + (if o.icon > 0 { 22.0 } else { 0.0 })
-    let t: Rect = r.middle(std.f32.min(w, std.f32.max(r.w - 12.0, 0.0)), r.h)
+    let t: Rect = if o.left { r.inset2(9.0, 0.0) } else { r.middle(std.f32.min(w, std.f32.max(r.w - 12.0, 0.0)), r.h) }
     if o.icon > 0 { let i: Rect = t.cut_left(18.0); i.x -= 1.0; u.icon(i, o.icon, color: c, size: 17.0); let _ = t.cut_left(4.0) }
     u.text(t, name, bold: o.kind == 1, color: c)
     ui_ring(mut u, r, a)

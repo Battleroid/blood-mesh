@@ -24,7 +24,7 @@ pub const POINTS: u8 = 3
 /// One step back. Every part that is there changes places with what is current, and so becomes the step forward.
 pub struct Step { pub name: str = "", pub shape: Vec<Model> = [], pub head: Vec<Head> = [], pub patch: Vec<Patch> = [], pub kept: Vec<Kept> = [], pub stand: Vec<Stand> = [], pub auto_places: bool = true, pub layer: u32 = 0 }
 
-/// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view.
+/// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view, 6 keep `bytes` as how the person likes the window.
 pub struct Errand { pub kind: u32, pub about: u32 = 0, pub name: str = "", pub bytes: Vec<u8> = [] }
 pub struct Upload { pub id: u32, pub w: u32, pub h: u32, pub px: Vec<u8> }
 
@@ -37,6 +37,7 @@ pub const FOR_PALETTE: u32 = 5
 pub const FOR_STAMP: u32 = 6
 pub const FOR_ANYTHING: u32 = 7
 pub const FOR_RESTORE: u32 = 8
+pub const FOR_HABITS: u32 = 9
 
 /// What the mouse is in the middle of. `what`: see `DO_*`. `shape`: as it was before.
 pub struct Grip {
@@ -116,6 +117,11 @@ pub struct App {
     pub stage: Stage = Stage {}
     pub flat: Flat2 = Flat2 {}
     pub apart: f32 = 0.0
+    /// While texturing, the model is on the left and the flat texture on the right.
+    pub swapped: bool = false
+    /// Texture and Paint are lit like Preview, and not by plain studio light.
+    pub same_light: bool = false
+    pub habits: str = ""
     /// How much of its height the first view is wide, 1 at the most.
     pub narrow: f32 = 0.0
     pub side_w: f32 = 288.0
@@ -324,14 +330,17 @@ pub fn App.frame(mut a: App, w: f32, h: f32, dpr: f32, now: f64) -> bool {
     if a.mode != MODEL || a.work == SHOW_CHECKS || a.work == SHOW_ALL || a.work == SHOW_COLOR { if a.grip.what == 0 || a.grip.what == DO_ORBIT || a.grip.what == DO_PAN { a.settle() } }
     if a.turn.len() > 0 { let (c, there): (Camera, bool) = a.turn[0].step(dt); a.ports[0].cam = c; if there { a.turn.clear() } else { more = true } }
     if a.spin && a.mode == PREVIEW { a.ports[0].cam.yaw += dt * 0.6; more = true }
-    if a.stand.l.flicker > 0.0 && a.lit() { more = true }
+    if a.light().flicker > 0.0 && a.lit() { more = true }
     if !a.s.work(90000) { more = true }
     if !a.s.bake(12000) { more = true }
     if a.make_thumbs() { more = true }
     if a.changes != a.kept_at { more = true; if now - a.quiet > 1200.0 && a.grip.what == 0 { a.kept_at = a.changes; a.errands.push(Errand { kind: 3, bytes: a.project() }) } }
+    if a.grip.what == 0 && a.u.pointer.buttons == 0 { let t: str = a.habit_text(); if t != a.habits { a.habits = t.clone(); a.errands.push(Errand { kind: 6, bytes: std.bytes.of_str(t) }) } }
     a.build(dpr)
     more
 }
+/// The light in use: plain studio light for work, unless it should be the preview's.
+pub fn App.light(a: App) -> Lights { if a.mode == PREVIEW || a.same_light { a.stand.l } else { lights_at(0) } }
 /// Shows the finished material in the light.
 pub fn App.lit(a: App) -> bool { a.mode != MODEL || a.work == SHOW_ALL }
 
@@ -346,8 +355,7 @@ pub fn App.layout(mut a: App, whole: Rect) {
         if a.apart <= 0.0 { a.apart = std.f32.round(all.w * 0.5) }
         let left: Rect = all.cut_left(std.f32.clamp(a.apart, 120.0, std.f32.max(all.w - 120.0, 120.0)))
         let mid: Rect = all.cut_left(1.0)
-        a.flat_view(left)
-        a.views(all)
+        if a.swapped { a.views(left); a.flat_view(all) } else { a.flat_view(left); a.views(all) }
         let _ = a.u.splitter("apart", mid, mut a.apart, 120.0, std.f32.max(left.w + all.w - 120.0, 121.0))
     } else { a.views(all) }
     let _ = a.u.splitter("side", bar, mut a.side_w, 240.0, 460.0, back: true)
@@ -377,9 +385,9 @@ pub fn App.top_bar(mut a: App, r: Rect) {
     a.u.at(b.cut_left(44.0))
     let view: Vec<Item> = [
         Item { name: "Whole model", icon: ICON_HOME, keys: "H" }, Item { name: "Four views", icon: ICON_FOUR_VIEWS, keys: "Q", on: a.four }, Item { name: "No perspective", keys: "P", on: a.ports[0].cam.flat },
-        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
+        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Swap texture and model", icon: ICON_MIRROR, keys: "N", on: a.swapped }, Item { name: "Preview's light while painting", icon: ICON_SUN, on: a.same_light }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
     ]
-    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.night = !a.night }, _ => { a.asking = 3 } } }
+    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.swapped = !a.swapped }, 5 => { a.same_light = !a.same_light; a.new_sky = 2 }, 6 => { a.night = !a.night }, _ => { a.asking = 3 } } }
     let _ = b.cut_left(8.0)
     a.u.at(b.cut_right(96.0))
     if a.u.button("Export", icon: ICON_EXPORT, kind: 1, keys: "Ctrl E", tip: "Export GLB") { a.export(0) }
@@ -402,6 +410,7 @@ pub fn App.go(mut a: App, mode: u64) {
     if a.mode == MODEL && mode == TEXTURE { a.brush.stuff.on = 1; if a.brush.size > 4.0 { a.brush.size = 1.0 }; a.brush.hard = 1.0 }
     if mode == PAINTING && a.mode != PAINTING { if a.brush.size < 6.0 { a.brush.size = std.f32.max(a.s.side.to_f32() / 12.0, 4.0) }; if a.mode == MODEL || a.brush.stuff.on == 1 { a.brush.stuff.on = 7 } }
     if mode == TEXTURE && a.pen > 6 { a.pen = 1 }
+    if a.mode == PREVIEW || mode == PREVIEW || a.mode == MODEL { if !a.stand.l.same_env(lights_at(0)) { a.new_sky = 2 } }
     a.mode = mode
     a.pen = if mode == TEXTURE { 1 } else { 0 }
     a.show = 0
@@ -421,11 +430,11 @@ pub fn App.dialogs(mut a: App) {
     }
 }
 
-const HELP: [(str, str); 20] = [
+const HELP: [(str, str); 21] = [
     ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube"),
     ("Pick more", "Shift and click"), ("Pick a box", "Shift and drag beside the model"), ("Objects, faces, edges, points", "1  2  3  4"), ("Snap to grid", "G"), ("Without snapping", "Hold Ctrl"),
     ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife", "C  K"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
-    ("Model, texture, paint, preview", "F1  F2  F3  F4"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Save, export", "Ctrl S, Ctrl E"),
+    ("Model, texture, paint, preview", "F1  F2  F3  F4"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Swap texture and model", "N"), ("Save, export", "Ctrl S, Ctrl E"),
 ]
 pub fn App.help(mut a: App) {
     let r: Rect = a.u.dialog("Keys and mouse", 520.0, 24.0 * HELP.len().to_f32() + 104.0)
@@ -450,5 +459,6 @@ pub fn App.keys(mut a: App) {
     if a.u.use_key(81) { a.four = !a.four }
     if a.u.use_key(80) { a.ports[0].cam.flat = !a.ports[0].cam.flat }
     if a.u.use_key(90) { a.wire = !a.wire }
+    if a.u.use_key(78) && a.mode == TEXTURE { a.swapped = !a.swapped }
     if a.mode == MODEL { a.model_keys() } else if a.mode != PREVIEW { a.paint_keys() }
 }
