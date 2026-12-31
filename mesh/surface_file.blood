@@ -1,0 +1,405 @@
+namespace mesh
+// The shape and the surface as bytes, for saving. A file is a row of chunks: four letters, a length, and what is in it.
+// Readers skip chunks they don't know, and take what they expect for numbers that an older file doesn't have. So new things go at the end of a chunk or into new ones.
+
+priv const SFILE_VERSION: u32 = 1
+/// No file may unpack to more than this.
+priv const SFILE_MOST: u64 = 1 << 30
+priv const SFILE_LAYERS: u64 = 1024
+
+// ---- Writing ----
+
+priv fn sfile_int(mut o: Vec<u8>, x: u32) { for k in 0..4u32 { o.push((x >> (k * 8)).to_u8()) } }
+priv fn sfile_real(mut o: Vec<u8>, x: f32) { sfile_int(mut o, if std.f32.is_finite(x) { x.to_bits() } else { 0 }) }
+priv fn sfile_flag(mut o: Vec<u8>, x: bool) { o.push(if x { 1 } else { 0 }) }
+priv fn sfile_text(mut o: Vec<u8>, s: str) { let b: Vec<u8> = std.bytes.of_str(s); sfile_int(mut o, b.len().to_u32()); o.push_bytes(b) }
+priv fn sfile_at(mut o: Vec<u8>, p: V3) { sfile_real(mut o, p.x); sfile_real(mut o, p.y); sfile_real(mut o, p.z) }
+/// Its length, then the bytes, packed if that makes them fewer. Few dots of a plane differ, so the quickest way of packing does nearly as well as the best.
+priv fn sfile_pack(mut o: Vec<u8>, b: [u8]) {
+    let p: Vec<u8> = std.compress.deflate.deflate_level(b, 1)
+    let small: bool = p.len() < b.len()
+    sfile_int(mut o, b.len().to_u32())
+    sfile_flag(mut o, small)
+    sfile_int(mut o, (if small { p.len() } else { b.len() }).to_u32())
+    if small { o.push_bytes(p) } else { o.push_bytes(b) }
+}
+priv fn sfile_chunk(mut o: Vec<u8>, tag: str, b: [u8]) { o.push_bytes(std.bytes.of_str(tag)); sfile_int(mut o, b.len().to_u32()); o.push_bytes(b) }
+priv fn sfile_stuff(mut o: Vec<u8>, a: Stuff) {
+    sfile_int(mut o, a.on)
+    for x in [a.color[0], a.color[1], a.color[2], a.rough, a.metal, a.spec, a.bump, a.nx, a.ny, a.glow[0], a.glow[1], a.glow[2], a.shade, a.clear] { o.push(x) }
+}
+priv fn sfile_tune(mut o: Vec<u8>, t: Tune) {
+    for x in [t.size, t.palette, t.colors] { sfile_int(mut o, x) }
+    o.push(t.dither)
+    for x in [t.strength, t.spread, t.exposure, t.bright, t.contrast, t.saturation, t.hue, t.tinted, t.blur, t.sharp] { sfile_real(mut o, x) }
+    for x in t.tint { o.push(x) }
+    sfile_flag(mut o, t.seamless)
+}
+priv fn sfile_place(mut o: Vec<u8>, p: Place) {
+    o.push(p.mode)
+    o.push(p.axis)
+    sfile_flag(mut o, p.flip)
+    sfile_flag(mut o, p.tile)
+    for x in [p.size, p.at.x, p.at.y, p.turn, p.eye.x, p.eye.y, p.eye.z] { sfile_real(mut o, x) }
+    for x in p.cam.m { sfile_real(mut o, x) }
+}
+priv fn sfile_auto(mut o: Vec<u8>, a: Auto) {
+    o.push(a.kind)
+    o.push(a.pattern)
+    sfile_flag(mut o, a.flip)
+    for x in [a.amount, a.soft, a.rough, a.scale] { sfile_real(mut o, x) }
+    sfile_int(mut o, a.seed)
+}
+/// Adds the whole surface to `out`: layers with their paint and masks, pictures as they came, palettes. The finished maps are made again after reading.
+pub fn Surface.write(s: Surface, mut out: Vec<u8>) {
+    out.push_bytes(std.bytes.of_str("BMSF"))
+    sfile_int(mut out, SFILE_VERSION)
+    let b: Vec<u8> = []
+    sfile_int(mut b, s.side)
+    sfile_real(mut b, s.relief)
+    sfile_flag(mut b, s.shaded)
+    sfile_flag(mut b, s.floor)
+    sfile_int(mut b, s.last)
+    sfile_stuff(mut b, s.base)
+    sfile_chunk(mut out, "HEAD", b)
+    for p in s.own {
+        b.clear()
+        sfile_text(mut b, p.name)
+        sfile_int(mut b, p.c.len().to_u32())
+        for c in p.c { for x in c { b.push(x) } }
+        sfile_chunk(mut out, "PALT", b)
+    }
+    for p in s.pictures {
+        b.clear()
+        sfile_int(mut b, p.id)
+        sfile_text(mut b, p.name)
+        sfile_int(mut b, p.w)
+        sfile_int(mut b, p.h)
+        sfile_pack(mut b, p.px)
+        sfile_chunk(mut out, "PICT", b)
+    }
+    for l in s.layers {
+        b.clear()
+        sfile_int(mut b, l.id)
+        sfile_text(mut b, l.name)
+        for x in [l.kind, l.blend, l.pattern, if l.on { 1 } else { 0 }] { b.push(x) }
+        for x in [l.opacity, l.scale, l.balance, l.crisp, l.relief, l.bumpy, l.roughly, l.even] { sfile_real(mut b, x) }
+        sfile_int(mut b, l.seed)
+        sfile_int(mut b, l.picture)
+        sfile_stuff(mut b, l.a)
+        sfile_stuff(mut b, l.b)
+        sfile_place(mut b, l.place)
+        sfile_tune(mut b, l.tune)
+        sfile_auto(mut b, l.auto)
+        sfile_chunk(mut out, "LAYR", b)
+        // The planes that belong to the layer just before.
+        for k in 0..=BRUSH_MASK {
+            let p: [u8] = brush_plane(l, k)
+            if k < MAPS && k >= l.planes.len() || p.len() == 0 { continue }
+            b.clear()
+            b.push(k.to_u8())
+            sfile_pack(mut b, p)
+            sfile_chunk(mut out, "PLAN", b)
+        }
+    }
+    sfile_chunk(mut out, "DONE", [])
+}
+/// Adds the whole shape to `out`.
+pub fn Model.write(m: Model, mut out: Vec<u8>) {
+    out.push_bytes(std.bytes.of_str("BMSH"))
+    sfile_int(mut out, SFILE_VERSION)
+    let b: Vec<u8> = []
+    sfile_int(mut b, m.next)
+    sfile_chunk(mut out, "HEAD", b)
+    let pack: Vec<u8> = []
+    for o in m.objs {
+        b.clear()
+        sfile_int(mut b, o.id)
+        sfile_text(mut b, o.name)
+        for x in [o.hidden, o.locked, o.sel] { sfile_flag(mut b, x) }
+        b.push(o.mirror)
+        sfile_real(mut b, o.smooth)
+        sfile_at(mut b, o.pivot)
+        sfile_int(mut b, o.v.len().to_u32())
+        for v in o.v { sfile_at(mut b, v.p); sfile_flag(mut b, v.sel) }
+        sfile_int(mut b, o.f.len().to_u32())
+        for f in o.f {
+            sfile_int(mut b, f.c.len().to_u32())
+            b.push((if f.sel { 1 } else { 0 }) + (if f.mapped { 2 } else { 0 }))
+            sfile_int(mut b, f.island)
+            for c in f.c { sfile_int(mut b, c.v); sfile_real(mut b, c.uv.x); sfile_real(mut b, c.uv.y) }
+        }
+        for k in [o.marks.view_of(), o.cuts.view_of()] { sfile_int(mut b, k.len().to_u32()); for e in k { sfile_int(mut b, e.to_u32()); sfile_int(mut b, (e >> 32).to_u32()) } }
+        pack.clear()
+        sfile_pack(mut pack, b)
+        sfile_chunk(mut out, "OBJT", pack)
+    }
+    sfile_chunk(mut out, "DONE", [])
+}
+
+// ---- Reading ----
+
+priv fn sfile_no(why: str) -> FileError { FileError { why: why.clone() } }
+/// Reads on from `at`, never past `end`. Past the end every number is what the program would take by itself.
+@derive(Copy) priv struct SfileCut { at: u64, end: u64 }
+priv fn sfile_byte(b: [u8], mut c: SfileCut, or: u8) -> u8 { if c.at < c.end && c.at < b.len() { c.at += 1; b[c.at - 1] } else { c.at = c.end; or } }
+priv fn sfile_get(b: [u8], mut c: SfileCut, or: u32) -> u32 {
+    if c.at > c.end || c.end - c.at < 4 || c.end > b.len() { c.at = c.end; return or }
+    c.at += 4
+    b[c.at - 4].to_u32() | (b[c.at - 3].to_u32() << 8) | (b[c.at - 2].to_u32() << 16) | (b[c.at - 1].to_u32() << 24)
+}
+priv fn sfile_num(b: [u8], mut c: SfileCut, or: f32) -> f32 { let x: f32 = std.f32.from_bits(sfile_get(b, mut c, or.to_bits())); if std.f32.is_finite(x) { x } else { or } }
+priv fn sfile_yes(b: [u8], mut c: SfileCut, or: bool) -> bool { sfile_byte(b, mut c, if or { 1 } else { 0 }) != 0 }
+priv fn sfile_point(b: [u8], mut c: SfileCut) -> V3 { let x: f32 = sfile_num(b, mut c, 0.0); let y: f32 = sfile_num(b, mut c, 0.0); v3(x, y, sfile_num(b, mut c, 0.0)) }
+/// The next `n` bytes.
+priv fn sfile_span(b: [u8], mut c: SfileCut, n: u64) -> [u8] from { b } fails { FileError } {
+    if c.end > b.len() || c.at > c.end || n > c.end - c.at { fail sfile_no("The file is cut off or damaged.") }
+    c.at += n
+    b[c.at - n..c.at]
+}
+priv fn sfile_string(b: [u8], mut c: SfileCut) -> str fails { FileError } {
+    let n: u64 = sfile_get(b, mut c, 0).to_u64()
+    std.text.from_utf8_lossy(sfile_span(b, mut c, n)?)
+}
+/// Packed bytes. `left`: how many more may still come out of this file.
+priv fn sfile_unpack(b: [u8], mut c: SfileCut, mut left: u64) -> Vec<u8> fails { FileError } {
+    let n: u64 = sfile_get(b, mut c, 0).to_u64()
+    let small: bool = sfile_yes(b, mut c, false)
+    let k: u64 = sfile_get(b, mut c, 0).to_u64()
+    let p: [u8] = sfile_span(b, mut c, k)?
+    if n > left { fail sfile_no("The file holds more than fits in memory.") }
+    left -= n
+    if !small { if k != n { fail sfile_no("The file is damaged.") }; return p.to_vec() }
+    // Packing never makes bytes more than about a thousand times fewer.
+    if n > k * 1100 + 64 { fail sfile_no("The file is damaged.") }
+    let o: Vec<u8> = std.compress.deflate.inflate(p, std.compress.deflate.Options { max_out: n }) catch { _ => fail sfile_no("The file is damaged.") }
+    if o.len() != n { fail sfile_no("The file is damaged.") }
+    o
+}
+priv fn sfile_material(b: [u8], mut c: SfileCut) -> Stuff {
+    let d: Stuff = Stuff {}
+    let a: Stuff = Stuff { on: sfile_get(b, mut c, d.on) & 511 }
+    let x: [u8; 14] = [200, 200, 200, d.rough, d.metal, d.spec, d.bump, d.nx, d.ny, 0, 0, 0, d.shade, d.clear]
+    for i in 0..14u64 { x[i] = sfile_byte(b, mut c, x[i]) }
+    a.color = [x[0], x[1], x[2]]
+    a.rough = x[3]
+    a.metal = x[4]
+    a.spec = x[5]
+    a.bump = x[6]
+    a.nx = x[7]
+    a.ny = x[8]
+    a.glow = [x[9], x[10], x[11]]
+    a.shade = x[12]
+    a.clear = x[13]
+    a
+}
+priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
+    let l: Layer = Layer { id: sfile_get(b, mut c, 0) }
+    l.name = sfile_string(b, mut c)?
+    l.kind = sfile_byte(b, mut c, 0)
+    l.blend = sfile_byte(b, mut c, 0)
+    l.pattern = sfile_byte(b, mut c, 0)
+    l.on = sfile_yes(b, mut c, true)
+    l.opacity = sfile_num(b, mut c, 1.0)
+    l.scale = sfile_num(b, mut c, 1.0)
+    l.balance = sfile_num(b, mut c, 0.0)
+    l.crisp = sfile_num(b, mut c, 0.0)
+    l.relief = sfile_num(b, mut c, 0.0)
+    l.bumpy = sfile_num(b, mut c, 0.0)
+    l.roughly = sfile_num(b, mut c, 0.0)
+    l.even = sfile_num(b, mut c, 0.0)
+    l.seed = sfile_get(b, mut c, 0)
+    l.picture = sfile_get(b, mut c, 0)
+    l.a = sfile_material(b, mut c)
+    l.b = sfile_material(b, mut c)
+    let p: Place = Place { mode: sfile_byte(b, mut c, 0) }
+    p.axis = sfile_byte(b, mut c, 2)
+    p.flip = sfile_yes(b, mut c, false)
+    p.tile = sfile_yes(b, mut c, true)
+    p.size = sfile_num(b, mut c, 1.0)
+    p.at.x = sfile_num(b, mut c, 0.0)
+    p.at.y = sfile_num(b, mut c, 0.0)
+    p.turn = sfile_num(b, mut c, 0.0)
+    p.eye = sfile_point(b, mut c)
+    for i in 0..16u64 { p.cam.m[i] = sfile_num(b, mut c, if i % 5 == 0 { 1.0 } else { 0.0 }) }
+    l.place = p
+    let t: Tune = Tune { size: sfile_get(b, mut c, 0) }
+    t.palette = sfile_get(b, mut c, 0)
+    t.colors = sfile_get(b, mut c, 0)
+    t.dither = sfile_byte(b, mut c, 0)
+    t.strength = sfile_num(b, mut c, 1.0)
+    t.spread = sfile_num(b, mut c, 0.5)
+    t.exposure = sfile_num(b, mut c, 0.0)
+    t.bright = sfile_num(b, mut c, 0.0)
+    t.contrast = sfile_num(b, mut c, 0.0)
+    t.saturation = sfile_num(b, mut c, 0.0)
+    t.hue = sfile_num(b, mut c, 0.0)
+    t.tinted = sfile_num(b, mut c, 0.0)
+    t.blur = sfile_num(b, mut c, 0.0)
+    t.sharp = sfile_num(b, mut c, 0.0)
+    for i in 0..3u64 { t.tint[i] = sfile_byte(b, mut c, t.tint[i]) }
+    t.seamless = sfile_yes(b, mut c, false)
+    l.tune = t
+    let a: Auto = Auto { kind: sfile_byte(b, mut c, 0) }
+    a.pattern = sfile_byte(b, mut c, 0)
+    a.flip = sfile_yes(b, mut c, false)
+    a.amount = sfile_num(b, mut c, 0.5)
+    a.soft = sfile_num(b, mut c, 0.1)
+    a.rough = sfile_num(b, mut c, 0.4)
+    a.scale = sfile_num(b, mut c, 0.5)
+    a.seed = sfile_get(b, mut c, 0)
+    l.auto = a
+    l
+}
+/// The start of a file part. Fails if it is something else or from a later version that this one can't read.
+priv fn sfile_open(b: [u8], mut c: SfileCut, tag: str) fails { FileError } {
+    let got: [u8] = sfile_span(b, mut c, 4)?
+    let want: Vec<u8> = std.bytes.of_str(tag)
+    for i in 0..4u64 { if got[i] != want[i] { fail sfile_no("This is not a file from here.") } }
+    if sfile_get(b, mut c, 0) != SFILE_VERSION { fail sfile_no("The file is from a newer version.") }
+}
+/// The next chunk: its letters as one number, and where its bytes are.
+priv fn sfile_next(b: [u8], mut c: SfileCut) -> (u32, SfileCut) fails { FileError } {
+    if c.end - c.at < 8 { fail sfile_no("The file is cut off or damaged.") }
+    let tag: u32 = sfile_get(b, mut c, 0)
+    let n: u64 = sfile_get(b, mut c, 0).to_u64()
+    let from: u64 = c.at
+    let _ = sfile_span(b, mut c, n)?
+    (tag, SfileCut { at: from, end: from + n })
+}
+priv const SF_HEAD: u32 = 0x44414548
+priv const SF_PALT: u32 = 0x544c4150
+priv const SF_PICT: u32 = 0x54434950
+priv const SF_LAYR: u32 = 0x5259414c
+priv const SF_PLAN: u32 = 0x4e414c50
+priv const SF_OBJT: u32 = 0x544a424f
+priv const SF_DONE: u32 = 0x454e4f44
+
+/// Reads what `Surface.write` wrote, starting at `at`, which moves past it. Afterwards call `fit` with the shape.
+pub fn Surface.read(bytes: [u8], mut at: u64) -> Surface fails { FileError } {
+    let c: SfileCut = SfileCut { at: std.num.min(at, bytes.len()), end: bytes.len() }
+    sfile_open(bytes, mut c, "BMSF")?
+    let left: u64 = SFILE_MOST
+    let s: Surface = Surface.new(8)
+    let n: u64 = 0
+    loop {
+        let (tag, q): (u32, SfileCut) = sfile_next(bytes, mut c)?
+        match tag {
+            SF_DONE => break
+            SF_HEAD => {
+                let side: u32 = sfile_get(bytes, mut q, 256)
+                if side < 8 || side > 4096 { fail sfile_no("The file is damaged.") }
+                if n > 0 { continue }
+                s = Surface.new(side)
+                n = side.to_u64() * side.to_u64()
+                s.relief = sfile_num(bytes, mut q, 1.5)
+                s.shaded = sfile_yes(bytes, mut q, false)
+                s.floor = sfile_yes(bytes, mut q, true)
+                s.last = sfile_get(bytes, mut q, 0)
+                s.base = sfile_material(bytes, mut q)
+            }
+            SF_PALT => {
+                let p: Palette = Palette { name: sfile_string(bytes, mut q)?, c: [] }
+                let k: u64 = std.num.min(sfile_get(bytes, mut q, 0).to_u64(), 1024)
+                let v: [u8] = sfile_span(bytes, mut q, k * 3)?
+                for i in 0..k { p.c.push([v[i * 3], v[i * 3 + 1], v[i * 3 + 2]]) }
+                s.own.push(move p)
+            }
+            SF_PICT => {
+                let p: Picture = Picture { id: sfile_get(bytes, mut q, 0) }
+                p.name = sfile_string(bytes, mut q)?
+                p.w = sfile_get(bytes, mut q, 0)
+                p.h = sfile_get(bytes, mut q, 0)
+                p.px = sfile_unpack(bytes, mut q, mut left)?
+                if p.w > 32768 || p.h > 32768 || p.px.len() != p.w.to_u64() * p.h.to_u64() * 4 { fail sfile_no("A picture in the file is damaged.") }
+                s.pictures.push(move p)
+            }
+            SF_LAYR => {
+                if s.layers.len() >= SFILE_LAYERS { fail sfile_no("The file is damaged.") }
+                let l: Layer = sfile_layer(bytes, mut q)?
+                // Two layers with one number would share their paint.
+                if s.find(l.id).is_some() || l.id == 0 { l.id = s.next_id() }
+                s.layers.push(move l)
+            }
+            SF_PLAN => {
+                let k: u64 = sfile_byte(bytes, mut q, 255).to_u64()
+                if s.layers.len() == 0 { fail sfile_no("The file is damaged.") }
+                // A map that this version doesn't have.
+                if k > BRUSH_MASK { continue }
+                let px: Vec<u8> = sfile_unpack(bytes, mut q, mut left)?
+                if px.len() != n * brush_wide(k) { fail sfile_no("A layer in the file is damaged.") }
+                let i: u64 = s.layers.len() - 1
+                // Room for all planes.
+                let _ = brush_ready(mut s.layers[i], k, 0, 0)
+                if k < MAPS { s.layers[i].planes[k].px = move px } else { s.layers[i].mask = Plane { parts: 1, px: move px } }
+            }
+            _ => {}
+        }
+    }
+    if n == 0 { fail sfile_no("The file is damaged.") }
+    for l in s.layers { s.last = std.num.max(s.last, l.id) }
+    s.touch_all()
+    at = c.at
+    s
+}
+
+/// Reads what `Model.write` wrote, starting at `at`, which moves past it.
+pub fn Model.read(bytes: [u8], mut at: u64) -> Model fails { FileError } {
+    let c: SfileCut = SfileCut { at: std.num.min(at, bytes.len()), end: bytes.len() }
+    sfile_open(bytes, mut c, "BMSH")?
+    let left: u64 = SFILE_MOST
+    let m: Model = Model {}
+    loop {
+        let (tag, q): (u32, SfileCut) = sfile_next(bytes, mut c)?
+        match tag {
+            SF_DONE => break
+            SF_HEAD => { m.next = sfile_get(bytes, mut q, 1) }
+            SF_OBJT => { let b: Vec<u8> = sfile_unpack(bytes, mut q, mut left)?; m.objs.push(sfile_shape(b)?) }
+            _ => {}
+        }
+    }
+    for o in m.objs { if o.id >= m.next { m.next = o.id.wrapping_add(1) } }
+    at = c.at
+    m
+}
+priv fn sfile_shape(b: [u8]) -> Obj fails { FileError } {
+    let c: SfileCut = SfileCut { at: 0, end: b.len() }
+    let o: Obj = Obj { id: sfile_get(b, mut c, 0), name: "" }
+    o.name = sfile_string(b, mut c)?
+    o.hidden = sfile_yes(b, mut c, false)
+    o.locked = sfile_yes(b, mut c, false)
+    o.sel = sfile_yes(b, mut c, false)
+    o.mirror = sfile_byte(b, mut c, 0)
+    if o.mirror > 3 { o.mirror = 0 }
+    o.smooth = sfile_num(b, mut c, 0.0)
+    o.pivot = sfile_point(b, mut c)
+    let n: u64 = sfile_get(b, mut c, 0).to_u64()
+    if n > b.len() / 13 { fail sfile_no("A shape in the file is damaged.") }
+    for _ in 0..n { let p: V3 = sfile_point(b, mut c); o.v.push(Vert { p, sel: sfile_yes(b, mut c, false) }) }
+    let k: u64 = sfile_get(b, mut c, 0).to_u64()
+    if k > b.len() / 9 { fail sfile_no("A shape in the file is damaged.") }
+    for _ in 0..k {
+        let w: u64 = sfile_get(b, mut c, 0).to_u64()
+        let how: u8 = sfile_byte(b, mut c, 0)
+        let f: Face = Face { c: [], sel: (how & 1) != 0, mapped: (how & 2) != 0, island: sfile_get(b, mut c, 0) }
+        if w > (c.end - c.at) / 12 { fail sfile_no("A shape in the file is damaged.") }
+        for _ in 0..w {
+            let v: u32 = sfile_get(b, mut c, 0)
+            if v.to_u64() >= n { fail sfile_no("A shape in the file is damaged.") }
+            let x: f32 = sfile_num(b, mut c, 0.0)
+            f.c.push(Corner { v, uv: v2(x, sfile_num(b, mut c, 0.0)) })
+        }
+        o.f.push(move f)
+    }
+    for e in 0..2u64 {
+        let w: u64 = sfile_get(b, mut c, 0).to_u64()
+        if w > (c.end - c.at) / 8 { fail sfile_no("A shape in the file is damaged.") }
+        for _ in 0..w {
+            let lo: u32 = sfile_get(b, mut c, 0)
+            let key: u64 = (sfile_get(b, mut c, 0).to_u64() << 32) | lo.to_u64()
+            if e == 0 { o.marks.push(key) } else { o.cuts.push(key) }
+        }
+    }
+    if o.check().is_some() { o.tidy(); if o.check().is_some() { fail sfile_no("A shape in the file is damaged.") } }
+    o
+}

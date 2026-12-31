@@ -1,0 +1,760 @@
+namespace mesh
+// Painting: brushes on the shape and on the flat texture, filling, and undo for both.
+
+/// `size`: dots across. `hard`: how much of it is at full strength before it fades. `flow`: how strong the whole stroke is.
+/// `tip`: 0 round, 1 square, 2 spray, 3 bristles, 4 grunge, 5 a picture as a stamp, 6 smudge, 7 blur.
+/// `erase`: takes paint away. `on_mask`: paints where the layer shows, `erase` where it doesn't. Fills, pictures and the pixelizer are always painted on that way.
+/// `mirror`: 1 x, 2 y, 3 z, also paints on the other side of the object's pivot. `only`: only on selected faces.
+/// `gap`: from dab to dab, as a part of the size. `turn`: radians. `jitter`: 0 to 1, throws dabs around.
+@derive(Copy) pub struct Brush {
+    pub stuff: Stuff = Stuff {}
+    pub size: f32 = 8.0
+    pub hard: f32 = 1.0
+    pub flow: f32 = 1.0
+    pub tip: u8 = 0
+    pub picture: u32 = 0
+    pub erase: bool = false
+    pub on_mask: bool = false
+    pub mirror: u8 = 0
+    pub only: bool = false
+    pub gap: f32 = 0.15
+    pub turn: f32 = 0.0
+    pub jitter: f32 = 0.0
+}
+pub fn tip_names() -> Vec<str> { ["Round", "Square", "Spray", "Bristles", "Grunge", "Stamp", "Smudge", "Blur"] }
+
+/// Squares of one plane. `map`: 9 is the mask. `was`: the plane is there on the side that this leads to. `fill`: what a new plane starts with.
+priv struct PatchPart { map: u8, was: bool, fill: u8, tiles: Vec<u32> = [], px: Vec<u8> = [] }
+/// A change to one layer's paint. `Surface.swap` undoes it, and turns it into the way to do it again.
+pub struct Patch { side: u32 = 0, layer: u32 = 0, parts: Vec<PatchPart> = [] }
+pub fn Patch.bytes(p: Patch) -> u64 { let n: u64 = 64; for q in p.parts { n += q.px.len() + q.tiles.len() * 4 + 48 }; n }
+/// True if nothing changed.
+pub fn Patch.none(p: Patch) -> bool { p.parts.len() == 0 }
+
+/// What a plane held before the stroke. `slot`: for every square 1 + where it is in `px`, in squares, 0 if it wasn't touched. `fresh`: the plane is new.
+priv struct BrushKeep { fresh: bool = false, fill: u8 = 0, slot: Vec<u32> = [], tiles: Vec<u32> = [], px: Vec<u8> = [] }
+/// The stroke at hand. `bits`: the maps it goes to, `bar`: triangles it may not touch, `tiles`: squares it touched, `carry`: the way left to the next dab.
+pub struct Stroke {
+    on: bool = false
+    at: u64 = 0
+    id: u32 = 0
+    b: Brush = Brush {}
+    mask: bool = false
+    bits: u32 = 0
+    bar: Vec<bool> = []
+    keep: Vec<BrushKeep> = []
+    tiles: Vec<u32> = []
+    met: Vec<bool> = []
+    count: u32 = 0
+    carry: f32 = 0.0
+    way: V3 = V3 {}
+    drag: V2 = V2 {}
+    stamp: u64 = 0
+    ink: Vec<u8> = []
+}
+priv const BRUSH_MASK: u64 = 9
+
+// ---- A stroke's bookkeeping ----
+
+/// Starts a stroke on the layer at place `layer`. End it with `stroke_end`, which gives the undo.
+/// Painting on a fill, picture or pixelize layer without a mask makes one: nothing shows but where the stroke goes, or with `erase` everything but there. On painted layers a new mask never hides what is there.
+pub fn Surface.stroke_begin(mut s: Surface, layer: u64, b: Brush, m: Model) {
+    if s.stroke.on { let _ = s.stroke_end() }
+    if layer >= s.layers.len() { return }
+    let k: Stroke = Stroke { on: true, at: layer, id: s.layers[layer].id, b }
+    k.b.size = pix_fit(b.size, 1.0, 4096.0)
+    k.b.hard = pix_fit(b.hard, 0.0, 1.0)
+    k.b.flow = pix_fit(b.flow, 0.0, 1.0)
+    k.b.gap = pix_fit(b.gap, 0.02, 10.0)
+    k.b.jitter = pix_fit(b.jitter, 0.0, 1.0)
+    if b.turn != b.turn { k.b.turn = 0.0 }
+    k.mask = b.on_mask || s.layers[layer].kind != PAINT
+    k.bits = if k.mask { 1 << BRUSH_MASK.to_u32() } else { b.stuff.on & 511 }
+    k.stamp = std.u64.MAX
+    for i in 0..s.pictures.len() { if s.pictures[i].id == b.picture && pix_whole(s.pictures[i]) { k.stamp = i } }
+    for t in s.chart.tris { k.bar.push(brush_bar(m, t, b.only)) }
+    k.met = Vec.filled(s.dirty.len(), false)
+    for _ in 0..=BRUSH_MASK { k.keep.push(BrushKeep {}) }
+    let n: u64 = s.side.to_u64() * s.side.to_u64()
+    if b.tip == 5 && !k.mask { k.ink = Vec.filled(n * 3, 0) }
+    if s.wet.len() != n { s.wet = Vec.filled(n, 0) }
+    while s.layers[layer].planes.len() < MAPS { let q: u64 = s.layers[layer].planes.len(); s.layers[layer].planes.push(Plane { parts: PARTS[q].to_u32() }) }
+    s.stroke = move k
+}
+priv fn brush_bar(m: Model, t: Tri, only: bool) -> bool {
+    if t.obj.to_u64() >= m.objs.len() { return true }
+    let o: view Obj = m.objs[t.obj.to_u64()]
+    if o.hidden || o.locked || t.face.to_u64() >= o.f.len() { return true }
+    only && !o.f[t.face.to_u64()].sel
+}
+/// Ends the stroke. The patch undoes it.
+pub fn Surface.stroke_end(mut s: Surface) -> Patch {
+    let k: Stroke = std.mem.replace(mut s.stroke, Stroke {})
+    let p: Patch = Patch { side: s.side, layer: k.id }
+    if !k.on { return p }
+    for t in k.tiles { let r: SurfRect = brush_tile(s.side, t); for y in r.y0..r.y1 { for x in r.x0..r.x1 { s.wet[(y * s.side + x).to_u64()] = 0 } } }
+    if k.at >= s.layers.len() || s.layers[k.at].id != k.id { return p }
+    for map in 0..k.keep.len() {
+        let w: u64 = brush_wide(map)
+        let some: u64 = TILE * TILE * w
+        let q: PatchPart = PatchPart { map: map.to_u8(), was: !k.keep[map].fresh, fill: k.keep[map].fill }
+        for j in 0..k.keep[map].tiles.len() {
+            let t: u32 = k.keep[map].tiles[j]
+            let old: [u8] = k.keep[map].px[j * some..(j + 1) * some]
+            let new: Vec<u8> = brush_cut(brush_plane(s.layers[k.at], map), s.side, t, w)
+            if !brush_same(new, old) { q.tiles.push(t); q.px.push_bytes(old) }
+        }
+        if q.tiles.len() > 0 { p.parts.push(move q) }
+        else if k.keep[map].fresh { brush_drop(mut s.layers[k.at], map); s.touch_all() }
+    }
+    p
+}
+priv fn brush_same(a: [u8], b: [u8]) -> bool { if a.len() != b.len() { return false }; for i in 0..a.len() { if a[i] != b[i] { return false } }; true }
+@inline priv fn brush_wide(map: u64) -> u64 { if map < MAPS { PARTS[map] } else { 1 } }
+priv fn brush_plane(l: Layer, map: u64) -> [u8] from { l } { if map < l.planes.len() && map < MAPS { l.planes[map].px } else { l.mask.px } }
+priv fn brush_drop(mut l: Layer, map: u64) { if map < MAPS { if map < l.planes.len() { l.planes[map].px = [] } } else { l.mask.px = [] } }
+priv fn brush_tile(side: u32, t: u32) -> SurfRect {
+    let k: u32 = TILE.to_u32()
+    let w: u32 = surf_tiles(side).to_u32()
+    let x: u32 = t % w * k
+    let y: u32 = t / w * k
+    SurfRect { x0: x, y0: y, x1: std.num.min(x + k, side), y1: std.num.min(y + k, side) }
+}
+/// A square cut out of a plane, always 32 x 32, zeros past the edge.
+priv fn brush_cut(px: [u8], side: u32, t: u32, w: u64) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(TILE * TILE * w)
+    let r: SurfRect = brush_tile(side, t)
+    for y in 0..TILE {
+        let from: u64 = ((r.y0.to_u64() + y) * side.to_u64() + r.x0.to_u64()) * w
+        let n: u64 = (r.x1 - r.x0).to_u64() * w
+        if r.y0.to_u64() + y < r.y1.to_u64() && from + n <= px.len() { o.push_bytes(px[from..from + n]) }
+        while o.len() < (y + 1) * TILE * w { o.push(0) }
+    }
+    o
+}
+/// Undoes a stroke, or does it again. False if the layer isn't there or the texture has another size, then nothing changes.
+pub fn Surface.swap(mut s: Surface, mut p: Patch) -> bool {
+    if p.parts.len() == 0 { return true }
+    let .Some(at) = s.find(p.layer) else { return false }
+    if p.side != s.side { return false }
+    if s.stroke.on { let _ = s.stroke_end() }
+    let n: u64 = s.side.to_u64() * s.side.to_u64()
+    let count: u64 = s.dirty.len()
+    for q in mut p.parts {
+        let map: u64 = q.map.to_u64()
+        let w: u64 = brush_wide(map)
+        let there: bool = brush_ready(mut s.layers[at], map, n, q.fill)
+        for j in 0..q.tiles.len() {
+            let t: u32 = q.tiles[j]
+            if t.to_u64() >= count || (j + 1) * TILE * TILE * w > q.px.len() { continue }
+            let r: SurfRect = brush_tile(s.side, t)
+            for y in r.y0..r.y1 {
+                let a: u64 = (y.to_u64() * s.side.to_u64() + r.x0.to_u64()) * w
+                let b: u64 = (j * TILE + (y - r.y0).to_u64()) * TILE * w
+                for c in 0..(r.x1 - r.x0).to_u64() * w {
+                    let old: u8 = q.px[b + c]
+                    if map < MAPS { q.px[b + c] = s.layers[at].planes[map].px[a + c]; s.layers[at].planes[map].px[a + c] = old }
+                    else { q.px[b + c] = s.layers[at].mask.px[a + c]; s.layers[at].mask.px[a + c] = old }
+                }
+            }
+            s.touch((r.x0, r.y0, r.x1, r.y1))
+        }
+        if !q.was { brush_drop(mut s.layers[at], map) }
+        // A whole mask that comes or goes changes every dot.
+        if q.was != there { s.touch_all() }
+        q.was = there
+    }
+    true
+}
+/// Makes the plane if it isn't there. True if it was.
+priv fn brush_ready(mut l: Layer, map: u64, n: u64, fill: u8) -> bool {
+    let w: u64 = brush_wide(map)
+    if map >= MAPS {
+        if l.mask.px.len() == n { return true }
+        l.mask = Plane { parts: 1, px: Vec.filled(n, fill) }
+        return false
+    }
+    while l.planes.len() < MAPS { let q: u64 = l.planes.len(); l.planes.push(Plane { parts: PARTS[q].to_u32() }) }
+    if l.planes[map].px.len() == n * w { return true }
+    l.planes[map] = Plane { parts: w.to_u32(), px: Vec.filled(n * w, fill) }
+    false
+}
+/// Keeps a square of a plane as it was before the stroke, and says where it is in `keep.px`. MAX if there is no plane and none is wanted.
+priv fn brush_hold(mut s: Surface, map: u64, t: u64) -> u64 {
+    let w: u64 = brush_wide(map)
+    if s.stroke.keep[map].slot.len() == 0 {
+        let n: u64 = s.side.to_u64() * s.side.to_u64()
+        let at: u64 = s.stroke.at
+        let there: bool = brush_plane(s.layers[at], map).len() == n * w
+        // There is nothing to take away from a plane that isn't there.
+        if !there && map < MAPS && (s.stroke.b.erase || s.stroke.b.tip >= 6) { return std.u64.MAX }
+        let fill: u8 = if map == BRUSH_MASK && (s.stroke.b.erase || s.stroke.b.tip >= 6 || s.layers[at].kind == PAINT) { 255 } else { 0 }
+        if !there { let _ = brush_ready(mut s.layers[at], map, n, fill); s.stroke.keep[map].fresh = true; if map == BRUSH_MASK { s.touch_all() } }
+        s.stroke.keep[map].fill = fill
+        s.stroke.keep[map].slot = Vec.filled(s.dirty.len(), 0)
+    }
+    if s.stroke.keep[map].slot[t] == 0 {
+        let cut: Vec<u8> = brush_cut(brush_plane(s.layers[s.stroke.at], map), s.side, t.to_u32(), w)
+        s.stroke.keep[map].px.push_bytes(cut)
+        s.stroke.keep[map].tiles.push(t.to_u32())
+        s.stroke.keep[map].slot[t] = s.stroke.keep[map].tiles.len().to_u32()
+    }
+    (s.stroke.keep[map].slot[t].to_u64() - 1) * TILE * TILE * w
+}
+
+/// Puts the stroke on dot `i`, `c` strong. Each dot takes the strongest dab of a stroke, so dabs over each other don't add up. `ink`: the stamp's color.
+priv fn brush_wet(mut s: Surface, i: u64, c: u8, ink: [u8; 3]) {
+    if c == 0 || c < s.wet[i] || c == s.wet[i] && s.stroke.ink.len() == 0 { return }
+    let k: u64 = s.side.to_u64()
+    let x: u64 = i % k
+    let y: u64 = i / k
+    let t: u64 = y / TILE * surf_tiles(s.side) + x / TILE
+    if !s.stroke.met[t] { s.stroke.met[t] = true; s.stroke.tiles.push(t.to_u32()) }
+    s.wet[i] = c
+    surf_dot(mut s, i)
+    let g: f32 = c.to_f32() / 255.0 * s.stroke.b.flow
+    let b: Stuff = s.stroke.b.stuff
+    if s.stroke.ink.len() > 0 { b.color = ink }
+    let q: u64 = y % TILE * TILE + x % TILE
+    let at: u64 = s.stroke.at
+    for map in 0..=BRUSH_MASK {
+        if ((s.stroke.bits >> map.to_u32()) & 1) == 0 { continue }
+        let from: u64 = brush_hold(mut s, map, t)
+        if from == std.u64.MAX { continue }
+        if map == BRUSH_MASK {
+            let old: f32 = s.stroke.keep[map].px[from + q].to_f32()
+            s.layers[at].mask.px[i] = ((if s.stroke.b.erase { old * (1.0 - g) } else { old + (255.0 - old) * g }) + 0.5).to_u8()
+            continue
+        }
+        let w: u64 = PARTS[map]
+        let o: u64 = from + q * w
+        let p: u64 = i * w
+        let had: f32 = s.stroke.keep[map].px[o + w - 1].to_f32() / 255.0
+        if s.stroke.b.erase { s.layers[at].planes[map].px[p + w - 1] = surf_byte(had * (1.0 - g)); continue }
+        let all: f32 = had + (1.0 - had) * g
+        // How much of the new color is in the mix.
+        let r: f32 = if all > 0.0 { g / all } else { 1.0 }
+        let v: [u8; 3] = brush_value(b, map)
+        for e in 0..w - 1 { let a: f32 = s.stroke.keep[map].px[o + e].to_f32(); s.layers[at].planes[map].px[p + e] = (a + (v[e].to_f32() - a) * r + 0.5).to_u8() }
+        s.layers[at].planes[map].px[p + w - 1] = surf_byte(all)
+    }
+}
+priv fn brush_value(b: Stuff, map: u64) -> [u8; 3] {
+    match map { 0 => b.color, 1 => [b.rough, 0, 0], 2 => [b.metal, 0, 0], 3 => [b.spec, 0, 0], 4 => [b.bump, 0, 0], 5 => [b.nx, b.ny, 0], 6 => b.glow, 7 => [b.shade, 0, 0], _ => [b.clear, 0, 0] }
+}
+
+// ---- What a brush looks like ----
+
+/// How strong the brush is at a place inside it. `x`, `y`: across it, -1 to 1. `d`: from its middle, 1 at the rim. `p`: the place on the shape. Also the stamp's color.
+priv fn brush_at(s: Surface, x: f32, y: f32, d: f32, p: V3, fine: f32, i: u64) -> (u8, [u8; 3]) {
+    let b: Brush = s.stroke.b
+    let none: (u8, [u8; 3]) = (0, [0, 0, 0])
+    let far: f32 = if b.tip == 1 || b.tip == 5 { std.f32.max(std.f32.abs(x), std.f32.abs(y)) } else { d }
+    if !(far <= 1.0) { return none }
+    let c: f32 = if far <= b.hard { 1.0 } else { 1.0 - surf_rise(b.hard, 1.0001, far) }
+    match b.tip {
+        2 => {
+            // Each dab hits a few dots, more in its middle.
+            let r: f32 = pat_unit(pat_hash(i.to_u32(), s.stroke.count, 31, b.stuff.on), 0)
+            if r >= c * 0.16 * (1.0 - far * far * 0.6) { return none }
+            c = 1.0
+        }
+        3 => {
+            // Lines that run along the stroke. Every hair has its own strength and skips now and then.
+            let hair: f32 = y * std.f32.max(b.size * 0.5, 2.0)
+            let h: u32 = pat_hash(pat_cell(hair + 512.0), 3, 7, 11)
+            let skip: f32 = pat_noise(p.scale(fine * 0.09).add(v3(pat_unit(h, 1) * 50.0, 0.0, 0.0)), 5) + 0.5
+            c *= pix_fit(pat_unit(h, 0) * 1.5 - 0.15, 0.0, 1.0) * surf_rise(0.12, 0.32, skip)
+        }
+        4 => {
+            // Blotches that stay in their place, so going over them again doesn't fill the gaps.
+            let v: f32 = pat_layers(p.scale(fine * 0.13), 77, 3) + 0.5
+            c = surf_rise(0.62, 0.7, v * 0.6 + c * 0.5)
+        }
+        5 => {
+            if s.stroke.stamp >= s.pictures.len() { return none }
+            let q: view Picture = s.pictures[s.stroke.stamp]
+            let long: f32 = std.num.max(q.w, q.h).to_f32()
+            let u: f32 = 0.5 + x * 0.5 * long / q.w.to_f32()
+            let v: f32 = 0.5 - y * 0.5 * long / q.h.to_f32()
+            if !(u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0) { return none }
+            let at: u64 = (std.num.min((v * q.h.to_f32()).to_u32(), q.h - 1) * q.w + std.num.min((u * q.w.to_f32()).to_u32(), q.w - 1)).to_u64() * 4
+            return (surf_byte(c * q.px[at + 3].to_f32() / 255.0), [q.px[at], q.px[at + 1], q.px[at + 2]])
+        }
+        _ => {}
+    }
+    (surf_byte(c), [0, 0, 0])
+}
+
+/// Smudge and blur: takes the new value of every dot from the plane as it is, then writes them all.
+priv fn brush_rub(mut s: Surface, dots: [(u32, u8, i8, i8)]) {
+    let k: i64 = s.side.to_i64()
+    let at: u64 = s.stroke.at
+    for map in 0..=BRUSH_MASK {
+        if ((s.stroke.bits >> map.to_u32()) & 1) == 0 { continue }
+        let w: u64 = brush_wide(map)
+        let new: Vec<u8> = []
+        let some: bool = true
+        for d in dots {
+            let i: u64 = d.0.to_u64()
+            let t: u64 = i / s.side.to_u64() / TILE * surf_tiles(s.side) + i % s.side.to_u64() / TILE
+            if brush_hold(mut s, map, t) == std.u64.MAX { some = false; break }
+            if !s.stroke.met[t] { s.stroke.met[t] = true; s.stroke.tiles.push(t.to_u32()) }
+            let px: [u8] = brush_plane(s.layers[at], map)
+            let isle: u32 = surf_isle(s, i)
+            // Colors count by how much they cover. A mask is only a number.
+            let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            let n: f32 = 0.0
+            let x: i64 = i.to_i64() % k
+            let y: i64 = i.to_i64() / k
+            let (x0, x1, y0, y1): (i64, i64, i64, i64) = if s.stroke.b.tip == 7 { (x - 1, x + 1, y - 1, y + 1) } else { (x - d.2.to_i64(), x - d.2.to_i64(), y - d.3.to_i64(), y - d.3.to_i64()) }
+            for qy in y0..=y1 { for qx in x0..=x1 {
+                if qx < 0 || qy < 0 || qx >= k || qy >= k { continue }
+                let j: u64 = (qy * k + qx).to_u64()
+                if surf_isle(s, j) != isle { continue }
+                let c: f32 = px[j * w + w - 1].to_f32()
+                for e in 0..w - 1 { sum[e] += px[j * w + e].to_f32() * c }
+                sum[3] += c
+                n += 1.0
+            } }
+            let g: f32 = d.1.to_f32() / 255.0 * s.stroke.b.flow * (if s.stroke.b.tip == 7 { 1.0 } else { 0.8 })
+            let old: f32 = px[i * w + w - 1].to_f32()
+            if n == 0.0 { for e in 0..w { new.push(px[i * w + e]) }; continue }
+            let c: f32 = sum[3] / n
+            let all: f32 = old + (c - old) * g
+            for e in 0..w - 1 {
+                let a: f32 = px[i * w + e].to_f32()
+                let mean: f32 = if sum[3] > 0.0 { sum[e] / sum[3] } else { a }
+                new.push(((if all > 0.0 { (a * old * (1.0 - g) + mean * c * g) / all } else { a }) + 0.5).to_u8())
+            }
+            new.push((all + 0.5).to_u8())
+        }
+        if !some { continue }
+        for q in 0..dots.len() {
+            let i: u64 = dots[q].0.to_u64()
+            for e in 0..w { if map < MAPS { s.layers[at].planes[map].px[i * w + e] = new[q * w + e] } else { s.layers[at].mask.px[i] = new[q] } }
+        }
+    }
+    for d in dots { surf_dot(mut s, d.0.to_u64()) }
+}
+/// The nearest of the eight ways to a neighbor.
+priv fn brush_step(x: f32, y: f32) -> (i8, i8) {
+    let l: f32 = std.f32.max(std.f32.abs(x), std.f32.abs(y))
+    if !(l > 1e-9) { return (0, 0) }
+    ((x / l).round().to_i8(), (y / l).round().to_i8())
+}
+
+// ---- On the shape ----
+
+/// The nearest point of a triangle.
+priv fn brush_onto(t: Tri, p: V3) -> V3 {
+    let e: V3 = t.p[1].sub(t.p[0])
+    let g: V3 = t.p[2].sub(t.p[0])
+    let r: V3 = p.sub(t.p[0])
+    let ee: f32 = e.dot(e)
+    let eg: f32 = e.dot(g)
+    let gg: f32 = g.dot(g)
+    let k: f32 = ee * gg - eg * eg
+    if k > 0.0 {
+        let u: f32 = (gg * r.dot(e) - eg * r.dot(g)) / k
+        let v: f32 = (ee * r.dot(g) - eg * r.dot(e)) / k
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 { return t.p[0].along(e, u).along(g, v) }
+    }
+    let best: V3 = t.p[0]
+    let near: f32 = 1e30
+    for i in 0..3u64 {
+        let a: V3 = t.p[i]
+        let d: V3 = t.p[(i + 1) % 3].sub(a)
+        let q: V3 = a.along(d, pix_fit(p.sub(a).dot(d) / std.f32.max(d.dot(d), 1e-20), 0.0, 1.0))
+        let far: f32 = q.sub(p).dot(q.sub(p))
+        if far < near { near = far; best = q }
+    }
+    best
+}
+/// The triangles of an object that come within `far` of `p`.
+priv fn brush_among(s: Surface, obj: u64, p: V3, far: f32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    if obj >= s.chart.first.len() { return o }
+    for t in brush_first(s, obj)..brush_first(s, obj + 1) {
+        let f: Flat = s.geo.flat[t]
+        if !s.stroke.bar[t] && f.mid.sub(p).len() <= f.r + far { o.push(t.to_u32()) }
+    }
+    o
+}
+/// The first triangle of an object, or of the next ones if it has none.
+priv fn brush_first(s: Surface, obj: u64) -> u64 {
+    if obj >= s.chart.first.len() { return s.chart.tris.len() }
+    let k: u64 = s.chart.first[obj].to_u64()
+    if k >= s.chart.faces.len() { return s.chart.tris.len() }
+    std.num.min(s.chart.faces[k].0.to_u64(), s.chart.tris.len())
+}
+priv const BRUSH_FACING: f32 = -0.17
+/// One dab around `p`, where the surface faces `n`. Only the triangles in `among` get any.
+priv fn brush_dab(mut s: Surface, among: [u32], p: V3, n: V3) {
+    // The triangle under the brush, which says how large a dot is there.
+    let own: u64 = std.u64.MAX
+    let near: f32 = 1e30
+    let q: V3 = p
+    for t in among {
+        let r: Tri = s.chart.tris[t.to_u64()]
+        let f: Flat = s.geo.flat[t.to_u64()]
+        let gap: f32 = std.f32.max(f.mid.sub(p).len() - f.r, 0.0)
+        if gap * gap > near || r.n.dot(n) < BRUSH_FACING || !(f.fine > 0.0) { continue }
+        let on: V3 = brush_onto(r, p)
+        // Where two meet, the one that faces the same way.
+        let d: f32 = on.sub(p).dot(on.sub(p)) + (1.0 - r.n.dot(n)) * 1e-9
+        if d < near { near = d; own = t.to_u64(); q = on }
+    }
+    s.stroke.count = s.stroke.count.wrapping_add(1)
+    if own == std.u64.MAX { return }
+    let b: Brush = s.stroke.b
+    let f: Flat = s.geo.flat[own]
+    let r: Tri = s.chart.tris[own]
+    let px: f32 = r.uv[0].x * s.side.to_f32() + f.sx.dot(q.sub(r.p[0]))
+    let py: f32 = r.uv[0].y * s.side.to_f32() + f.sy.dot(q.sub(r.p[0]))
+    s.near = v2(px, py)
+    let (u, v): (V3, V3) = Chart.tangent(r)
+    let size: f32 = b.size
+    if b.jitter > 0.0 {
+        let h: u32 = pat_hash(s.stroke.count, 17, 3, 5)
+        let rim: f32 = size * 0.5 * b.jitter / f.fine
+        q = q.along(u, (pat_unit(h, 0) * 2.0 - 1.0) * rim).along(v, (pat_unit(h, 1) * 2.0 - 1.0) * rim)
+        size = std.f32.max(size * (1.0 - pat_unit(h, 2) * 0.5 * b.jitter), 1.0)
+    }
+    if size < 1.5 && b.tip < 6 {
+        // Exactly the dot under the pointer. Right on a border it can be the other side's.
+        let k: i64 = s.side.to_i64()
+        for t in [v2(0.0, 0.0), v2(-0.01, -0.01), v2(0.01, 0.01), v2(-0.01, 0.01), v2(0.01, -0.01)] {
+            let x: i64 = (px + t.x).floor().to_i64()
+            let y: i64 = (py + t.y).floor().to_i64()
+            if x < 0 || y < 0 || x >= k || y >= k { continue }
+            let i: u64 = (y * k + x).to_u64()
+            let o: u32 = s.chart.face[i]
+            if o == 0 || s.stroke.bar[o.to_u64() - 1] || surf_isle(s, i) != f.isle && !bake_inside(f, x.to_f32() + 0.5, y.to_f32() + 0.5) { continue }
+            let (c, ink): (u8, [u8; 3]) = brush_at(s, 0.0, 0.0, 0.0, q, f.fine, i)
+            brush_wet(mut s, i, c, ink)
+            return
+        }
+        return
+    }
+    let rad: f32 = size * 0.5 / f.fine
+    if size <= 24.0 && b.hard > 0.9 && b.tip < 2 && f.sx.dot(f.sx) > 0.0 && f.sy.dot(f.sy) > 0.0 {
+        // Small hard brushes sit on the dots, so they always have the same outline: odd ones on a middle, even ones on a corner.
+        let half: f32 = if size.round().to_u32() % 2 == 1 { 0.5 } else { 0.0 }
+        let to: V2 = v2((px - half).round() + half, (py - half).round() + half)
+        let z: V3 = bake_at(f, to.x, to.y)
+        if z.dist(q) * f.fine < 1.5 { q = z }
+        rad = size.round() * 0.5 / f.fine
+    }
+    let turn: f32 = b.turn
+    // The brush's own right and up. Squares lie along the dots, stamps stand upright on the shape, bristles look along the stroke.
+    let (sn, cs): (f32, f32) = std.f32.sin_cos(turn)
+    if b.tip == 5 { u = surf_up(r.n).cross(r.n).unit(); v = u.cross(r.n) }
+    let right: V3 = u.scale(cs).along(v, -sn)
+    if b.tip == 3 {
+        let way: V3 = s.stroke.way.along(r.n, -r.n.dot(s.stroke.way)).unit()
+        if way.dot(way) > 0.5 { right = way }
+    }
+    let up: V3 = r.n.cross(right)
+    let reach: f32 = if b.tip == 1 || b.tip == 5 { rad * 1.4143 } else { rad }
+    let k: u64 = s.side.to_u64()
+    let rub: Vec<(u32, u8, i8, i8)> = []
+    let small: f32 = 1.0 / rad
+    for t in among {
+        let g: Flat = s.geo.flat[t.to_u64()]
+        let w: Tri = s.chart.tris[t.to_u64()]
+        if w.n.dot(n) < BRUSH_FACING || g.mid.sub(q).len() > g.r + reach + 1.0 / std.f32.max(g.fine, 1e-6) || w.x0 >= w.x1 { continue }
+        // The dots it can reach here, two more for those on a border.
+        let mx: f32 = w.uv[0].x * s.side.to_f32() + g.sx.dot(q.sub(w.p[0]))
+        let my: f32 = w.uv[0].y * s.side.to_f32() + g.sy.dot(q.sub(w.p[0]))
+        let dx: f32 = g.sx.len() * reach + 2.0
+        let dy: f32 = g.sy.len() * reach + 2.0
+        let x0: u32 = std.num.max(w.x0, (mx - dx).to_u32())
+        let x1: u32 = std.num.min(w.x1, (mx + dx + 1.0).to_u32())
+        let y0: u32 = std.num.max(w.y0, (my - dy).to_u32())
+        let y1: u32 = std.num.min(w.y1, (my + dy + 1.0).to_u32())
+        // Around an edge the brush is bent, not projected, or a stamp would smear. This is how far to move, away from the edge, for each step down.
+        let bend: V2 = V2 {}
+        if b.tip != 0 {
+            let c: f32 = pix_fit(w.n.dot(r.n), -0.5, 1.0)
+            let to: V3 = w.n.along(r.n, -c).unit().scale(std.f32.sqrt(1.0 - c * c) / (1.0 + c))
+            bend = v2(to.dot(right), to.dot(up))
+        }
+        let step: (i8, i8) = if b.tip == 6 { brush_step(g.sx.dot(s.stroke.way), g.sy.dot(s.stroke.way)) } else { (0, 0) }
+        for y in y0..std.num.max(y1, y0) { for x in x0..std.num.max(x1, x0) {
+            let i: u64 = y.to_u64() * k + x.to_u64()
+            let o: u32 = s.chart.face[i]
+            if o == 0 { continue }
+            let fx: f32 = x.to_f32() + 0.5
+            let fy: f32 = y.to_f32() + 0.5
+            // Faces can share places on the texture. Then the dot belongs to another one, but shows here too.
+            let inside: bool = bake_inside(g, fx, fy)
+            if o != t + 1 && !inside { continue }
+            let z: V3 = if inside { bake_at(g, fx, fy) } else { s.chart.point(i) }
+            let e: V3 = z.sub(q)
+            let d: f32 = e.len() * small
+            if d > 1.4143 || std.f32.abs(e.dot(r.n)) > rad { continue }
+            let ax: f32 = e.dot(right) * small
+            let ay: f32 = e.dot(up) * small
+            let deep: f32 = e.dot(r.n) * small
+            ax -= bend.x * deep
+            ay -= bend.y * deep
+            let (c, ink): (u8, [u8; 3]) = brush_at(s, ax, ay, d * 0.9999, z, f.fine, i)
+            if b.tip >= 6 { if c > 0 { rub.push((i.to_u32(), c, step.0, step.1)) } } else { brush_wet(mut s, i, c, ink) }
+        } }
+    }
+    if rub.len() > 0 { brush_rub(mut s, rub) }
+}
+/// Paints around the point `p` of object `obj`, whose surface faces `n` there. Goes over the borders of faces and islands, but not to the back.
+pub fn Surface.dab(mut s: Surface, m: Model, obj: u64, p: V3, n: V3) {
+    let q: V3 = n.unit()
+    s.line_dabs(m, obj, p, q, p, q)
+}
+/// Paints from one point to another, not at the first, which the stroke did already. The dabs keep their distance over a whole stroke. Points in between are put onto the surface.
+/// From a point to itself is one dab.
+pub fn Surface.line_dabs(mut s: Surface, m: Model, obj: u64, p0: V3, n0: V3, p1: V3, n1: V3) {
+    if !s.stroke.on || obj >= m.objs.len() || s.stroke.at >= s.layers.len() || s.stroke.bar.len() != s.chart.tris.len() { return }
+    for q in [p0, n0, p1, n1] { if !(std.f32.abs(q.x) < 1e9 && std.f32.abs(q.y) < 1e9 && std.f32.abs(q.z) < 1e9) { return } }
+    let b: Brush = s.stroke.b
+    let all: Vec<u32> = brush_among(s, obj, p1, 1e30)
+    if all.len() == 0 { return }
+    // How large dots are here, from the nearest triangle.
+    let fine: f32 = 0.0
+    let near: f32 = 1e30
+    for t in all {
+        let f: Flat = s.geo.flat[t.to_u64()]
+        if !(f.fine > 0.0) || std.f32.max(f.mid.sub(p1).len() - f.r, 0.0) >= near { continue }
+        let d: f32 = brush_onto(s.chart.tris[t.to_u64()], p1).dist(p1)
+        if d < near { near = d; fine = f.fine }
+    }
+    if !(fine > 0.0) { return }
+    let way: V3 = p1.sub(p0)
+    let far: f32 = way.len()
+    if far > 0.0 { s.stroke.way = way.scale(1.0 / far) }
+    let gap: f32 = (if b.tip >= 6 { std.f32.max(b.size * 0.06, 1.0) } else if b.size < 1.5 { 0.5 } else { std.f32.max(b.size * b.gap, 0.5) }) / fine
+    // Never more than this many, however far the pointer jumped.
+    gap = std.f32.max(gap, far / 2000.0)
+    let mid: V3 = p0.lerp(p1, 0.5)
+    let wide: f32 = far * 0.5 + b.size * 1.5 / fine
+    let among: Vec<u32> = []
+    for t in all { let f: Flat = s.geo.flat[t.to_u64()]; if f.mid.sub(mid).len() <= f.r + wide { among.push(t) } }
+    let mirror: u64 = if b.mirror >= 1 && b.mirror <= 3 { b.mirror.to_u64() - 1 } else { 3 }
+    let at: f32 = if far > 0.0 { std.f32.min(if s.stroke.carry > 0.0 { s.stroke.carry } else { gap }, gap) } else { 0.0 }
+    let last: bool = far > 0.0 && b.size < 1.5
+    while at <= far || last {
+        let k: f32 = if far > 0.0 { std.f32.min(at / far, 1.0) } else { 1.0 }
+        if at > far { last = false }
+        let p: V3 = p0.lerp(p1, k)
+        let n: V3 = n0.lerp(n1, k).unit()
+        brush_dab(mut s, among, p, n)
+        if mirror < 3 {
+            let c: f32 = m.objs[obj].pivot.at(mirror)
+            let held: V3 = s.stroke.way
+            let home: V2 = s.near
+            s.stroke.way = held.with(mirror, -held.at(mirror))
+            brush_dab(mut s, all, p.with(mirror, 2.0 * c - p.at(mirror)), n.with(mirror, -n.at(mirror)))
+            s.stroke.way = held
+            s.near = home
+        }
+        if far == 0.0 { s.stroke.carry = 0.0; return }
+        at += gap
+    }
+    s.stroke.carry = pix_fit(at - far, 0.0, gap)
+}
+
+// ---- On the flat texture ----
+
+/// The first dot of a brush `size` across whose middle is at `x`. Odd ones have the dot at `x` in their middle, even ones the nearest corner.
+@inline priv fn brush_edge(x: f32, size: i64) -> i64 { if size % 2 == 1 { x.floor().to_i64() - size / 2 } else { x.round().to_i64() - size / 2 } }
+priv fn brush_fits(s: Surface) -> bool { s.stroke.on && s.stroke.at < s.layers.len() && s.stroke.bar.len() == s.chart.tris.len() }
+/// A place on the texture that numbers can be counted from.
+@inline priv fn brush_near(x: f32) -> f32 { pix_fit(x, -20000.0, 20000.0) }
+/// Paints on the flat texture, `x` and `y` in dots. Size 1 is the dot at that place, size 2 is 2 x 2 dots.
+pub fn Surface.dot_dab(mut s: Surface, x: f32, y: f32) {
+    if !brush_fits(s) { return }
+    let b: Brush = s.stroke.b
+    s.stroke.count = s.stroke.count.wrapping_add(1)
+    let px: f32 = brush_near(x)
+    let py: f32 = brush_near(y)
+    s.near = v2(px, py)
+    let wide: f32 = b.size
+    if b.jitter > 0.0 {
+        let h: u32 = pat_hash(s.stroke.count, 17, 3, 5)
+        px += (pat_unit(h, 0) * 2.0 - 1.0) * wide * 0.5 * b.jitter
+        py += (pat_unit(h, 1) * 2.0 - 1.0) * wide * 0.5 * b.jitter
+        wide = std.f32.max(wide * (1.0 - pat_unit(h, 2) * 0.5 * b.jitter), 1.0)
+    }
+    let size: i64 = wide.round().to_i64()
+    let k: i64 = s.side.to_i64()
+    let x0: i64 = brush_edge(px, size)
+    let y0: i64 = brush_edge(py, size)
+    let half: f32 = size.to_f32() * 0.5
+    let (sn, cs): (f32, f32) = std.f32.sin_cos(if b.tip == 3 && s.stroke.drag.len() > 0.5 { std.f32.atan2(-s.stroke.drag.y, s.stroke.drag.x) } else { b.turn })
+    // A turned square reaches farther.
+    let more: i64 = if (b.tip == 1 || b.tip == 5) && b.turn != 0.0 { size / 4 + 1 } else { 0 }
+    let step: (i8, i8) = brush_step(s.stroke.drag.x, s.stroke.drag.y)
+    let rub: Vec<(u32, u8, i8, i8)> = []
+    for j in std.num.max(y0 - more, 0)..std.num.max(std.num.min(y0 + size + more, k), std.num.max(y0 - more, 0)) {
+        for i in std.num.max(x0 - more, 0)..std.num.max(std.num.min(x0 + size + more, k), std.num.max(x0 - more, 0)) {
+            let at: u64 = (j * k + i).to_u64()
+            let own: u32 = s.chart.face[at]
+            if own == 0 || s.stroke.bar[own.to_u64() - 1] { continue }
+            let dx: f32 = ((i - x0).to_f32() + 0.5 - half) / half
+            let dy: f32 = -((j - y0).to_f32() + 0.5 - half) / half
+            let g: Flat = s.geo.flat[own.to_u64() - 1]
+            let (c, ink): (u8, [u8; 3]) = if size == 1 { brush_at(s, 0.0, 0.0, 0.0, V3 {}, 1.0, at) } else { brush_at(s, dx * cs + dy * sn, dy * cs - dx * sn, std.f32.sqrt(dx * dx + dy * dy) * 0.9999, if b.tip == 3 || b.tip == 4 { bake_spot(s.chart, s.geo.flat, at) } else { V3 {} }, g.fine, at) }
+            if b.tip >= 6 { if c > 0 { rub.push((at.to_u32(), c, step.0, step.1)) } } else { brush_wet(mut s, at, c, ink) }
+        }
+    }
+    if rub.len() > 0 { brush_rub(mut s, rub) }
+}
+/// Every dot from one place to another, both ends included.
+pub fn Surface.dot_line(mut s: Surface, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if !brush_fits(s) { return }
+    let b: Brush = s.stroke.b
+    let even: f32 = if b.size.round().to_u32() % 2 == 0 { 0.0 } else { 0.5 }
+    let snap: bool = b.tip < 2 || b.tip >= 6
+    let (ax, ay, bx, by): (f32, f32, f32, f32) = (brush_near(x0), brush_near(y0), brush_near(x1), brush_near(y1))
+    if snap && even == 0.5 { ax = ax.floor(); ay = ay.floor(); bx = bx.floor(); by = by.floor() } else if snap { ax = ax.round(); ay = ay.round(); bx = bx.round(); by = by.round() }
+    let d: V2 = v2(bx - ax, by - ay)
+    s.stroke.drag = d
+    let far: f32 = std.f32.max(std.f32.abs(d.x), std.f32.abs(d.y))
+    // Every dot for small brushes. Large ones don't show the difference.
+    let gap: f32 = if b.tip >= 2 && b.tip < 6 { std.f32.max(b.size * b.gap, 1.0) } else { std.f32.max((b.size / 12.0).floor(), 1.0) }
+    let n: u64 = std.num.min(std.f32.ceil(far / gap).to_u64(), 65536)
+    let add: f32 = if snap { even } else { 0.0 }
+    for i in 0..=n {
+        let t: f32 = if n == 0 { 0.0 } else { i.to_f32() / n.to_f32() }
+        let p: V2 = v2(ax + d.x * t, ay + d.y * t)
+        if snap { p = v2(p.x.round(), p.y.round()) }
+        s.dot_dab(p.x + add, p.y + add)
+    }
+}
+/// The dots at `a` and `b`, the lower one first.
+priv fn brush_span(a: f32, b: f32) -> (i64, i64) {
+    let x: i64 = brush_near(a).floor().to_i64()
+    let y: i64 = brush_near(b).floor().to_i64()
+    (std.num.min(x, y), std.num.max(x, y))
+}
+/// Paints one dot of a flat shape.
+priv fn brush_one(mut s: Surface, x: i64, y: i64) {
+    let k: i64 = s.side.to_i64()
+    if x < 0 || y < 0 || x >= k || y >= k { return }
+    let i: u64 = (y * k + x).to_u64()
+    let own: u32 = s.chart.face[i]
+    if own != 0 && !s.stroke.bar[own.to_u64() - 1] { brush_wet(mut s, i, 255, s.stroke.b.stuff.color) }
+}
+/// A rectangle between two dots, both included. Not `filled` it is drawn with the brush.
+pub fn Surface.dot_rect(mut s: Surface, x0: f32, y0: f32, x1: f32, y1: f32, filled: bool) {
+    if !brush_fits(s) { return }
+    if !filled { s.dot_line(x0, y0, x1, y0); s.dot_line(x1, y0, x1, y1); s.dot_line(x1, y1, x0, y1); s.dot_line(x0, y1, x0, y0); return }
+    let k: i64 = s.side.to_i64()
+    let (ax, bx): (i64, i64) = brush_span(x0, x1)
+    let (ay, by): (i64, i64) = brush_span(y0, y1)
+    for y in std.num.max(ay, 0)..=std.num.min(by, k - 1) { for x in std.num.max(ax, 0)..=std.num.min(bx, k - 1) { brush_one(mut s, x, y) } }
+    s.near = v2(brush_near(x1), brush_near(y1))
+}
+/// How far row `y` of an ellipse reaches to each side of its middle, in dots. Below 0: it has none.
+priv fn brush_row(y: i64, rx: f32, ry: f32) -> f32 {
+    let q: f32 = (y.to_f32() + 0.5 - ry) / ry
+    if q > -1.0 && q < 1.0 { std.f32.sqrt(1.0 - q * q) * rx } else { -1.0 }
+}
+/// An ellipse that fills the rectangle between two dots.
+pub fn Surface.dot_ellipse(mut s: Surface, x0: f32, y0: f32, x1: f32, y1: f32, filled: bool) {
+    if !brush_fits(s) { return }
+    let k: i64 = s.side.to_i64()
+    let (ax, bx): (i64, i64) = brush_span(x0, x1)
+    let (ay, by): (i64, i64) = brush_span(y0, y1)
+    let rx: f32 = (bx - ax + 1).to_f32() * 0.5
+    let ry: f32 = (by - ay + 1).to_f32() * 0.5
+    let far: i64 = std.num.max(s.stroke.b.size.to_i64(), 1)
+    for y in std.num.max(ay, -far)..=std.num.min(by, k + far) {
+        let w: f32 = brush_row(y - ay, rx, ry)
+        for x in std.num.max(ax, -far)..=std.num.min(bx, k + far) {
+            let q: f32 = std.f32.abs((x - ax).to_f32() + 0.5 - rx)
+            if q > w { continue }
+            if filled { brush_one(mut s, x, y); continue }
+            // On the rim, if a neighbor is outside.
+            if q + 1.0 > w || q > brush_row(y - ay - 1, rx, ry) || q > brush_row(y - ay + 1, rx, ry) { s.dot_dab(x.to_f32() + 0.5, y.to_f32() + 0.5) }
+        }
+    }
+    s.near = v2(brush_near(x1), brush_near(y1))
+}
+
+// ---- Filling ----
+
+/// Puts the brush's material on many dots at once. `what`: 0 the face, 1 its island, 2 the object, 3 dots of the same finished color that touch dot `x`, `y`, 4 everything, 5 selected faces.
+/// Hidden and locked objects stay as they are, and with `only` all faces that aren't selected.
+pub fn Surface.bucket(mut s: Surface, layer: u64, b: Brush, what: u8, m: Model, obj: u64, face: u64, x: u32, y: u32) -> Patch {
+    let c: Brush = b
+    c.tip = 0
+    if what == 5 { c.only = true }
+    s.stroke_begin(layer, c, m)
+    if !brush_fits(s) { return s.stroke_end() }
+    let k: u32 = s.side
+    let ink: [u8; 3] = b.stuff.color
+    if what == 3 {
+        if x < k && y < k {
+            let from: u64 = (y * k + x).to_u64()
+            if s.chart.face[from] != 0 {
+                let seen: Vec<bool> = Vec.filled(s.chart.face.len(), false)
+                let todo: Vec<u32> = [from.to_u32()]
+                seen[from] = true
+                let want: [u8; 3] = [s.out.color[from * 4], s.out.color[from * 4 + 1], s.out.color[from * 4 + 2]]
+                while (try todo.pop()).ok() is .Some(w) {
+                    let i: u64 = w.to_u64()
+                    if !s.stroke.bar[s.chart.face[i].to_u64() - 1] { brush_wet(mut s, i, 255, ink) }
+                    let isle: u32 = surf_isle(s, i)
+                    for e in 0..4u32 {
+                        if e == 0 && w % k == 0 || e == 1 && w % k == k - 1 || e == 2 && w < k || e == 3 && w / k == k - 1 { continue }
+                        let j: u32 = match e { 0 => w - 1, 1 => w + 1, 2 => w - k, _ => w + k }
+                        let q: u64 = j.to_u64()
+                        if seen[q] || surf_isle(s, q) != isle || s.out.color[q * 4] != want[0] || s.out.color[q * 4 + 1] != want[1] || s.out.color[q * 4 + 2] != want[2] { continue }
+                        seen[q] = true
+                        todo.push(j)
+                    }
+                }
+            }
+        }
+        return s.stroke_end()
+    }
+    let isle: u32 = 0
+    if what == 1 { let (a, z): (u64, u64) = s.chart.of(obj, face); if a < z { isle = s.geo.flat[a].isle }; if isle == 0 { return s.stroke_end() } }
+    for i in 0..s.chart.face.len() {
+        let own: u64 = s.chart.face[i].to_u64()
+        if own == 0 || s.stroke.bar[own - 1] { continue }
+        let t: Tri = s.chart.tris[own - 1]
+        if what == 0 && (t.obj.to_u64() != obj || t.face.to_u64() != face) || what == 1 && s.geo.flat[own - 1].isle != isle || what == 2 && t.obj.to_u64() != obj { continue }
+        brush_wet(mut s, i, 255, ink)
+    }
+    if what == 0 {
+        // Its dots may belong to another face that lies on the same place.
+        let (a, z): (u64, u64) = s.chart.of(obj, face)
+        for t in a..z {
+            if s.stroke.bar[t] { continue }
+            let r: Tri = s.chart.tris[t]
+            for qy in r.y0..r.y1 { for qx in r.x0..r.x1 { let i: u64 = (qy * k + qx).to_u64(); if s.chart.face[i] != 0 && bake_inside(s.geo.flat[t], qx.to_f32() + 0.5, qy.to_f32() + 0.5) { brush_wet(mut s, i, 255, ink) } } }
+        }
+    }
+    s.stroke_end()
+}
+/// Changes a whole mask. `what`: 0 takes it away, so the layer shows everywhere, 1 hides everything, 2 shows everything, 3 turns it over.
+pub fn Surface.mask_all(mut s: Surface, layer: u64, what: u8) -> Patch {
+    if s.stroke.on { let _ = s.stroke_end() }
+    if layer >= s.layers.len() { return Patch {} }
+    let n: u64 = s.side.to_u64() * s.side.to_u64()
+    let old: Vec<u8> = std.mem.take(mut s.layers[layer].mask.px)
+    let there: bool = old.len() == n
+    let p: Patch = Patch { side: s.side, layer: s.layers[layer].id }
+    if !there && what == 0 { return p }
+    if what != 0 {
+        s.layers[layer].mask.parts = 1
+        s.layers[layer].mask.px = Vec.filled(n, if what == 2 { 255 } else { 0 })
+        if what == 3 && there { for i in 0..n { s.layers[layer].mask.px[i] = 255 - old[i] } }
+    }
+    let q: PatchPart = PatchPart { map: BRUSH_MASK.to_u8(), was: there, fill: 0 }
+    for t in 0..s.dirty.len() { q.tiles.push(t.to_u32()); q.px.push_bytes(brush_cut(old, s.side, t.to_u32(), 1)) }
+    p.parts.push(move q)
+    s.touch_all()
+    p
+}

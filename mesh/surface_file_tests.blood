@@ -1,0 +1,87 @@
+namespace mesh
+
+priv fn sfile_t_made() -> (Model, Surface) {
+    let m: Model = surf_t_model()
+    m.objs.push(Obj.cylinder(0.4, 1.0, 6))
+    m.objs[1].mirror = 1
+    m.objs[1].smooth = 40.0
+    m.objs[1].locked = true
+    m.objs[0].f[2].sel = true
+    m.objs[0].v[3].sel = true
+    m.objs[0].marks = [edge_key(0, 1)]
+    m.next = 9
+    let _ = m.unwrap(48, 2, true)
+    let s: Surface = surf_t_rich(m, 48)
+    s.own.push(Palette { name: "Mine", c: [[1, 2, 3], [4, 5, 6]] })
+    s.relief = 2.5
+    s.stroke_begin(3, Brush { stuff: Stuff { on: 511, color: [250, 30, 30] }, size: 9.0, hard: 0.3 }, m)
+    s.dab(m, 0, v3(0.5, 0.9, 0.4), v3(1.0, 0.0, 0.0))
+    let _ = s.stroke_end()
+    let _ = s.mask_all(0, 2)
+    (move m, move s)
+}
+test "a surface comes back as it was saved" {
+    let (m, s): (Model, Surface) = sfile_t_made()
+    let a: Vec<u8> = [7, 7, 7]
+    s.write(mut a)
+    m.write(mut a)
+    a.push(99)
+    let at: u64 = 3
+    let t: Surface = Surface.read(a, mut at)?
+    let n: Model = Model.read(a, mut at)?
+    assert at == a.len() - 1
+    let b: Vec<u8> = [7, 7, 7]
+    t.write(mut b)
+    n.write(mut b)
+    b.push(99)
+    assert brush_same(a, b)
+    assert n.objs[1].mirror == 1 && n.objs[1].locked && n.objs[0].f[2].sel && n.objs[0].v[3].sel && n.next == 9 && n.objs[0].marks.len() == 1 && n.objs[1].smooth == 40.0
+    t.fit(n)
+    surf_t_all(mut s)
+    surf_t_all(mut t)
+    assert surf_t_same(s, t)
+}
+test "chunks from later versions are skipped, shorter ones filled up" {
+    let a: Vec<u8> = std.bytes.of_str("BMSF")
+    sfile_int(mut a, 1)
+    let h: Vec<u8> = []
+    sfile_int(mut h, 32)
+    sfile_chunk(mut a, "HEAD", h)
+    sfile_chunk(mut a, "WHAT", [1, 2, 3])
+    h.clear()
+    sfile_int(mut h, 4)
+    sfile_text(mut h, "Short")
+    sfile_chunk(mut a, "LAYR", h)
+    sfile_chunk(mut a, "DONE", [])
+    let at: u64 = 0
+    let s: Surface = Surface.read(a, mut at)?
+    assert s.side == 32 && s.layers.len() == 1 && s.layers[0].name == "Short" && s.layers[0].on && s.layers[0].opacity == 1.0 && s.layers[0].place.cam.m[5] == 1.0 && s.layers[0].a.spec == 255
+    let later: Vec<u8> = a.clone()
+    later[4] = 2
+    at = 0
+    assert (try Surface.read(later, mut at)).is_err()
+    at = 0
+    assert (try Model.read(a, mut at)).is_err() && at == 0
+}
+test "damaged files are refused or read, never a trap" {
+    let (m, s): (Model, Surface) = sfile_t_made()
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    s.write(mut a)
+    m.write(mut b)
+    let bad: u64 = 0
+    for k in 0..700u32 {
+        let c: Vec<u8> = if k % 2 == 0 { a.clone() } else { b.clone() }
+        let r: u32 = pat_hash(k, 1, 2, 3)
+        let n: u64 = c.len()
+        if k % 5 == 0 { c.truncate(r.to_u64() % n) } else {
+            // The numbers near the start decide the most.
+            for j in 0..(k % 3 + 1) { let q: u32 = pat_hash(k, j, 5, 6); let i: u64 = q.to_u64() % (if j == 0 { n } else { std.num.min(n, 600) }); c[i] = (if q % 4 == 0 { 255 } else { q >> 16 }).to_u8() }
+        }
+        let at: u64 = 0
+        if k % 2 == 0 {
+            if (try Surface.read(c, mut at)).ok() is .Some(t) { if k % 20 == 2 { let u: Surface = t.clone(); u.fit(m); let _ = u.work(std.u32.MAX) } } else { bad += 1 }
+        } else { if (try Model.read(c, mut at)).ok() is .Some(t) { let g: Chart = Chart.make(t, 16); let _ = Geo.make(t, g, true) } else { bad += 1 } }
+    }
+    assert bad > 200
+}

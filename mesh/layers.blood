@@ -56,3 +56,73 @@ pub struct Palette { pub name: str, pub c: Vec<[u8; 3]> }
     pub sharp: f32 = 0.0
     pub seamless: bool = false
 }
+
+/// One map of one layer: `parts` bytes for each dot. Empty `px`: nothing there.
+pub struct Plane { pub parts: u32 = 1, pub px: Vec<u8> = [] }
+
+// Kinds of layers.
+pub const PAINT: u8 = 0
+pub const FILL: u8 = 1
+pub const PICTURE: u8 = 2
+pub const PIXELIZE: u8 = 3
+
+/// How a picture lies on the shape. `mode`: 0 box, along the main axis of each face; 1 straight through along `axis`; 2 by the texture's own places; 3 every face filled, up stays up; 4 from the camera.
+/// `size`: meters across for modes 0 and 1, otherwise 1 fits exactly. `at`: moves it, in the same unit. `turn`: radians, counterclockwise. `tile`: goes on past its edges.
+/// Modes 0 and 1 start with the middle of the picture on the middle of the object.
+/// `cam`: view and projection of the camera for mode 4. Only faces turned toward `eye` that it can see get the picture, which fills the camera's view.
+@derive(Copy) pub struct Place {
+    pub mode: u8 = 0
+    pub size: f32 = 1.0
+    pub at: V2 = V2 {}
+    pub turn: f32 = 0.0
+    pub flip: bool = false
+    pub axis: u8 = 2
+    pub cam: M4 = M4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    pub eye: V3 = V3 {}
+    pub tile: bool = true
+}
+/// A mask that finds its own places. `kind`: 0 none, 1 worn edges, 2 crevices, 3 from below, 4 from above, 5 facing up, 6 pattern, 7 bright color below, 8 dark color below.
+/// `amount`: 0 nothing, 1 everything. `soft`: how wide the border fades. `rough`: how much noise breaks it up.
+/// `scale`: meters for one repeat of the noise, or of the pattern. `pattern`: for kind 6 the pattern itself, for the others what the border breaks up along, 0 for plain noise.
+@derive(Copy) pub struct Auto {
+    pub kind: u8 = 0
+    pub amount: f32 = 0.5
+    pub soft: f32 = 0.1
+    pub rough: f32 = 0.4
+    pub scale: f32 = 0.5
+    pub pattern: u8 = 0
+    pub seed: u32 = 0
+    pub flip: bool = false
+}
+
+/// One layer. `kind`: 0 dots painted by hand, 1 a fill of one or two materials, 2 a picture projected onto the shape, 3 the pixelizer on the color of everything below.
+/// `planes`: `MAPS` of them, for painted layers, each empty until it is painted on. `mask`: one part, empty is everywhere.
+/// Fills go from `a` to `b` along `pattern`. A map that only one of the two touches shows only where that one is.
+/// `scale`: meters for one repeat. `balance`: -1 all `a`, 1 all `b`. `crisp`: 0 as the pattern is, 1 a hard border. `relief`: how much of the pattern's height goes into BUMP.
+/// Pictures use `a` for every map but the color. `bumpy`: height out of the photo, below 0 turned over. `roughly`: how much the photo changes the roughness. `even`: takes light and shade out of the photo.
+/// `tune`: for pictures and for the pixelizer.
+pub struct Layer {
+    pub id: u32 = 0
+    pub name: str = ""
+    pub kind: u8 = 0
+    pub on: bool = true
+    pub opacity: f32 = 1.0
+    pub blend: u8 = 0
+    pub planes: Vec<Plane> = []
+    pub a: Stuff = Stuff {}
+    pub b: Stuff = Stuff {}
+    pub pattern: u8 = 0
+    pub scale: f32 = 1.0
+    pub seed: u32 = 0
+    pub balance: f32 = 0.0
+    pub crisp: f32 = 0.0
+    pub relief: f32 = 0.0
+    pub picture: u32 = 0
+    pub place: Place = Place {}
+    pub tune: Tune = Tune {}
+    pub bumpy: f32 = 0.0
+    pub roughly: f32 = 0.0
+    pub even: f32 = 0.0
+    pub mask: Plane = Plane {}
+    pub auto: Auto = Auto {}
+}

@@ -1,0 +1,41 @@
+namespace mesh
+
+test "every ready material and wear is sound" {
+    let names: Set<str> = Set.new()
+    for i in 0..stuff_count() {
+        let r: Ready = stuff_at(i)
+        assert r.name.len() > 0 && !names.contains(r.name)
+        let _ = names.insert(r.name.clone())
+        assert r.pattern.to_u64() < PATTERNS && r.scale > 0.0 && r.a.on == STUFF_ALL && r.b.on == STUFF_ALL
+        // Bare metal is bright, nothing else is brighter than snow or darker than coal.
+        for s in [r.a, r.b] { let b: f32 = surf_bright(surf_col(s.color)); assert b > 0.03 && b < 0.98 }
+        let l: Layer = r.layer()
+        assert l.kind == FILL && l.name == r.name && l.a.color == r.a.color
+    }
+    assert stuff_count() >= 36 && stuff_at(999).name == stuff_at(stuff_count() - 1).name
+    for i in 0..wear_count() {
+        let l: Layer = wear_at(i)
+        assert l.name.len() > 0 && !names.contains(l.name) && l.kind == FILL && l.auto.kind > 0 && l.a.on != 0
+        let _ = names.insert(l.name.clone())
+    }
+    assert wear_count() >= 8
+}
+test "every wear layer shows, but not everywhere" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(stuff_at(0).layer(), 0)
+    for f in 0..6u64 { m.objs[0].f[f].sel = true; m.objs[0].inset(0.15); m.objs[0].extrude(-0.1); m.objs[0].select_none() }
+    let _ = m.unwrap(64, 2, true)
+    s.fit(m)
+    surf_t_all(mut s)
+    let bare: Vec<u8> = s.out.color.clone()
+    for i in 0..wear_count() {
+        let at: u64 = s.add(wear_at(i), 1)
+        while !s.bake(1 << 30) {}
+        surf_t_all(mut s)
+        let n: f32 = 0.0
+        let all: f32 = 0.0
+        for q in 0..4096u64 { if s.chart.face[q] != 0 { all += 1.0; if (s.out.color[q * 4].to_i32() - bare[q * 4].to_i32()).abs() > 4 { n += 1.0 } } }
+        assert n / all > 0.02 && n / all < 0.97
+        let _ = try s.layers.remove(at)
+    }
+}

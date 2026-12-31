@@ -1,0 +1,444 @@
+namespace mesh
+// What the shape alone says about every dot: how near a sharp edge or a crevice is, and how much light gets there. Also whether a ray hits anything.
+
+/// How a triangle lies on the texture. A dot at `x`, `y` (its middle) shows `o + ax x + ay y`. `sx`, `sy`: the way across and down the texture grows, in dots for each meter.
+/// `fine`: dots for each meter. `mid`, `r`: a ball around the triangle. `isle`: a number that no other island has.
+@derive(Copy) pub struct Flat { o: V3 = V3 {}, ax: V3 = V3 {}, ay: V3 = V3 {}, wy: V3 = V3 {}, wz: V3 = V3 {}, pub sx: V3 = V3 {}, pub sy: V3 = V3 {}, pub fine: f32 = 0.0, pub mid: V3 = V3 {}, pub r: f32 = 0.0, pub isle: u32 = 0 }
+priv fn bake_flat(t: Tri, side: u32) -> Flat {
+    let s: f32 = side.to_f32()
+    let e: V3 = t.p[1].sub(t.p[0])
+    let g: V3 = t.p[2].sub(t.p[0])
+    let a: V2 = t.uv[1].sub(t.uv[0]).scale(s)
+    let b: V2 = t.uv[2].sub(t.uv[0]).scale(s)
+    let q: V2 = t.uv[0].scale(s)
+    let f: Flat = Flat { wy: v3(0.0, 0.0, -1.0) }
+    f.mid = t.p[0].add(t.p[1]).add(t.p[2]).scale(1.0 / 3.0)
+    f.r = std.f32.max(f.mid.dist(t.p[0]), std.f32.max(f.mid.dist(t.p[1]), f.mid.dist(t.p[2])))
+    let d: f32 = a.cross(b)
+    if std.f32.abs(d) > 1e-6 {
+        f.wy = v3(b.y / d, -b.x / d, (q.y * b.x - q.x * b.y) / d)
+        f.wz = v3(-a.y / d, a.x / d, (q.x * a.y - q.y * a.x) / d)
+        f.ax = e.scale(f.wy.x).along(g, f.wz.x)
+        f.ay = e.scale(f.wy.y).along(g, f.wz.y)
+        f.o = t.p[0].along(e, f.wy.z).along(g, f.wz.z)
+    }
+    let ee: f32 = e.dot(e)
+    let eg: f32 = e.dot(g)
+    let gg: f32 = g.dot(g)
+    let k: f32 = ee * gg - eg * eg
+    if k > 1e-20 {
+        f.sx = e.scale((gg * a.x - eg * b.x) / k).along(g, (ee * b.x - eg * a.x) / k)
+        f.sy = e.scale((gg * a.y - eg * b.y) / k).along(g, (ee * b.y - eg * a.y) / k)
+        f.fine = std.f32.sqrt(std.f32.abs(d) / std.f32.sqrt(k))
+        if !(f.fine < 1e9) { f.fine = 0.0 }
+    }
+    f
+}
+/// The place that a point of the texture shows, in dots, if it is inside the triangle.
+@inline priv fn bake_inside(f: Flat, x: f32, y: f32) -> bool {
+    let b: f32 = f.wy.x * x + f.wy.y * y + f.wy.z
+    let c: f32 = f.wz.x * x + f.wz.y * y + f.wz.z
+    b >= 0.0 && c >= 0.0 && b + c <= 1.0
+}
+@inline priv fn bake_at(f: Flat, x: f32, y: f32) -> V3 { f.o.along(f.ax, x).along(f.ay, y) }
+/// The place in meters that dot `i` shows, the same as `Chart.point` but quicker.
+@inline priv fn bake_spot(c: Chart, flat: [Flat], i: u64) -> V3 {
+    let own: u64 = c.face[i].to_u64()
+    if own == 0 { return V3 {} }
+    let s: u64 = c.side.to_u64()
+    let x: f32 = (i % s).to_f32() + 0.5
+    let y: f32 = (i / s).to_f32() + 0.5
+    let f: Flat = flat[own - 1]
+    if bake_inside(f, x, y) { bake_at(f, x, y) } else { c.point(i) }
+}
+
+/// A box around some triangles. `n`: how many, from `at` on. 0: two boxes, at `at` and the one after.
+@derive(Copy) priv struct BakeBox { lo: V3 = V3 {}, hi: V3 = V3 {}, at: u32 = 0, n: u32 = 0 }
+/// A corner of a triangle and the ways to the others.
+@derive(Copy) priv struct BakeTri { a: V3, e: V3, g: V3 }
+/// A sharp edge: its start, the way to its end, one over the square of its length, and how sharp it is.
+@derive(Copy) priv struct BakeEdge { a: V3, d: V3, k: f32, s: f32 }
+/// Sizes of one object, with its mirrored half.
+@derive(Copy) pub struct Room { pub lo: V3 = V3 {}, pub hi: V3 = V3 {}, pub pivot: V3 = V3 {}, pub mid: V3 = V3 {}, pub size: f32 = 0.0, pub shown: bool = true }
+
+priv const BAKE_RAYS: u64 = 64
+/// How far worn edges and dirt in crevices can reach, as a part of the object's size.
+priv const BAKE_REACH: f32 = 0.12
+/// Edges that bend less than this many degrees are not edges to the eye.
+priv const BAKE_BEND: f32 = 20.0
+
+/// `edge`: 255 at a sharp edge that sticks out, 0 where none is in reach. `gap`: the same for edges that go in. `light`: 255 is open sky, 0 is dark.
+/// `room`: one for each object. `passes`: how many times `light` got better.
+pub struct Geo {
+    pub floor: bool = true
+    pub edge: Vec<u8> = []
+    pub gap: Vec<u8> = []
+    pub light: Vec<u8> = []
+    pub room: Vec<Room> = []
+    pub flat: Vec<Flat> = []
+    pub passes: u32 = 0
+    pub lit: bool = false
+    pub edged: bool = false
+    topo: Vec<Topo> = []
+    pts: Vec<Vec<V3>> = []
+    // For every edge: how sharp, above 0 it sticks out, below 0 it goes in.
+    bend: Vec<Vec<f32>> = []
+    box: Vec<BakeBox> = []
+    tri: Vec<BakeTri> = []
+    // Where the work is: the object and face for edges, the dot and ray for light.
+    obj: u64 = 0
+    face: u64 = 0
+    dot: u64 = 0
+    done: u64 = 0
+    open: Vec<u8> = []
+    ways: Vec<(V3, f32)> = []
+}
+
+/// Gets everything ready that the slices need. `floor`: the ground at y = 0 keeps light away too.
+pub fn Geo.make(m: Model, c: Chart, floor: bool) -> Geo {
+    let g: Geo = Geo { floor }
+    let isles: Map<u64, u32> = Map.new()
+    for t in c.tris {
+        let f: Flat = bake_flat(t, c.side)
+        let key: u64 = (t.obj.to_u64() << 32) | t.island.to_u64()
+        if isles.lookup(key) is .Some(i) { f.isle = i } else { f.isle = isles.len().to_u32() + 1; isles.insert(key, f.isle) }
+        g.flat.push(f)
+    }
+    let ids: Vec<u32> = []
+    for o in m.objs {
+        let k: u64 = if o.mirror >= 1 && o.mirror <= 3 { o.mirror.to_u64() - 1 } else { 3 }
+        let (lo, hi): (V3, V3) = o.bounds()
+        if k < 3 && o.v.len() > 0 {
+            let a: f32 = 2.0 * o.pivot.at(k) - lo.at(k)
+            let b: f32 = 2.0 * o.pivot.at(k) - hi.at(k)
+            lo = lo.with(k, std.f32.min(lo.at(k), std.f32.min(a, b)))
+            hi = hi.with(k, std.f32.max(hi.at(k), std.f32.max(a, b)))
+        }
+        g.room.push(Room { lo, hi, pivot: o.pivot, mid: lo.lerp(hi, 0.5), size: hi.dist(lo), shown: !o.hidden })
+        let t: Topo = Topo.make(o)
+        g.bend.push(bake_bends(o, t, k))
+        g.topo.push(move t)
+        let pts: Vec<V3> = Vec.with_capacity(o.v.len())
+        for v in o.v { pts.push(v.p) }
+        g.pts.push(move pts)
+        if o.hidden { continue }
+        for f in 0..o.f.len() {
+            ids.clear()
+            o.triangles(f, mut ids)
+            for i in 0..ids.len() / 3 {
+                let p: [V3; 3] = [o.pos(o.f[f].c[ids[i * 3].to_u64()].v), o.pos(o.f[f].c[ids[i * 3 + 1].to_u64()].v), o.pos(o.f[f].c[ids[i * 3 + 2].to_u64()].v)]
+                g.tri.push(BakeTri { a: p[0], e: p[1].sub(p[0]), g: p[2].sub(p[0]) })
+                if k < 3 {
+                    for j in 0..3u64 { p[j] = p[j].with(k, 2.0 * o.pivot.at(k) - p[j].at(k)) }
+                    g.tri.push(BakeTri { a: p[0], e: p[1].sub(p[0]), g: p[2].sub(p[0]) })
+                }
+            }
+        }
+    }
+    bake_boxes(mut g)
+    let n: u64 = c.face.len()
+    g.edge = Vec.filled(n, 0)
+    g.gap = Vec.filled(n, 0)
+    g.light = Vec.filled(n, 255)
+    // Ways over a half ball, more of them straight up, as spread out as they can be. Each has its own length, so far things darken less.
+    for i in 0..BAKE_RAYS {
+        let k: f32 = i.to_f32() + 0.5
+        let u: f32 = bake_part(k * 0.7548777)
+        let (s, co): (f32, f32) = std.f32.sin_cos(bake_part(k * 0.5698403) * std.f32.TAU)
+        let r: f32 = std.f32.sqrt(u)
+        g.ways.push((v3(r * co, r * s, std.f32.sqrt(1.0 - u)), 0.05 + 0.95 * bake_part(k * 0.618034)))
+    }
+    g
+}
+@inline priv fn bake_part(x: f32) -> f32 { x - x.floor() }
+
+/// How sharp each edge is. `k`: the mirror's axis, 3 for none.
+priv fn bake_bends(o: Obj, t: Topo, k: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(t.e.len())
+    let least: f32 = if o.smooth > BAKE_BEND { o.smooth } else { BAKE_BEND }
+    let nor: Vec<V3> = Vec.with_capacity(o.f.len())
+    for f in 0..o.f.len() { nor.push(o.normal(f)) }
+    for e in t.e {
+        let n: V3 = nor[e.f0.to_u64()]
+        let a: V3 = o.pos(e.a)
+        let b: V3 = o.pos(e.b)
+        let m: V3 = V3 {}
+        // Into the second face, away from the edge.
+        let way: V3 = V3 {}
+        if e.n > 1 {
+            let f: u64 = e.f1.to_u64()
+            m = nor[f]
+            let c: u64 = e.c1.to_u64()
+            way = m.cross(o.pos(o.f[f].c[(c + 1) % o.f[f].c.len()].v).sub(o.pos(o.f[f].c[c].v))).unit()
+        } else if k < 3 && std.f32.abs(a.at(k) - o.pivot.at(k)) < 1e-4 && std.f32.abs(b.at(k) - o.pivot.at(k)) < 1e-4 {
+            m = n.with(k, -n.at(k))
+            let w: V3 = n.cross(b.sub(a)).unit()
+            way = w.with(k, -w.at(k))
+        } else { out.push(1.0); continue }
+        if n.dot(n) < 0.5 || m.dot(m) < 0.5 { out.push(0.0); continue }
+        let deg: f32 = std.f32.acos(std.f32.max(-1.0, std.f32.min(1.0, n.dot(m)))) * 57.29578
+        if !(deg > least) { out.push(0.0); continue }
+        let sharp: f32 = std.f32.min(0.4 + deg / 100.0, 1.0)
+        out.push(if way.dot(n) < 0.0 { sharp } else { -sharp })
+    }
+    out
+}
+
+// Finding what a ray hits.
+
+/// Puts the triangles into boxes in boxes.
+priv fn bake_boxes(mut g: Geo) {
+    if g.tri.len() == 0 { return }
+    g.box.push(BakeBox { n: g.tri.len().to_u32() })
+    // Box and how deep it is.
+    let todo: Vec<(u32, u32)> = [(0, 0)]
+    while (try todo.pop()).ok() is .Some(w) {
+        let (at, deep): (u32, u32) = w
+        let b: BakeBox = g.box[at.to_u64()]
+        let from: u64 = b.at.to_u64()
+        let to: u64 = from + b.n.to_u64()
+        b.lo = v3(1e30, 1e30, 1e30)
+        b.hi = v3(-1e30, -1e30, -1e30)
+        let lo: V3 = b.lo
+        let hi: V3 = b.hi
+        for i in from..to {
+            let t: BakeTri = g.tri[i]
+            let p: V3 = t.a.add(t.e)
+            let q: V3 = t.a.add(t.g)
+            b.lo = b.lo.min(t.a).min(p).min(q)
+            b.hi = b.hi.max(t.a).max(p).max(q)
+            let c: V3 = bake_mid(t)
+            lo = lo.min(c)
+            hi = hi.max(c)
+        }
+        if to - from > 4 && deep < 40 {
+            let d: V3 = hi.sub(lo)
+            let k: u64 = if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
+            let cut: f32 = (lo.at(k) + hi.at(k)) * 0.5
+            let i: u64 = from
+            let j: u64 = to
+            while i < j {
+                if bake_mid(g.tri[i]).at(k) < cut { i += 1 }
+                else { j -= 1; let t: BakeTri = g.tri[i]; g.tri[i] = g.tri[j]; g.tri[j] = t }
+            }
+            if i == from || i == to { i = from + (to - from) / 2 }
+            b.n = 0
+            b.at = g.box.len().to_u32()
+            g.box.push(BakeBox { at: from.to_u32(), n: (i - from).to_u32() })
+            g.box.push(BakeBox { at: i.to_u32(), n: (to - i).to_u32() })
+            todo.push((b.at, deep + 1))
+            todo.push((b.at + 1, deep + 1))
+        }
+        g.box[at.to_u64()] = b
+    }
+}
+@inline priv fn bake_mid(t: BakeTri) -> V3 { t.a.along(t.e, 0.33333334).along(t.g, 0.33333334) }
+@inline priv fn bake_over(x: f32) -> f32 { if std.f32.abs(x) > 1e-12 { 1.0 / x } else if x < 0.0 { -1e12 } else { 1e12 } }
+
+/// True if something is within `far` of `from` along `dir`, which has length one. The floor doesn't count.
+pub fn Geo.ray(g: Geo, from: V3, dir: V3, far: f32) -> bool {
+    if g.box.len() == 0 { return false }
+    let inv: V3 = v3(bake_over(dir.x), bake_over(dir.y), bake_over(dir.z))
+    let todo: [u32; 48] = [0; 48]
+    let n: u64 = 1
+    while n > 0 {
+        n -= 1
+        let b: BakeBox = g.box[todo[n].to_u64()]
+        let x0: f32 = (b.lo.x - from.x) * inv.x
+        let x1: f32 = (b.hi.x - from.x) * inv.x
+        let y0: f32 = (b.lo.y - from.y) * inv.y
+        let y1: f32 = (b.hi.y - from.y) * inv.y
+        let z0: f32 = (b.lo.z - from.z) * inv.z
+        let z1: f32 = (b.hi.z - from.z) * inv.z
+        let near: f32 = std.f32.max(std.f32.max(std.f32.min(x0, x1), std.f32.min(y0, y1)), std.f32.max(std.f32.min(z0, z1), 0.0))
+        let end: f32 = std.f32.min(std.f32.min(std.f32.max(x0, x1), std.f32.max(y0, y1)), std.f32.min(std.f32.max(z0, z1), far))
+        if near > end * 1.00001 + 1e-7 { continue }
+        if b.n == 0 {
+            if n + 2 <= 48 { todo[n] = b.at; todo[n + 1] = b.at + 1; n += 2 }
+            continue
+        }
+        for i in b.at.to_u64()..b.at.to_u64() + b.n.to_u64() {
+            let t: BakeTri = g.tri[i]
+            let p: V3 = dir.cross(t.g)
+            let d: f32 = t.e.dot(p)
+            if d == 0.0 { continue }
+            let k: f32 = 1.0 / d
+            let s: V3 = from.sub(t.a)
+            let u: f32 = s.dot(p) * k
+            if !(u >= 0.0 && u <= 1.0) { continue }
+            let q: V3 = s.cross(t.e)
+            let v: f32 = dir.dot(q) * k
+            if !(v >= 0.0 && u + v <= 1.0) { continue }
+            let w: f32 = t.g.dot(q) * k
+            if w > 0.0 && w < far { return true }
+        }
+    }
+    false
+}
+
+// Edges.
+
+/// Finds the edges near each face, `budget` dots at a time. True when all are done.
+pub fn Geo.edges(mut g: Geo, c: Chart, budget: u64) -> bool {
+    if g.edged { return true }
+    let spent: u64 = 0
+    let seen: Vec<u32> = []
+    let some: Vec<BakeEdge> = []
+    while g.obj < g.topo.len() {
+        if g.face >= g.topo[g.obj].first.len() { g.obj += 1; g.face = 0; continue }
+        if spent >= budget { return false }
+        let (a, b): (u64, u64) = c.of(g.obj, g.face)
+        spent += 4
+        if a < b {
+            let reach: f32 = g.room[g.obj].size * BAKE_REACH
+            bake_near(g, reach, mut seen, mut some)
+            if some.len() > 0 && reach > 0.0 {
+                for t in a..std.num.min(b, c.tris.len()) { spent += bake_edge_dots(mut g, c, t, reach, some) }
+            }
+        }
+        g.face += 1
+    }
+    g.edged = true
+    true
+}
+priv fn bake_edge_dots(mut g: Geo, c: Chart, t: u64, reach: f32, some: [BakeEdge]) -> u64 {
+    let r: Tri = c.tris[t]
+    let own: u32 = t.to_u32() + 1
+    let n: u64 = 0
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let i: u64 = (y * c.side + x).to_u64()
+            if c.face[i] != own { continue }
+            n += 1
+            let p: V3 = bake_spot(c, g.flat, i)
+            let e: f32 = 0.0
+            let k: f32 = 0.0
+            for s in some {
+                let q: V3 = p.sub(s.a)
+                let d: V3 = q.along(s.d, -std.f32.max(0.0, std.f32.min(1.0, q.dot(s.d) * s.k)))
+                let v: f32 = 1.0 - std.f32.sqrt(d.dot(d)) / reach
+                if v <= 0.0 { continue }
+                if s.s > 0.0 { e = std.f32.max(e, v * s.s) } else { k = std.f32.max(k, -v * s.s) }
+            }
+            g.edge[i] = (e * 255.0 + 0.5).to_u8()
+            g.gap[i] = (k * 255.0 + 0.5).to_u8()
+        }
+    }
+    n
+}
+/// The sharp edges within reach of the face at hand, going from face to face, so nothing comes through a thin wall.
+priv fn bake_near(g: Geo, reach: f32, mut seen: Vec<u32>, mut some: Vec<BakeEdge>) {
+    seen.clear()
+    some.clear()
+    let t: view Topo = g.topo[g.obj]
+    let pts: [V3] = g.pts[g.obj]
+    let bend: [f32] = g.bend[g.obj]
+    let lo: V3 = v3(1e30, 1e30, 1e30)
+    let hi: V3 = v3(-1e30, -1e30, -1e30)
+    let (a, b): (u64, u64) = bake_sides(t, g.face)
+    for i in a..b { let e: Edge = t.e[t.of[i].to_u64()]; lo = lo.min(pts[e.a.to_u64()]).min(pts[e.b.to_u64()]); hi = hi.max(pts[e.a.to_u64()]).max(pts[e.b.to_u64()]) }
+    seen.push(g.face.to_u32())
+    let used: Vec<u32> = []
+    let at: u64 = 0
+    while at < seen.len() && at < 96 && some.len() < 64 {
+        let f: u32 = seen[at]
+        at += 1
+        let (from, to): (u64, u64) = bake_sides(t, f.to_u64())
+        for i in from..to {
+            let k: u32 = t.of[i]
+            let e: Edge = t.e[k.to_u64()]
+            let p: V3 = pts[e.a.to_u64()]
+            let q: V3 = pts[e.b.to_u64()]
+            // How far the boxes around the edge and the first face are apart.
+            let gap: V3 = p.min(q).sub(hi).max(lo.sub(p.max(q))).max(V3 {})
+            if gap.dot(gap) >= reach * reach { continue }
+            let s: f32 = bend[k.to_u64()]
+            if s != 0.0 && !used.contains(k) {
+                used.push(k)
+                let d: V3 = q.sub(p)
+                some.push(BakeEdge { a: p, d, k: 1.0 / std.f32.max(d.dot(d), 1e-20), s })
+            }
+            let other: u32 = if e.f0 == f { e.f1 } else { e.f0 }
+            if e.n > 1 && !seen.contains(other) { seen.push(other) }
+        }
+    }
+}
+/// Where the edges of a face are in `of`.
+priv fn bake_sides(t: Topo, f: u64) -> (u64, u64) { (t.first[f].to_u64(), if f + 1 < t.first.len() { t.first[f + 1].to_u64() } else { t.of.len() }) }
+
+// Light.
+
+/// Sends up to about `budget` rays from the dots to see how much of the sky they see. It gets better five times: with 4 rays for each dot, then 8, 16, 32 and 64.
+/// True when all are done.
+pub fn Geo.work(mut g: Geo, c: Chart, budget: u64) -> bool {
+    if g.lit { return true }
+    let n: u64 = std.num.min(c.face.len(), g.light.len())
+    if g.open.len() != n { g.open = Vec.filled(n, 0) }
+    let spent: u64 = 0
+    let side: u64 = c.side.to_u64()
+    while g.done < BAKE_RAYS {
+        let to: u64 = std.num.max(g.done * 2, 4)
+        while g.dot < n {
+            if spent >= budget { return false }
+            let i: u64 = g.dot
+            g.dot += 1
+            spent += 1
+            if c.face[i] == 0 { continue }
+            let t: Tri = c.tris[c.face[i].to_u64() - 1]
+            let r: Room = g.room[t.obj.to_u64()]
+            let z: V3 = t.n
+            if z.dot(z) < 0.5 { continue }
+            let x: V3 = z.side()
+            let y: V3 = z.cross(x)
+            // Each of 4 x 4 dots turns the ways by its own amount, which the smoothing afterwards evens out.
+            let turn: f32 = ([0u8, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5][i / side % 4 * 4 + i % side % 4]).to_f32() * 0.3926991
+            let (sn, cs): (f32, f32) = std.f32.sin_cos(turn)
+            let from: V3 = bake_spot(c, g.flat, i).along(z, r.size * 0.0005 + 1e-6)
+            let far: f32 = r.size * 0.6
+            let open: u8 = g.open[i]
+            for k in g.done..to {
+                let w: (V3, f32) = g.ways[k]
+                let d: V3 = x.scale(w.0.x * cs - w.0.y * sn).along(y, w.0.x * sn + w.0.y * cs).along(z, w.0.z)
+                let l: f32 = far * w.1
+                let dark: bool = if g.floor && d.y < 0.0 && from.y + d.y * l < 0.0 { true } else { g.ray(from, d, l) }
+                if !dark && open < 255 { open += 1 }
+            }
+            spent += to - g.done
+            g.open[i] = open
+        }
+        g.dot = 0
+        g.done = to
+        bake_soften(mut g, c)
+        g.passes += 1
+    }
+    g.lit = true
+    true
+}
+/// Turns counts into light, each dot with those next to it on the same flat part.
+priv fn bake_soften(mut g: Geo, c: Chart) {
+    let s: u64 = c.side.to_u64()
+    let k: f32 = 255.0 / g.done.to_f32()
+    for i in 0..std.num.min(c.face.len(), g.open.len()) {
+        let own: u32 = c.face[i]
+        if own == 0 { continue }
+        let isle: u32 = g.flat[own.to_u64() - 1].isle
+        let n: V3 = c.tris[own.to_u64() - 1].n
+        let sum: f32 = 0.0
+        let all: f32 = 0.0
+        let x: u64 = i % s
+        for y in (if i >= s { i / s - 1 } else { 0 })..std.num.min(i / s + 2, s) {
+            for q in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, s) {
+                let j: u64 = y * s + q
+                let o: u32 = c.face[j]
+                if o == 0 { continue }
+                if o != own && (g.flat[o.to_u64() - 1].isle != isle || c.tris[o.to_u64() - 1].n.dot(n) < 0.95) { continue }
+                let w: f32 = (if q == x { 2.0 } else { 1.0 }) * (if y == i / s { 2.0 } else { 1.0 })
+                sum += g.open[j].to_f32() * w
+                all += w
+            }
+        }
+        g.light[i] = (sum / std.f32.max(all, 1.0) * k + 0.5).to_u8()
+    }
+}
+/// Starts the light over, after `floor` changed.
+pub fn Geo.restart(mut g: Geo) { g.lit = false; g.dot = 0; g.done = 0; g.passes = 0; g.open = [] }

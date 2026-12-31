@@ -1,0 +1,429 @@
+namespace mesh
+
+priv fn surf_t_model() -> Model { let m: Model = Model {}; m.objs.push(Obj.box(v3(1.0, 1.0, 1.0))); m }
+priv fn surf_t_new(m: Model, side: u32) -> Surface { let s: Surface = Surface.new(side); s.fit(m); s }
+priv fn surf_t_box(side: u32) -> (Model, Surface) {
+    let m: Model = surf_t_model()
+    let _ = m.unwrap(side, 4, true)
+    let s: Surface = surf_t_new(m, side)
+    (move m, move s)
+}
+priv fn surf_t_all(mut s: Surface) { while !s.work(1000) {} }
+/// Any dot that shows something.
+priv fn surf_t_dot(s: Surface) -> u64 { for i in 0..s.chart.face.len() { let k: u64 = s.side.to_u64(); if s.chart.face[i] != 0 && i > k * 3 && surf_isle(s, i - k * 2) != 0 && surf_isle(s, i + k * 2) != 0 && surf_isle(s, i - 2) != 0 && surf_isle(s, i + 2) != 0 { return i } }; 0 }
+priv fn surf_t_fill(color: [u8; 3], on: u32) -> Layer { Layer { kind: FILL, a: Stuff { on, color } } }
+priv fn surf_t_color(s: Surface, i: u64) -> [u8; 3] { [s.out.color[i * 4], s.out.color[i * 4 + 1], s.out.color[i * 4 + 2]] }
+priv fn surf_t_same(a: Surface, b: Surface) -> bool {
+    brush_same(a.out.color, b.out.color) && brush_same(a.out.normal, b.out.normal) && brush_same(a.out.orm, b.out.orm) && brush_same(a.out.spec, b.out.spec) && brush_same(a.out.glow, b.out.glow) && brush_same(a.heights, b.heights)
+}
+priv fn surf_t_photo(w: u32, h: u32) -> Picture {
+    let p: Picture = Picture { id: 5, name: "photo", w, h }
+    for y in 0..h { for x in 0..w { p.px.push((x * 255 / w).to_u8()); p.px.push((y * 255 / h).to_u8()); p.px.push(if (x / 4 + y / 4) % 2 == 0 { 40 } else { 200 }); p.px.push(255) } }
+    p
+}
+
+test "every blend mode gives the known result" {
+    let (_, s): (Model, Surface) = surf_t_box(32)
+    s.base.color = [100, 200, 50]
+    s.base.rough = 100
+    let l: Layer = surf_t_fill([200, 100, 128], 3)
+    l.a.rough = 200
+    let _ = s.add(move l, 0)
+    let i: u64 = surf_t_dot(s)
+    let want: [([u8; 3], u8); 9] = [
+        ([200, 100, 128], 200), ([78, 78, 25], 78), ([222, 222, 153], 222), ([157, 188, 50], 157), ([255, 255, 178], 255),
+        ([0, 100, 0], 0), ([100, 100, 50], 100), ([200, 200, 128], 200), ([134, 191, 50], 134),
+    ]
+    for k in 0..9u64 {
+        s.layers[0].blend = k.to_u8()
+        s.touch_all()
+        surf_t_all(mut s)
+        let c: [u8; 3] = surf_t_color(s, i)
+        for e in 0..3u64 { assert (c[e].to_i32() - want[k].0[e].to_i32()).abs() <= 1 }
+        assert (s.out.orm[i * 4 + 1].to_i32() - want[k].1.to_i32()).abs() <= 1
+    }
+    // Color keeps how bright it was.
+    s.layers[0].blend = 9
+    s.touch_all()
+    surf_t_all(mut s)
+    let c: [u8; 3] = surf_t_color(s, i)
+    let bright: f32 = surf_bright(surf_col(c)) * 255.0
+    assert std.f32.abs(bright - (100.0 * 0.3 + 200.0 * 0.59 + 50.0 * 0.11)) < 1.5 && c[0] > c[1]
+    assert blend_names().len() == 10
+}
+test "half opacity goes half of the way, hidden layers do nothing" {
+    let (_, s): (Model, Surface) = surf_t_box(32)
+    s.base.color = [0, 0, 0]
+    let _ = s.add(surf_t_fill([200, 100, 50], 1), 0)
+    s.layers[0].opacity = 0.5
+    surf_t_all(mut s)
+    let i: u64 = surf_t_dot(s)
+    assert surf_t_color(s, i) == [100, 50, 25]
+    s.layers[0].on = false
+    s.touch_all()
+    surf_t_all(mut s)
+    assert surf_t_color(s, i) == [0, 0, 0]
+}
+test "heights add up and are kept in range" {
+    let (_, s): (Model, Surface) = surf_t_box(32)
+    for b in [178u8, 108] { let l: Layer = surf_t_fill([0, 0, 0], 16); l.a.bump = b; let _ = s.add(move l, 9) }
+    surf_t_all(mut s)
+    let i: u64 = surf_t_dot(s)
+    assert s.heights[i] == 158
+    s.layers[1].blend = 5
+    s.touch_all()
+    surf_t_all(mut s)
+    assert s.heights[i] == 198
+    s.layers[1].a.bump = 0
+    s.touch_all()
+    surf_t_all(mut s)
+    assert s.heights[i] == 255
+}
+test "the ground around a raised dot leans away from it" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer {}, 0)
+    let i: u64 = surf_t_dot(s) + 64 * 4 + 4
+    s.stroke_begin(0, Brush { stuff: Stuff { on: 16, bump: 255 }, size: 1.0 }, m)
+    s.dot_dab((i % 64).to_f32() + 0.5, (i / 64).to_f32() + 0.5)
+    let _ = s.stroke_end()
+    surf_t_all(mut s)
+    let n: Vec<u8> = s.out.normal.clone()
+    // Right of the peak it leans right, above it leans up, which is above 128 in green.
+    assert n[(i + 1) * 4] > 150 && n[(i - 1) * 4] < 106 && n[(i + 1) * 4 + 1] == 128
+    assert n[(i - 64) * 4 + 1] > 150 && n[(i + 64) * 4 + 1] < 106 && n[(i - 64) * 4] == 128
+    assert n[i * 4] == 128 && n[i * 4 + 1] == 128 && n[i * 4 + 2] == 255
+}
+test "slopes stay on their island and detail normals add to them" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer {}, 0)
+    let _ = s.bucket(0, Brush { stuff: Stuff { on: 16, bump: 255 } }, 1, m, 0, 0, 0, 0)
+    surf_t_all(mut s)
+    for i in 0..4096u64 { assert s.out.normal[i * 4 + 2] == 255 }
+    let l: Layer = surf_t_fill([0, 0, 0], 32)
+    l.a.nx = 192
+    let _ = s.add(move l, 1)
+    surf_t_all(mut s)
+    let i: u64 = surf_t_dot(s)
+    assert (s.out.normal[i * 4].to_i32() - 192).abs() <= 1 && s.out.normal[i * 4 + 1] == 128
+}
+test "borders of faces are copied outward" {
+    let (_, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer { kind: FILL, a: Stuff { color: [10, 20, 30] }, b: Stuff { color: [250, 200, 90] }, pattern: 9, scale: 0.3 }, 0)
+    surf_t_all(mut s)
+    let some: u64 = 0
+    for i in 0..4096u64 { let j: u64 = s.pad[i].to_u64(); if j != i { some += 1; assert surf_t_color(s, i) == surf_t_color(s, j) && s.out.normal[i * 4] == s.out.normal[j * 4] } }
+    assert some > 100
+}
+/// One layer of every kind over the others.
+priv fn surf_t_rich(m: Model, side: u32) -> Surface {
+    let s: Surface = surf_t_new(m, side)
+    s.pictures.push(surf_t_photo(40, 30))
+    let _ = s.add(Layer { kind: FILL, a: Stuff { on: 31, color: [120, 60, 40] }, b: Stuff { on: 511, color: [200, 190, 180], rough: 220, nx: 150 }, pattern: 4, scale: 0.5, relief: 0.7 }, 9)
+    let _ = s.add(Layer { kind: PICTURE, picture: 5, a: Stuff { on: 3 }, opacity: 0.6, bumpy: 0.5, roughly: 1.0, place: Place { tile: true, size: 0.7, turn: 0.3 }, auto: Auto { kind: 6, pattern: 15 } }, 9)
+    let _ = s.add(Layer { kind: FILL, a: Stuff { on: 7, color: [90, 40, 20] }, auto: Auto { kind: 1, amount: 0.5 } }, 9)
+    let _ = s.add(Layer {}, 9)
+    let _ = s.add(Layer { kind: FILL, blend: 1, a: Stuff { on: 1, color: [90, 90, 120] }, auto: Auto { kind: 7, amount: 0.4 } }, 9)
+    let _ = s.add(Layer { kind: PIXELIZE, tune: Tune { palette: 3, dither: 2, size: side / 2 } }, 9)
+    s
+}
+test "a changed rectangle gives the same as doing everything" {
+    let m: Model = surf_t_model()
+    let _ = m.unwrap(64, 4, true)
+    let s: Surface = surf_t_rich(m, 64)
+    surf_t_all(mut s)
+    s.stroke_begin(3, Brush { stuff: Stuff { on: 511, color: [250, 30, 30], bump: 200, glow: [9, 99, 9] }, size: 7.0, hard: 0.4, tip: 0 }, m)
+    s.dab(m, 0, v3(0.5, 0.9, 0.4), v3(1.0, 0.0, 0.0))
+    s.line_dabs(m, 0, v3(0.5, 0.9, 0.4), v3(1.0, 0.0, 0.0), v3(0.2, 1.0, 0.1), v3(0.0, 1.0, 0.0))
+    let _ = s.stroke_end()
+    surf_t_all(mut s)
+    let t: Surface = surf_t_rich(m, 64)
+    t.layers[3] = s.layers[3].clone()
+    t.touch_all()
+    assert t.work(std.u32.MAX)
+    assert surf_t_same(s, t)
+    // And in another order, in small steps, after forgetting.
+    s.near = v2(60.0, 60.0)
+    s.forget()
+    while !s.work(1) {}
+    assert surf_t_same(s, t)
+}
+test "changing one setting works out only what it needs" {
+    let m: Model = surf_t_model()
+    let _ = m.unwrap(64, 4, true)
+    let s: Surface = surf_t_rich(m, 64)
+    surf_t_all(mut s)
+    s.layers[0].opacity = 0.5
+    s.layers[0].a.color = [1, 2, 3]
+    s.touch_all()
+    surf_sync(mut s)
+    assert s.made[0].pat_ok[0] && s.made[1].spot_ok[0] && s.made[1].auto_ok[0]
+    s.layers[0].scale = 0.4
+    s.layers[1].place.turn = 0.4
+    surf_sync(mut s)
+    assert !s.made[0].pat_ok[0] && !s.made[1].spot_ok[0] && s.made[1].auto_ok[0]
+    // Another order takes what is kept along.
+    let l: Layer = s.layers.remove(1)?
+    s.layers.insert(3, move l)?
+    surf_sync(mut s)
+    assert s.made[3].auto_ok[0] && s.made[3].id == s.layers[3].id
+    s.fit(m)
+    surf_sync(mut s)
+    assert !s.made[3].auto_ok[0]
+}
+test "what changed is told once" {
+    let (m, s): (Model, Surface) = surf_t_box(128)
+    surf_t_all(mut s)
+    assert s.taken() is .Some((0, 0, 128, 128))
+    assert s.taken().is_none()
+    let _ = s.add(Layer {}, 0)
+    surf_t_all(mut s)
+    let _ = s.taken()
+    let i: u64 = surf_t_dot(s)
+    let (x, y): (u32, u32) = ((i % 128).to_u32(), (i / 128).to_u32())
+    s.stroke_begin(0, Brush { size: 1.0 }, m)
+    s.dot_dab(x.to_f32(), y.to_f32())
+    surf_t_all(mut s)
+    let .Some((x0, y0, x1, y1)) = s.taken() else { assert false; return }
+    assert x0 <= x && y0 <= y && x1 > x && y1 > y && x1 - x0 < 16 && y1 - y0 < 16
+    assert surf_t_color(s, i) == [200, 200, 200]
+}
+test "a fill shows a map only where its material touches it" {
+    let (_, s): (Model, Surface) = surf_t_box(64)
+    s.base.color = [9, 9, 9]
+    s.base.metal = 0
+    let _ = s.add(Layer { kind: FILL, a: Stuff { on: 0 }, b: Stuff { on: 5, color: [250, 0, 0], metal: 255 }, pattern: 11, scale: 0.5 }, 0)
+    surf_t_all(mut s)
+    let red: u64 = 0
+    let bare: u64 = 0
+    for i in 0..4096u64 { if s.chart.face[i] != 0 {
+        if surf_t_color(s, i) == [250, 0, 0] { red += 1; assert s.out.orm[i * 4 + 2] == 255 } else if surf_t_color(s, i) == [9, 9, 9] { bare += 1; assert s.out.orm[i * 4 + 2] == 0 }
+    } }
+    assert red > 300 && bare > 300
+    s.layers[0].balance = 1.0
+    s.touch_all()
+    surf_t_all(mut s)
+    assert surf_t_color(s, surf_t_dot(s)) == [250, 0, 0]
+}
+test "a picture fills a face the right way up" {
+    let (_, s): (Model, Surface) = surf_t_box(128)
+    s.pictures.push(surf_t_photo(32, 32))
+    // On every side, red goes to the right and green down, seen from outside.
+    for mode in [0u8, 3] {
+        s.layers = []
+        let _ = s.add(Layer { kind: PICTURE, picture: 5, place: Place { mode } }, 0)
+        surf_t_all(mut s)
+        for i in 0..16384u64 {
+            if s.chart.face[i] == 0 { continue }
+            let p: V3 = s.chart.point(i)
+            let n: V3 = s.chart.normal(i)
+            let u: V3 = surf_up(n)
+            let q: V3 = p.sub(v3(0.0, 0.5, 0.0))
+            let c: [u8; 3] = surf_t_color(s, i)
+            assert std.f32.abs(c[0].to_f32() - (q.dot(u.cross(n)) + 0.5) * 255.0) < 14.0 && std.f32.abs(c[1].to_f32() - (0.5 - q.dot(u)) * 255.0) < 14.0
+        }
+    }
+}
+test "from the camera only what it sees gets the picture" {
+    let m: Model = surf_t_model()
+    let wall: Obj = Obj.box(v3(0.4, 0.4, 0.1))
+    for v in mut wall.v { v.p.z += 2.0; v.p.y += 0.3 }
+    m.objs.push(move wall)
+    let _ = m.unwrap(128, 4, true)
+    let s: Surface = surf_t_new(m, 128)
+    s.base.color = [0, 0, 0]
+    let white: Picture = Picture { id: 2, w: 1, h: 1, px: [255, 255, 255, 255] }
+    s.pictures.push(move white)
+    let eye: V3 = v3(0.0, 0.5, 5.0)
+    let cam: M4 = M4.perspective(0.3, 1.0, 0.1, 100.0).mul(M4.view(eye, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, -1.0)))
+    let _ = s.add(Layer { kind: PICTURE, picture: 2, place: Place { mode: 4, cam, eye } }, 0)
+    surf_t_all(mut s)
+    let lit: u64 = 0
+    let dark: u64 = 0
+    for i in 0..16384u64 {
+        if s.chart.face[i] == 0 { continue }
+        let on: bool = s.out.color[i * 4] == 255
+        if s.chart.normal(i).z < 0.9 { assert !on; continue }
+        if s.chart.tris[s.chart.face[i].to_u64() - 1].obj == 1 { assert on; continue }
+        // Behind the small box, a bit larger than it is.
+        let p: V3 = s.chart.point(i)
+        if std.f32.abs(p.x) < 0.28 && std.f32.abs(p.y - 0.5) < 0.28 { assert !on; dark += 1 } else if std.f32.abs(p.x) > 0.36 { assert on; lit += 1 }
+    }
+    assert lit > 50 && dark > 50
+}
+test "automatic masks find their places" {
+    let (_, s): (Model, Surface) = surf_t_box(128)
+    s.base.color = [0, 0, 0]
+    let _ = s.add(Layer { kind: FILL, a: Stuff { color: [255, 255, 255] }, auto: Auto { kind: 1, amount: 0.4, rough: 0.0 } }, 0)
+    surf_t_all(mut s)
+    let edges: u64 = 0
+    for i in 0..16384u64 {
+        if s.chart.face[i] == 0 { continue }
+        let p: V3 = s.chart.point(i).sub(v3(0.0, 0.5, 0.0))
+        let n: V3 = s.chart.normal(i)
+        let edge: f32 = 1.0
+        for k in 0..3u64 { if std.f32.abs(n.at(k)) < 0.5 { edge = std.f32.min(edge, 0.5 - std.f32.abs(p.at(k))) } }
+        if edge < 0.03 { edges += 1; assert s.out.color[i * 4] > 200 } else if edge > 0.2 { assert s.out.color[i * 4] == 0 }
+    }
+    assert edges > 500
+    for (kind, y) in [(3u8, 0.1f32), (4, 0.9)] {
+        s.layers[0].auto = Auto { kind, amount: 0.5, rough: 0.0 }
+        s.touch_all()
+        surf_t_all(mut s)
+        for i in 0..16384u64 { if s.chart.face[i] != 0 { let p: V3 = s.chart.point(i); if std.f32.abs(p.y - y) < 0.05 { assert s.out.color[i * 4] == 255 } else if std.f32.abs(p.y - 1.0 + y) < 0.05 { assert s.out.color[i * 4] == 0 } } }
+    }
+    // Nothing at 0, everything at 1, whatever else is set.
+    for kind in 1..=8u8 { for (amount, v) in [(0.0f32, 0u8), (1.0, 255)] {
+        s.layers[0].auto = Auto { kind, amount, pattern: 9, soft: 0.3, rough: 1.0 }
+        s.touch_all()
+        surf_t_all(mut s)
+        for i in 0..16384u64 { if s.chart.face[i] != 0 { assert s.out.color[i * 4] == v } }
+    } }
+}
+test "paint moves along with its faces" {
+    let (m, s): (Model, Surface) = surf_t_box(128)
+    let _ = s.add(Layer {}, 0)
+    let _ = s.add(surf_t_fill([0, 0, 0], 1), 1)
+    for f in 0..6u64 { let _ = s.bucket(0, Brush { stuff: Stuff { on: 3, color: [(f * 40).to_u8(), 7, 7], rough: 9 } }, 0, m, 0, f, 0, 0) }
+    s.stroke_begin(0, Brush { stuff: Stuff { color: [1, 255, 1] }, size: 5.0 }, m)
+    s.dab(m, 0, v3(0.3, 1.0, 0.2), v3(0.0, 1.0, 0.0))
+    let _ = s.stroke_end()
+    let old: Model = m.clone()
+    // The same size, each side somewhere else.
+    let fresh: Model = m.clone()
+    for i in 0..6u64 {
+        let lo: V2 = surf_t_low(m.objs[0].f[i])
+        let to: V2 = surf_t_low(m.objs[0].f[5 - i])
+        for c in 0..4u64 { fresh.objs[0].f[i].c[c].uv = m.objs[0].f[i].c[c].uv.sub(lo).add(to) }
+    }
+    let before: Vec<u8> = s.layers[0].planes[0].px.clone()
+    let from: Chart = Chart.make(old, 128)
+    let k: Kept = s.follow(old, fresh)
+    let green: u64 = 0
+    for i in 0..16384u64 {
+        if s.chart.face[i] == 0 { assert s.layers[0].planes[0].px[i * 4 + 3] == 0; continue }
+        let t: Tri = s.chart.tris[s.chart.face[i].to_u64() - 1]
+        let c: u8 = s.layers[0].planes[0].px[i * 4]
+        if c == 1 { green += 1 } else { assert c.to_u32() == t.face * 40 && s.layers[0].planes[1].px[i * 2] == 9 }
+    }
+    let had: u64 = 0
+    for i in 0..16384u64 { if from.face[i] != 0 && before[i * 4] == 1 { had += 1 } }
+    assert green == had && had > 10
+    // Back again, byte for byte.
+    s.swap_kept(mut k)
+    s.fit(old)
+    assert brush_same(s.layers[0].planes[0].px, before)
+    assert k.bytes() > 16384 * 4
+}
+priv fn surf_t_low(f: Face) -> V2 { let lo: V2 = v2(9.0, 9.0); for c in f.c { lo = v2(std.f32.min(lo.x, c.uv.x), std.f32.min(lo.y, c.uv.y)) }; lo }
+test "a larger texture keeps every dot, and back is exact" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer {}, 0)
+    s.stroke_begin(0, Brush { stuff: Stuff { color: [1, 255, 1] }, size: 9.0, hard: 0.2 }, m)
+    s.dab(m, 0, v3(0.3, 1.0, 0.2), v3(0.0, 1.0, 0.0))
+    let _ = s.stroke_end()
+    let was: Vec<u8> = s.layers[0].planes[0].px.clone()
+    let k: Kept = s.resize(128)
+    s.fit(m)
+    surf_t_all(mut s)
+    for i in 0..16384u64 { assert s.layers[0].planes[0].px[i * 4 + 3] == was[(i / 256 * 64 + i % 128 / 2) * 4 + 3] }
+    let _ = s.resize(64)
+    assert brush_same(s.layers[0].planes[0].px, was)
+    let _ = s.resize(128)
+    k.side = 64
+    s.swap_kept(mut k)
+    assert s.side == 64 && k.side == 128 && brush_same(s.layers[0].planes[0].px, was)
+    s.fit(m)
+    surf_t_all(mut s)
+}
+test "deleting a layer can be undone with its paint" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer { name: "Low" }, 0)
+    let _ = s.add(Layer { name: "High" }, 1)
+    s.stroke_begin(1, Brush { stuff: Stuff { color: [1, 255, 1] } }, m)
+    s.dab(m, 0, v3(0.3, 1.0, 0.2), v3(0.0, 1.0, 0.0))
+    let _ = s.stroke_end()
+    let _ = s.mask_all(1, 2)
+    let was: Vec<u8> = s.layers[1].planes[0].px.clone()
+    let h: Head = s.head()
+    s.remove(1, mut h)
+    s.layers[0].opacity = 0.25
+    let _ = s.add(Layer { name: "New" }, 0)
+    assert s.layers.len() == 2 && h.bytes() > 4096 * 4
+    s.swap_head(mut h)
+    assert s.layers.len() == 2 && s.layers[1].name == "High" && s.layers[0].opacity == 1.0 && brush_same(s.layers[1].planes[0].px, was) && s.layers[1].mask.px.len() == 4096
+    s.swap_head(mut h)
+    assert s.layers.len() == 2 && s.layers[0].name == "New" && s.layers[1].opacity == 0.25
+    s.swap_head(mut h)
+    assert brush_same(s.layers[1].planes[0].px, was)
+    // Order alone never copies or loses paint.
+    let g: Head = s.head()
+    s.layers.reverse()
+    s.swap_head(mut g)
+    assert brush_same(s.layers[1].planes[0].px, was)
+    let at: u64 = s.double(1)
+    assert at == 2 && s.layers[2].name == "High copy" && s.layers[2].id != s.layers[1].id && brush_same(s.layers[2].planes[0].px, was)
+}
+test "light is dark in corners and under the shape" {
+    let m: Model = Model {}
+    m.objs.push(Obj.box(v3(4.0, 0.2, 4.0)))
+    let b: Obj = Obj.box(v3(1.0, 1.0, 1.0))
+    for v in mut b.v { v.p.y += 0.2 }
+    m.objs.push(move b)
+    let _ = m.unwrap(128, 4, true)
+    let s: Surface = surf_t_new(m, 128)
+    s.shaded = true
+    while !s.bake(20000) { let _ = s.work(std.u32.MAX) }
+    surf_t_all(mut s)
+    let near: f32 = 0.0
+    let far: f32 = 0.0
+    let nn: f32 = 0.0
+    let nf: f32 = 0.0
+    for i in 0..16384u64 {
+        if s.chart.face[i] == 0 || s.chart.tris[s.chart.face[i].to_u64() - 1].obj != 0 || s.chart.normal(i).y < 0.9 { continue }
+        let p: V3 = s.chart.point(i)
+        let v: f32 = s.out.orm[i * 4].to_f32()
+        if std.f32.abs(p.z) < 0.3 && p.x > 0.5 && p.x < 0.6 { near += v; nn += 1.0 }
+        if std.f32.abs(p.x) > 1.9 && std.f32.abs(p.z) > 1.8 { far += v; nf += 1.0 }
+    }
+    assert nn > 0.0 && nf > 0.0 && near / nn < 170.0 && far / nf > 235.0
+    assert s.geo.passes == 5
+    // The same every time, however it is cut up.
+    let t: Surface = surf_t_new(m, 128)
+    t.shaded = true
+    while !t.bake(777) {}
+    assert brush_same(t.geo.light, s.geo.light)
+}
+test "a ray finds the shape and its mirrored half" {
+    let m: Model = Model {}
+    let b: Obj = Obj.box(v3(1.0, 1.0, 1.0))
+    for v in mut b.v { v.p.x += 2.0 }
+    b.mirror = 1
+    m.objs.push(move b)
+    let g: Geo = Geo.make(m, Chart.make(m, 32), false)
+    let z: V3 = v3(0.0, 0.0, -1.0)
+    assert g.ray(v3(2.0, 0.5, 5.0), z, 10.0) && g.ray(v3(-2.0, 0.5, 5.0), z, 10.0) && !g.ray(v3(0.0, 0.5, 5.0), z, 10.0)
+    assert !g.ray(v3(2.0, 0.5, 5.0), z, 4.0) && !g.ray(v3(2.0, 0.5, 5.0), z.scale(-1.0), 10.0)
+    assert !Geo {}.ray(z, z, 1.0)
+}
+test "picking gives back what was put down" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(Layer {}, 0)
+    let a: Stuff = Stuff { on: 511, color: [9, 80, 200], rough: 33, metal: 250, spec: 99, bump: 150, nx: 160, ny: 100, glow: [1, 2, 3], shade: 77, clear: 128 }
+    let _ = s.bucket(0, Brush { stuff: a }, 4, m, 0, 0, 0, 0)
+    surf_t_all(mut s)
+    let b: Stuff = s.look_at(surf_t_dot(s))
+    assert b.color == a.color && b.rough == 33 && b.metal == 250 && b.spec == 99 && b.bump == 150 && b.nx == 160 && b.ny == 100 && b.glow == a.glow && b.shade == 77 && b.clear == 128
+    assert s.look_at(std.u64.MAX).rough == s.base.rough
+}
+test "the color below a layer is there without it" {
+    let (_, s): (Model, Surface) = surf_t_box(64)
+    let _ = s.add(surf_t_fill([10, 20, 30], 1), 0)
+    let _ = s.add(surf_t_fill([90, 90, 90], 1), 1)
+    surf_t_all(mut s)
+    let i: u64 = surf_t_dot(s)
+    let p: Picture = s.below(1)
+    assert p.w == 64 && p.px[i * 4] == 10 && p.px[i * 4 + 3] == 255 && s.layers[1].on && surf_t_color(s, i) == [90, 90, 90]
+    assert pick_colors(p, 4).c.len() == 1
+    surf_t_all(mut s)
+    assert surf_t_color(s, i) == [90, 90, 90]
+}
