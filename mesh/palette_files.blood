@@ -28,7 +28,7 @@ pub fn palettes_in(bytes: [u8], name: str, end: str) -> Vec<Palette> {
     o
 }
 priv fn pal_file(b: [u8], name: str, end: str) -> Option<Palette> {
-    let p: Option<Palette> = if end == ".ase" { pal_swatches(b, name) } else if end == ".act" { pal_table(b, name) } else { .None }
+    let p: Option<Palette> = if end == ".ase" { pal_swatches(b, name) } else if end == ".act" { pal_table(b, name) } else if end == ".txt" { pal_loose(b, name) } else { .None }
     if p.is_none() { p = Palette.read(b, name) }
     if p.is_none() { p = pal_loose(b, name) }
     let .Some(q) = p else { return .None }
