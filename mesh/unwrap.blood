@@ -1,0 +1,820 @@
+namespace mesh
+// Gives every face a place on the texture: cuts the surface into islands, folds them flat like paper and packs them.
+
+/// Bends below this many degrees are folded flat wherever they fit.
+const WRAP_SOFT: f32 = 35.0
+/// How far unfolding may stretch a face to close a small gap.
+const WRAP_GIVE: f32 = 0.15
+
+/// `a`, `b`: the corners at which the edge starts on its two faces. `kind`: 0 level, 1 a small bend, 2 a larger one, 3 about a right angle or more.
+@derive(Copy) priv struct WrapEdge { a: u32, b: u32, fa: u32, fb: u32, kind: u64, len: f32 }
+/// Faces laid flat. Lengths are parts of the model's size, `size` in meters. Lists with one entry per corner start at `from[face]`.
+/// `rest`: each face on its own, `at`: where it is in its island, `turn`: how far it was turned since, as cosine and sine.
+/// `root`: each face's island, named by one of its faces, which `list` to `stamp` are kept under.
+priv struct Wrap {
+    size: f32 = 1.0
+    obj: Vec<u32> = []
+    face: Vec<u32> = []
+    from: Vec<u64> = []
+    v: Vec<u32> = []
+    rest: Vec<V2> = []
+    at: Vec<V2> = []
+    turn: Vec<V2> = []
+    tri: Vec<u64> = []
+    tfrom: Vec<u64> = []
+    edges: Vec<WrapEdge> = []
+    root: Vec<u32> = []
+    list: Vec<Vec<u32>> = []
+    near: Vec<Vec<u32>> = []
+    lo: Vec<V2> = []
+    hi: Vec<V2> = []
+    area: Vec<f32> = []
+    stamp: Vec<u64> = []
+}
+
+priv fn V2.spin(a: V2, r: V2) -> V2 { v2(a.x * r.x - a.y * r.y, a.x * r.y + a.y * r.x) }
+priv fn V2.low(a: V2, b: V2) -> V2 { v2(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y)) }
+priv fn V2.high(a: V2, b: V2) -> V2 { v2(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y)) }
+priv fn V2.long(a: V2) -> f32 { std.f32.max(a.x, a.y) }
+/// Keeps wild numbers from overflowing.
+priv fn wrap_pos(o: Obj, i: u32) -> V3 { o.pos(i).max(v3(-1e30, -1e30, -1e30)).min(v3(1e30, 1e30, 1e30)) }
+priv fn wrap_far(a: V3) -> f32 { std.f32.max(std.f32.abs(a.x), std.f32.max(std.f32.abs(a.y), std.f32.abs(a.z))) }
+/// The face's right, down and outward directions, for faces of any size. Up is up, or -z on level faces. Right runs along faces without an area.
+priv fn wrap_frame(o: Obj, f: u64) -> (V3, V3, V3) {
+    let k: u64 = o.f[f].c.len()
+    let n: V3 = V3 {}
+    let far: V3 = V3 {}
+    if k > 0 {
+        let p: V3 = wrap_pos(o, o.f[f].c[0].v)
+        let s: f32 = 0.0
+        for c in o.f[f].c { s = std.f32.max(s, wrap_far(wrap_pos(o, c.v).sub(p))) }
+        if s > 0.0 {
+            for i in 0..k {
+                let a: V3 = wrap_pos(o, o.f[f].c[i].v).sub(p).scale(1.0 / s)
+                n = n.add(a.cross(wrap_pos(o, o.f[f].c[(i + 1) % k].v).sub(p).scale(1.0 / s)))
+                if a.len() > far.len() { far = a }
+            }
+        }
+    }
+    if n.len() < 1e-5 {
+        let r: V3 = if far.len() > 0.5 { far.unit() } else { v3(1.0, 0.0, 0.0) }
+        let e: V3 = r.side()
+        return (r, r.cross(e), e)
+    }
+    n = n.unit()
+    let r: V3 = (if std.f32.abs(n.y) > 0.9 { v3(0.0, 0.0, -1.0) } else { v3(0.0, 1.0, 0.0) }).cross(n).unit()
+    (r, r.cross(n), n)
+}
+
+priv fn Wrap.make(m: Model, all: bool) -> Wrap {
+    let w: Wrap = Wrap {}
+    let size: f32 = 0.0
+    let normal: Vec<V3> = []
+    for o in 0..m.objs.len() {
+        for f in 0..m.objs[o].f.len() {
+            if !all && m.objs[o].f[f].mapped { continue }
+            w.obj.push(o.to_u32())
+            w.face.push(f.to_u32())
+            for c in m.objs[o].f[f].c { size = std.f32.max(size, wrap_far(wrap_pos(m.objs[o], c.v).sub(wrap_pos(m.objs[o], m.objs[o].f[f].c[0].v)))) }
+        }
+    }
+    if size > 0.0 { w.size = size }
+    let ids: Vec<u32> = []
+    for i in 0..w.face.len() {
+        let o: u64 = w.obj[i].to_u64()
+        let f: u64 = w.face[i].to_u64()
+        let at: u64 = w.at.len()
+        let (r, d, n): (V3, V3, V3) = wrap_frame(m.objs[o], f)
+        normal.push(n)
+        w.from.push(at)
+        w.tfrom.push(w.tri.len())
+        for c in m.objs[o].f[f].c {
+            let p: V3 = wrap_pos(m.objs[o], c.v).sub(wrap_pos(m.objs[o], m.objs[o].f[f].c[0].v)).scale(1.0 / w.size)
+            w.at.push(v2(p.dot(r), p.dot(d)))
+            w.v.push(c.v)
+        }
+        ids.clear()
+        m.objs[o].triangles(f, mut ids)
+        for t in ids { w.tri.push(at + t.to_u64()) }
+        let a: f32 = 0.0
+        for c in at + 1..std.num.max(w.at.len(), at + 2) - 1 { a += w.at[c].sub(w.at[at]).cross(w.at[c + 1].sub(w.at[at])) }
+        w.area.push(std.f32.abs(a) / 2.0)
+        w.turn.push(v2(1.0, 0.0))
+        w.root.push(i.to_u32())
+        w.list.push([i.to_u32()])
+        w.near.push([])
+        w.lo.push(V2 {})
+        w.hi.push(V2 {})
+        w.stamp.push(i)
+    }
+    w.from.push(w.at.len())
+    w.tfrom.push(w.tri.len())
+    for i in 0..w.face.len() { w.settle(i) }
+    w.rest = w.at.clone()
+    // Edges that may be folded: two faces, wound the same way, not cut, both with an area.
+    let i: u64 = 0
+    while i < w.face.len() {
+        let o: u64 = w.obj[i].to_u64()
+        let place: Vec<u32> = Vec.filled(m.objs[o].f.len(), std.u32.MAX)
+        while i < w.face.len() && w.obj[i].to_u64() == o { place[w.face[i].to_u64()] = i.to_u32(); i += 1 }
+        let cut: std.Set<u64> = std.Set.new()
+        for c in m.objs[o].cuts { let _ = cut.insert(c) }
+        for e in Topo.make(m.objs[o]).e {
+            if e.n != 2 || e.f0 == e.f1 || cut.contains(edge_key(e.a, e.b)) { continue }
+            let fa: u32 = place[e.f0.to_u64()]
+            let fb: u32 = place[e.f1.to_u64()]
+            if fa == std.u32.MAX || fb == std.u32.MAX || m.objs[o].f[e.f1.to_u64()].c[e.c1.to_u64()].v != e.b { continue }
+            let a: u64 = w.from[fa.to_u64()] + e.c0.to_u64()
+            let b: u64 = w.from[fb.to_u64()] + e.c1.to_u64()
+            let l: f32 = w.at[w.next(a, fa)].sub(w.at[a]).len()
+            if !(l > 0.0 && w.at[w.next(b, fb)].sub(w.at[b]).len() > 0.0 && w.solid(fa.to_u64()) && w.solid(fb.to_u64())) { continue }
+            let bend: f32 = normal[fa.to_u64()].dot(normal[fb.to_u64()])
+            let kind: u64 = if bend > 0.9994 { 0 } else if bend > std.f32.cos(WRAP_SOFT * std.f32.PI / 180.0) { 1 } else if bend > 0.4 { 2 } else { 3 }
+            w.near[fa.to_u64()].push(w.edges.len().to_u32())
+            w.near[fb.to_u64()].push(w.edges.len().to_u32())
+            w.edges.push(WrapEdge { a: a.to_u32(), b: b.to_u32(), fa, fb, kind, len: l })
+        }
+    }
+    w
+}
+priv fn Wrap.next(w: Wrap, c: u64, f: u32) -> u64 { if c + 1 == w.from[f.to_u64() + 1] { w.from[f.to_u64()] } else { c + 1 } }
+/// Whether a single face is more than a line.
+priv fn Wrap.solid(w: Wrap, f: u64) -> bool { let l: f32 = w.hi[f].sub(w.lo[f]).long(); w.area[f] > 1e-5 * l * l }
+
+/// Turns an island so that its longest edges run along the texture and up stays up as well as it can, and moves it to the origin.
+priv fn Wrap.settle(mut w: Wrap, i: u64) {
+    let sum: [f32; 90] = [0.0; 90]
+    let top: [f32; 90] = [0.0; 90]
+    let way: [f32; 90] = [0.0; 90]
+    let up: V2 = V2 {}
+    for f in w.list[i] {
+        up = up.add(w.turn[f.to_u64()].scale(if w.list[i].len() == 1 { 1.0 } else { w.area[f.to_u64()] }))
+        for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] {
+            let d: V2 = w.at[w.next(c, f)].sub(w.at[c])
+            let l: f32 = d.dot(d)
+            if !(l > 0.0) { continue }
+            let a: f32 = std.f32.rem_euclid(std.f32.atan2(d.y, d.x) * 180.0 / std.f32.PI + 0.5, 90.0)
+            let k: u64 = std.num.min(a.to_u64(), 89)
+            sum[k] += l
+            if l > top[k] * 1.0001 { top[k] = l; way[k] = a - 0.5 }
+        }
+    }
+    let best: u64 = 0
+    for k in 1..90u64 { if sum[k] > sum[best] * 1.001 { best = k } }
+    let (s, c): (f32, f32) = std.f32.sin_cos(-way[best] * std.f32.PI / 180.0)
+    let r: V2 = v2(c, s)
+    let u: V2 = up.spin(r)
+    if std.f32.abs(u.y) > std.f32.abs(u.x) * 1.0001 { r = if u.y > 0.0 { v2(r.y, -r.x) } else { v2(-r.y, r.x) } } else if u.x < 0.0 { r = v2(-r.x, -r.y) }
+    let lo: V2 = v2(1e30, 1e30)
+    let hi: V2 = v2(-1e30, -1e30)
+    for f in w.list[i] {
+        w.turn[f.to_u64()] = w.turn[f.to_u64()].spin(r)
+        for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { w.at[c] = w.at[c].spin(r); lo = lo.low(w.at[c]); hi = hi.high(w.at[c]) }
+    }
+    if hi.x < lo.x { hi = lo }
+    for f in w.list[i] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { w.at[c] = w.at[c].sub(lo) } }
+    w.lo[i] = V2 {}
+    w.hi[i] = hi.sub(lo)
+}
+
+/// How to join the two islands at an edge: `move` is turned by `r` and then shifted by `t`.
+@derive(Copy) priv struct WrapPose { keep: u64, move_: u64, r: V2, t: V2 }
+priv fn Wrap.pose(w: Wrap, e: WrapEdge) -> WrapPose {
+    let i: u64 = w.root[e.fa.to_u64()].to_u64()
+    let j: u64 = w.root[e.fb.to_u64()].to_u64()
+    let swap: bool = w.list[j].len() > w.list[i].len() || (w.list[j].len() == w.list[i].len() && j < i)
+    let (a, b): (u64, u64) = (w.next(e.b.to_u64(), e.fb), e.b.to_u64())
+    let p: V2 = w.at[e.a.to_u64()]
+    let q: V2 = w.at[w.next(e.a.to_u64(), e.fa)]
+    let g: V2 = w.at[a]
+    let h: V2 = w.at[b]
+    if swap { std.mem.swap(mut p, mut g); std.mem.swap(mut q, mut h) }
+    let d: V2 = q.sub(p)
+    let k: V2 = h.sub(g)
+    let r: V2 = v2(d.dot(k), k.cross(d))
+    let l: f32 = r.len()
+    r = if l > 0.0 { r.scale(1.0 / l) } else { v2(1.0, 0.0) }
+    WrapPose { keep: if swap { j } else { i }, move_: if swap { i } else { j }, r, t: p.add(q).scale(0.5).sub(g.add(h).scale(0.5).spin(r)) }
+}
+/// How good joining at an edge would be, lowest first and the edge's number in the last bits, or the highest number if it must not be.
+priv fn Wrap.rank(w: Wrap, at: u64, limit: f32) -> u64 {
+    let e: WrapEdge = w.edges[at]
+    if w.root[e.fa.to_u64()] == w.root[e.fb.to_u64()] { return std.u64.MAX }
+    let p: WrapPose = w.pose(e)
+    let lo: V2 = w.lo[p.keep]
+    let hi: V2 = w.hi[p.keep]
+    for f in w.list[p.move_] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { let q: V2 = w.at[c].spin(p.r).add(p.t); lo = lo.low(q); hi = hi.high(q) } }
+    let old: f32 = std.f32.max(w.hi[p.keep].sub(w.lo[p.keep]).long(), w.hi[p.move_].sub(w.lo[p.move_]).long())
+    let long: f32 = hi.sub(lo).long()
+    if long > limit && long > old * 1.001 { return std.u64.MAX }
+    let a: f32 = w.area[p.keep]
+    let b: f32 = w.area[p.move_]
+    let full: f32 = (a + b) / ((hi.x - lo.x) * (hi.y - lo.y))
+    let before: f32 = (a * w.full(p.keep) + b * w.full(p.move_)) / (a + b)
+    if e.kind == 1 && !(full > 0.5) || e.kind == 2 && !(full > 0.7 && full > before * 0.92) || e.kind == 3 && !(full > 0.7 && (full > 0.96 || full > before)) { return std.u64.MAX }
+    let f: u64 = if e.kind < 2 { 8 - std.num.min((full * 8.0 + 0.5).to_u64(), 8) } else { 64 - std.num.min((full * 64.0 + 0.5).to_u64(), 64) }
+    let l: u64 = 1000 - std.num.min((e.len * 700.0 + 0.5).to_u64(), 1000)
+    let n: u64 = 4095 - std.num.min(w.list[p.keep].len() + w.list[p.move_].len(), 4095)
+    (e.kind << 60) | (f << 52) | (l << 40) | (n << 28) | at
+}
+priv fn Wrap.full(w: Wrap, i: u64) -> f32 { let s: V2 = w.hi[i].sub(w.lo[i]); if s.x * s.y > 0.0 { w.area[i] / (s.x * s.y) } else { 1.0 } }
+
+/// Joins islands, best edges first, while they stay free of overlaps, compact, and no longer than `limit`.
+priv fn Wrap.grow(mut w: Wrap, limit: f32) {
+    let h: std.BinaryHeap<u64> = std.BinaryHeap.new()
+    let tried: Vec<(u64, u64)> = Vec.filled(w.edges.len(), (0, 0))
+    let clock: u64 = w.face.len()
+    for i in 0..std.num.min(w.edges.len(), 1 << 28) { let k: u64 = w.rank(i, limit); if k != std.u64.MAX { h.push(std.u64.MAX - k) } }
+    while h.pop() is .Some(x) {
+        let k: u64 = std.u64.MAX - x
+        let i: u64 = k & 0xfffffff
+        if w.rank(i, limit) != k { continue }
+        let e: WrapEdge = w.edges[i]
+        let now: (u64, u64) = (w.stamp[w.root[e.fa.to_u64()].to_u64()], w.stamp[w.root[e.fb.to_u64()].to_u64()])
+        if tried[i] == now { continue }
+        let p: WrapPose = w.pose(e)
+        if !w.join(p, i) { tried[i] = now; continue }
+        clock += 1
+        w.stamp[p.keep] = clock
+        for n in w.near[p.keep] { let k: u64 = w.rank(n.to_u64(), limit); if k != std.u64.MAX { h.push(std.u64.MAX - k) } }
+    }
+    for i in 0..w.face.len() { if w.root[i].to_u64() == i { w.settle(i) } }
+}
+/// Moves one island to another and makes them one. Changes nothing and says false if they would overlap.
+priv fn Wrap.join(mut w: Wrap, p: WrapPose, edge: u64) -> bool {
+    let old: Vec<V2> = []
+    for f in w.list[p.move_] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { let q: V2 = w.at[c]; old.push(q); w.at[c] = q.spin(p.r).add(p.t) } }
+    let near: Vec<u32> = std.mem.take(mut w.near[p.move_])
+    let pulled: Vec<u32> = []
+    w.weld(p, edge, mut pulled)
+    for e in near { w.weld(p, e.to_u64(), mut pulled) }
+    // Closing gaps must not push the island into itself.
+    if pulled.any({ f => w.list[p.move_].any({ g => g != f && w.touch(f, g) }) }) {
+        let i: u64 = 0
+        for f in w.list[p.move_] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { w.at[c] = old[i].spin(p.r).add(p.t); i += 1 } }
+    }
+    let lo: V2 = v2(1e30, 1e30)
+    let hi: V2 = v2(-1e30, -1e30)
+    for f in w.list[p.move_] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { lo = lo.low(w.at[c]); hi = hi.high(w.at[c]) } }
+    if w.overlap(p, lo, hi) {
+        let i: u64 = 0
+        for f in w.list[p.move_] { for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { w.at[c] = old[i]; i += 1 } }
+        w.near[p.move_] = move near
+        return false
+    }
+    let list: Vec<u32> = std.mem.take(mut w.list[p.move_])
+    for f in list { w.turn[f.to_u64()] = w.turn[f.to_u64()].spin(p.r); w.root[f.to_u64()] = p.keep.to_u32(); w.list[p.keep].push(f) }
+    w.lo[p.keep] = w.lo[p.keep].low(lo)
+    w.hi[p.keep] = w.hi[p.keep].high(hi)
+    w.area[p.keep] += w.area[p.move_]
+    let both: Vec<u32> = std.mem.take(mut w.near[p.keep])
+    both.append_copy(near)
+    let open: Vec<u32> = []
+    for e in both { if w.root[w.edges[e.to_u64()].fa.to_u64()] != w.root[w.edges[e.to_u64()].fb.to_u64()] { open.push(e) } }
+    w.near[p.keep] = move open
+    true
+}
+/// Closes the gap at an edge between the two islands if that hardly stretches the moved one.
+priv fn Wrap.weld(mut w: Wrap, p: WrapPose, edge: u64, mut pulled: Vec<u32>) {
+    let e: WrapEdge = w.edges[edge]
+    let (i, j): (u64, u64) = (w.root[e.fa.to_u64()].to_u64(), w.root[e.fb.to_u64()].to_u64())
+    let (a, b): (u64, u64) = (e.a.to_u64(), e.b.to_u64())
+    let (c, d): (u64, u64) = (w.next(a, e.fa), w.next(b, e.fb))
+    if i == p.keep && j == p.move_ { w.pull(p.move_, d, a, mut pulled); w.pull(p.move_, b, c, mut pulled) }
+    if j == p.keep && i == p.move_ { w.pull(p.move_, c, b, mut pulled); w.pull(p.move_, a, d, mut pulled) }
+}
+/// Moves corner `c` of an island, and the corners at the same spot, to where corner `to` is. Adds the faces that changes to `pulled`.
+priv fn Wrap.pull(mut w: Wrap, i: u64, c: u64, to: u64, mut pulled: Vec<u32>) {
+    let here: V2 = w.at[c]
+    let there: V2 = w.at[to]
+    if here.x == there.x && here.y == there.y || !(there.sub(here).len() < 0.5) { return }
+    let hit: Vec<u64> = []
+    let faces: Vec<u32> = []
+    for f in w.list[i] {
+        let (from, end): (u64, u64) = (w.from[f.to_u64()], w.from[f.to_u64() + 1])
+        for k in from..end {
+            if w.v[k] != w.v[c] || !(w.at[k].sub(here).len() < 1e-6) { continue }
+            hit.push(k)
+            faces.push(f)
+            let sum: f32 = 0.0
+            let was: f32 = 0.0
+            for j in from..end {
+                let l: f32 = w.rest[j].sub(w.rest[k]).len()
+                let n: f32 = w.at[j].sub(there).len()
+                if j != k && l > 0.0 && !(n < l * (1.0 + WRAP_GIVE) && n > l * (1.0 - WRAP_GIVE)) { return }
+                let q: u64 = w.next(j, f)
+                was += w.rest[j].sub(w.rest[from]).cross(w.rest[q].sub(w.rest[from]))
+                sum += (if j == k { there } else { w.at[j] }).cross(if q == k { there } else { w.at[q] })
+            }
+            if !(sum / was > 0.7 && sum / was < 1.4) { return }
+        }
+    }
+    for k in hit { w.at[k] = there }
+    for f in faces { if !pulled.contains(f) { pulled.push(f) } }
+}
+priv fn Wrap.overlap(w: Wrap, p: WrapPose, lo: V2, hi: V2) -> bool {
+    let a: V2 = lo.high(w.lo[p.keep])
+    let b: V2 = hi.low(w.hi[p.keep])
+    if a.x > b.x || a.y > b.y { return false }
+    let some: Vec<(u32, V2, V2)> = []
+    for f in w.list[p.keep] { let (l, h): (V2, V2) = w.box_of(f); if l.x <= b.x && h.x >= a.x && l.y <= b.y && h.y >= a.y { some.push((f, l, h)) } }
+    for f in w.list[p.move_] {
+        let (l, h): (V2, V2) = w.box_of(f)
+        if l.x > b.x || h.x < a.x || l.y > b.y || h.y < a.y { continue }
+        for s in some {
+            let (g, x, y): (u32, V2, V2) = s
+            if l.x > y.x || h.x < x.x || l.y > y.y || h.y < x.y { continue }
+            if w.cross(f, g) { return true }
+        }
+    }
+    false
+}
+priv fn Wrap.touch(w: Wrap, f: u32, g: u32) -> bool {
+    let (l, h): (V2, V2) = w.box_of(f)
+    let (x, y): (V2, V2) = w.box_of(g)
+    l.x <= y.x && h.x >= x.x && l.y <= y.y && h.y >= x.y && w.cross(f, g)
+}
+priv fn Wrap.cross(w: Wrap, f: u32, g: u32) -> bool {
+    for i in w.tfrom[f.to_u64()] / 3..w.tfrom[f.to_u64() + 1] / 3 { for j in w.tfrom[g.to_u64()] / 3..w.tfrom[g.to_u64() + 1] / 3 { if wrap_cross(w.corners(i), w.corners(j)) { return true } } }
+    false
+}
+priv fn Wrap.box_of(w: Wrap, f: u32) -> (V2, V2) {
+    let lo: V2 = v2(1e30, 1e30)
+    let hi: V2 = v2(-1e30, -1e30)
+    for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] { lo = lo.low(w.at[c]); hi = hi.high(w.at[c]) }
+    (lo, hi)
+}
+priv fn Wrap.corners(w: Wrap, t: u64) -> [V2; 3] { [w.at[w.tri[t * 3]], w.at[w.tri[t * 3 + 1]], w.at[w.tri[t * 3 + 2]]] }
+/// Whether two triangles share more than a hair of their insides.
+priv fn wrap_cross(a: [V2; 3], b: [V2; 3]) -> bool {
+    let la: f32 = std.f32.max(a[1].sub(a[0]).len(), a[2].sub(a[0]).len())
+    let lb: f32 = std.f32.max(b[1].sub(b[0]).len(), b[2].sub(b[0]).len())
+    if std.f32.abs(a[1].sub(a[0]).cross(a[2].sub(a[0]))) <= 1e-5 * la * la || std.f32.abs(b[1].sub(b[0]).cross(b[2].sub(b[0]))) <= 1e-5 * lb * lb { return false }
+    let hair: f32 = std.f32.min(la, lb) * 0.002 + 1e-6
+    for k in 0..6u64 {
+        let d: V2 = if k < 3 { a[(k + 1) % 3].sub(a[k]) } else { b[(k - 2) % 3].sub(b[k - 3]) }
+        let l: f32 = d.len()
+        if !(l > 0.0) { continue }
+        let n: V2 = v2(-d.y / l, d.x / l)
+        let (p, q, r): (f32, f32, f32) = (n.dot(a[0]), n.dot(a[1]), n.dot(a[2]))
+        let (s, t, u): (f32, f32, f32) = (n.dot(b[0]), n.dot(b[1]), n.dot(b[2]))
+        if std.f32.max(p, std.f32.max(q, r)) <= std.f32.min(s, std.f32.min(t, u)) + hair || std.f32.max(s, std.f32.max(t, u)) <= std.f32.min(p, std.f32.min(q, r)) + hair { return false }
+    }
+    true
+}
+
+/// An island ready for packing. `x`, `y`: the lines that its upright and level edges lie on, ends included. `w` to `h1` change with the density:
+/// its size in dots, the first and last row it touches in every column, and the same after a quarter turn. `px`, `py`: where the lines are in dots.
+priv struct WrapIsle {
+    id: u64
+    x: Vec<f32>
+    y: Vec<f32>
+    px: Vec<V2> = []
+    py: Vec<V2> = []
+    w: u64 = 1
+    h: u64 = 1
+    side: [Vec<V2>; 2] = [[], []]
+}
+@derive(Copy) priv struct WrapSpot { x: u64 = 0, y: u64 = 0, turned: bool = false }
+
+priv fn Wrap.isles(w: Wrap) -> Vec<WrapIsle> {
+    let out: Vec<WrapIsle> = []
+    for i in 0..w.face.len() {
+        if w.root[i].to_u64() != i { continue }
+        let x: Vec<f32> = [0.0, w.hi[i].x]
+        let y: Vec<f32> = [0.0, w.hi[i].y]
+        for f in w.list[i] {
+            for c in w.from[f.to_u64()]..w.from[f.to_u64() + 1] {
+                let a: V2 = w.at[c]
+                let b: V2 = w.at[w.next(c, f)]
+                let l: f32 = b.sub(a).len() * 0.002
+                if l > 0.0 && std.f32.abs(b.x - a.x) <= l { x.push((a.x + b.x) / 2.0) }
+                if l > 0.0 && std.f32.abs(b.y - a.y) <= l { y.push((a.y + b.y) / 2.0) }
+            }
+        }
+        out.push(WrapIsle { id: i, x: wrap_lines(move x, w.hi[i].x), y: wrap_lines(move y, w.hi[i].y) })
+    }
+    out
+}
+priv fn wrap_sort(mut x: Vec<f32>) { x.sort_unstable_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } } }
+/// Sorts lines and drops those that are the same.
+priv fn wrap_lines(move x: Vec<f32>, size: f32) -> Vec<f32> {
+    wrap_sort(mut x)
+    let out: Vec<f32> = [0.0]
+    if !(size > 1e-7) { return out }
+    for a in x { if a - out[out.len() - 1] > size * 0.0005 && size - a > size * 0.0005 { out.push(a) } }
+    out.push(size)
+    out
+}
+/// Puts lines on whole dots. Equal spaces stay equal unless that adds up to too much. Each entry is a line and its dot.
+priv fn wrap_snap(x: Vec<f32>, d: f32, mut out: Vec<V2>) -> u64 {
+    out.clear()
+    out.push(V2 {})
+    for i in 1..x.len() {
+        let was: V2 = out[out.len() - 1]
+        let gap: f32 = (x[i] - was.x) * d
+        let to: f32 = was.y + std.f32.max(std.f32.round(gap), 1.0)
+        if std.f32.abs(to - x[i] * d) > 1.0 + x[i] * d * 0.1 { to = was.y + (if to > x[i] * d { std.f32.floor(gap) } else { std.f32.ceil(gap) }) }
+        if to > was.y { out.push(v2(x[i], to)) } else if i + 1 == x.len() { if out.len() > 1 { out[out.len() - 1] = v2(x[i], was.y) } else { out.push(v2(x[i], 1.0)) } }
+    }
+    std.num.max(out[out.len() - 1].y.to_u64(), 1)
+}
+priv fn wrap_dot(p: Vec<V2>, x: f32) -> f32 {
+    if p.len() < 2 { return 0.5 }
+    let lo: u64 = 0
+    let hi: u64 = p.len() - 1
+    while hi - lo > 1 { let k: u64 = (lo + hi) / 2; if p[k].x <= x { lo = k } else { hi = k } }
+    let a: V2 = p[lo]
+    let b: V2 = p[hi]
+    let hair: f32 = p[p.len() - 1].x * 0.0006
+    if x - a.x <= hair { a.y } else if b.x - x <= hair { b.y } else { a.y + (x - a.x) / (b.x - a.x) * (b.y - a.y) }
+}
+/// Sizes an island for `d` dots per unit. False if it is larger than the texture.
+priv fn WrapIsle.size(mut s: WrapIsle, d: f32, side: u64) -> bool {
+    if !(s.x[s.x.len() - 1] * d < side.to_f32() * 1.5 + 2.0 && s.y[s.y.len() - 1] * d < side.to_f32() * 1.5 + 2.0) { return false }
+    s.w = wrap_snap(s.x, d, mut s.px)
+    s.h = wrap_snap(s.y, d, mut s.py)
+    s.w <= side && s.h <= side
+}
+priv fn WrapIsle.dots(s: WrapIsle, p: V2, turned: bool) -> V2 {
+    let q: V2 = v2(wrap_dot(s.px, p.x), wrap_dot(s.py, p.y))
+    if turned { v2(s.h.to_f32() - q.y, q.x) } else { q }
+}
+/// Finds the rows each column of the island touches, upright and turned. Columns are `g` dots wide.
+priv fn WrapIsle.shape(mut s: WrapIsle, w: Wrap, g: u64) {
+    for t in 0..2u64 {
+        let turned: bool = t == 1
+        let (wide, high): (u64, u64) = if turned { (s.h, s.w) } else { (s.w, s.h) }
+        let n: u64 = (wide + g - 1) / g
+        let col: Vec<V2> = Vec.filled(n, v2(1e9, -1.0))
+        for f in w.list[s.id] { for i in w.tfrom[f.to_u64()] / 3..w.tfrom[f.to_u64() + 1] / 3 {
+            let c: [V2; 3] = w.corners(i)
+            for j in 0..3u64 { c[j] = s.dots(c[j], turned) }
+            for j in 0..3u64 {
+                let (p, q): (V2, V2) = (c[j], c[(j + 1) % 3])
+                if p.x > q.x { std.mem.swap(mut p, mut q) }
+                if !(q.x - p.x > 0.001) { continue }
+                let first: u64 = (p.x + 0.0005).to_u64() / g
+                let last: u64 = std.num.min((std.num.max(std.f32.ceil(q.x - 0.0005).to_u64(), 1) - 1) / g, n - 1)
+                let k: f32 = (q.y - p.y) / (q.x - p.x)
+                for i in first..last + 1 {
+                    let y: f32 = p.y + k * (std.f32.max((i * g).to_f32(), p.x) - p.x)
+                    let z: f32 = p.y + k * (std.f32.min(((i + 1) * g).to_f32(), q.x) - p.x)
+                    let e: V2 = col[i]
+                    col[i] = v2(std.f32.min(e.x, std.f32.min(y, z)), std.f32.max(e.y, std.f32.max(y, z)))
+                }
+            }
+        } }
+        for i in 0..n {
+            let e: V2 = col[i]
+            col[i] = if e.y < 0.0 { v2(0.0, high.to_f32()) } else { v2(std.f32.max(std.f32.floor(e.x + 0.001), 0.0), std.f32.min(std.f32.ceil(e.y - 0.001), high.to_f32())) }
+        }
+        s.side[t] = move col
+    }
+}
+
+/// Finds a place for every island at `d` dots per unit, each on the lowest free ground. Nothing if they do not fit.
+priv fn wrap_pack(w: Wrap, mut isles: Vec<WrapIsle>, d: f32, side: u64, gap: u64) -> Option<Vec<WrapSpot>> {
+    for i in 0..isles.len() { if !isles[i].size(d, side) { return .None } }
+    let g: u64 = std.num.max(side / 256, 1)
+    let used: f32 = 0.0
+    for i in 0..isles.len() {
+        isles[i].shape(w, g)
+        for c in isles[i].side[0] { used += (c.y - c.x) * g.to_f32() }
+        used -= (isles[i].side[0].len() * g - isles[i].w).to_f32() * isles[i].h.to_f32()
+    }
+    if used > (side * side).to_f32() { return .None }
+    let n: u64 = side / g
+    let pad: u64 = (gap + g - 1) / g
+    for by in 0..3u64 {
+        let order: Vec<u64> = []
+        for i in 0..isles.len() {
+            let (a, b): (u64, u64) = (std.num.max(isles[i].w, isles[i].h), std.num.min(isles[i].w, isles[i].h))
+            order.push(((1 << 40) - (if by == 0 { a << 14 | b } else if by == 1 { a * b } else { b << 14 | a })) << 22 | i)
+        }
+        order.sort_u64()
+        let ground: Vec<f32> = Vec.filled(n, 0.0)
+        let out: Vec<WrapSpot> = Vec.filled(isles.len(), WrapSpot {})
+        let ok: bool = for k in order {
+            let i: u64 = k & 0x3fffff
+            let top: f32 = side.to_f32() + 0.5
+            let waste: f32 = 1e30
+            let found: bool = false
+            for t in 0..2u64 {
+                let high: f32 = (if t == 1 { isles[i].w } else { isles[i].h }).to_f32()
+                let m: u64 = isles[i].side[t].len()
+                if m > n { continue }
+                for x in 0..n - m + 1 {
+                    let y: f32 = 0.0
+                    for c in 0..m { y = std.f32.max(y, ground[x + c] - isles[i].side[t][c].x); if y + high > top { break } }
+                    if y + high > top { continue }
+                    let lost: f32 = 0.0
+                    for c in 0..m { lost += y + isles[i].side[t][c].x - ground[x + c] }
+                    if y + high < top || lost < waste { top = y + high; waste = lost; found = true; out[i] = WrapSpot { x: x * g, y: y.to_u64(), turned: t == 1 } }
+                }
+            }
+            if !found { break false }
+            let s: WrapSpot = out[i]
+            let t: u64 = if s.turned { 1 } else { 0 }
+            for c in 0..isles[i].side[t].len() {
+                let y: f32 = s.y.to_f32() + isles[i].side[t][c].y + gap.to_f32()
+                let x: u64 = s.x / g + c
+                for j in (if x > pad { x - pad } else { 0 })..std.num.min(x + pad + 1, n) { ground[j] = std.f32.max(ground[j], y) }
+            }
+        } else { true }
+        if ok { return .Some(move out) }
+    }
+    .None
+}
+
+/// The largest density at which everything fits, or one just below it that puts more edges on whole dots. Narrows the gaps only if there is no other way.
+priv fn wrap_best(w: Wrap, mut isles: Vec<WrapIsle>, side: u64, gap: u64) -> (f32, Vec<WrapSpot>) {
+    let area: f32 = 0.0
+    let long: f32 = 0.0
+    for s in isles { area += w.area[s.id]; long = std.f32.max(long, w.hi[s.id].long()) }
+    let s: f32 = side.to_f32()
+    let top: f32 = if long > 0.0 { std.f32.min((s + 0.5) / long, if area > 0.0 { s / std.f32.sqrt(area) * 1.1 } else { 1e30 }) } else { 1.0 }
+    let g: u64 = gap
+    loop {
+        let d: f32 = top
+        for i in 0..16u64 {
+            if wrap_pack(w, mut isles, d, side, g) is .Some(p) {
+                let out: Vec<WrapSpot> = p.clone()
+                let up: f32 = d * 1.25
+                if i > 0 {
+                    for _ in 0..6u64 {
+                        let k: f32 = (d + up) / 2.0
+                        if wrap_pack(w, mut isles, k, side, g) is .Some(q) { d = k; out = q.clone() } else { up = k }
+                    }
+                }
+                for k in wrap_round(isles, d) {
+                    if k == d { break }
+                    if wrap_pack(w, mut isles, k, side, g) is .Some(q) { return (k, q.clone()) }
+                }
+                return (d, move out)
+            }
+            d = d / 1.25
+        }
+        if g == 0 { break }
+        g = g / 2
+    }
+    // More islands than dots: they have to share.
+    let d: f32 = std.f32.min(top * 0.5, if area > 0.0 { s / std.f32.sqrt(area) * 0.3 } else { 1.0 })
+    let out: Vec<WrapSpot> = []
+    for i in 0..isles.len() {
+        let _ = isles[i].size(d, side)
+        let (x, y): (u64, u64) = (side - std.num.min(isles[i].w, side) + 1, side - std.num.min(isles[i].h, side) + 1)
+        out.push(WrapSpot { x: i % x, y: (i / x) % y })
+    }
+    (d, move out)
+}
+/// Densities near `d`, those that suit the lengths of the edges best first. `d` itself is one of them.
+priv fn wrap_round(isles: Vec<WrapIsle>, d: f32) -> Vec<f32> {
+    let all: Vec<f32> = []
+    for s in isles { for i in 1..s.x.len() { all.push(s.x[i] - s.x[i - 1]) }; for i in 1..s.y.len() { all.push(s.y[i] - s.y[i - 1]) } }
+    wrap_sort(mut all)
+    // Lengths, and how much of the outline has them.
+    let len: Vec<V2> = []
+    for a in all { if len.len() > 0 && a <= len[len.len() - 1].x * 1.002 { len[len.len() - 1].y += a } else { len.push(v2(a, a)) } }
+    len.sort_unstable_by { a, b => if a.y > b.y { Ordering.Less } else if a.y < b.y { Ordering.Greater } else { Ordering.Equal } }
+    len.truncate(12)
+    let can: Vec<V2> = [v2(d, wrap_miss(len, d) * 3.0)]
+    for i in 0..std.num.min(len.len(), 4) {
+        let from: u64 = std.f32.ceil(len[i].x * d * 0.88).to_u64()
+        for n in std.num.max(from, 1)..std.num.min((len[i].x * d * 1.05).to_u64() + 1, from + 60) { let k: f32 = n.to_f32() / len[i].x; can.push(v2(k, wrap_miss(len, k) * 3.0 + std.f32.max(d / k - 1.0, 0.0))) }
+    }
+    can.sort_by { a, b => if a.y < b.y { Ordering.Less } else if a.y > b.y { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<f32> = []
+    for c in can { if out.len() < 10 { out.push(c.x) } }
+    out.push(d)
+    out
+}
+/// How far from whole dots lengths are at a density, as a part of their own.
+priv fn wrap_miss(len: Vec<V2>, d: f32) -> f32 {
+    let off: f32 = 0.0
+    let sum: f32 = 0.0
+    for l in len { let x: f32 = l.x * d; off += l.y * std.f32.abs(std.f32.round(x) - x) / std.f32.max(x, 1.0); sum += l.y }
+    if sum > 0.0 { off / sum } else { 0.0 }
+}
+
+/// Finds free rectangles between what is already on the texture. Nothing if there is no room.
+priv fn wrap_squeeze(w: Wrap, m: Model, mut isles: Vec<WrapIsle>, d: f32, side: u64, gap: u64) -> Option<Vec<WrapSpot>> {
+    for i in 0..isles.len() { if !isles[i].size(d, side) { return .None } }
+    let g: u64 = std.num.max(side / 512, 1)
+    let n: u64 = side / g
+    let pad: u64 = (gap + g - 1) / g
+    let c: Chart = Chart.make(m, side.to_u32())
+    let taken: Vec<bool> = Vec.filled(n * n, false)
+    for y in 0..n * g { for x in 0..n * g { if c.face[y * side + x] != 0 { taken[y / g * n + x / g] = true } } }
+    let wide: Vec<bool> = Vec.filled(n * n, false)
+    for y in 0..n { for x in 0..n { if taken[y * n + x] { wrap_block(mut wide, n, x, y, 1, 1, pad) } } }
+    let order: Vec<u64> = []
+    for i in 0..isles.len() { order.push(((1 << 40) - (std.num.max(isles[i].w, isles[i].h) << 14 | std.num.min(isles[i].w, isles[i].h))) << 22 | i) }
+    order.sort_u64()
+    let out: Vec<WrapSpot> = Vec.filled(isles.len(), WrapSpot {})
+    let free: Vec<u64> = []
+    for k in order {
+        let i: u64 = k & 0x3fffff
+        let best: u64 = std.u64.MAX
+        for t in 0..2u64 {
+            let (a, b): (u64, u64) = ((isles[i].w + g - 1) / g, (isles[i].h + g - 1) / g)
+            if t == 1 { std.mem.swap(mut a, mut b) }
+            free = Vec.filled(n, 0)
+            for y in 0..n {
+                let run: u64 = 0
+                for x in 0..n {
+                    free[x] = if wide[y * n + x] { 0 } else { free[x] + 1 }
+                    run = if free[x] >= b { run + 1 } else { 0 }
+                    if run >= a { if y * n + x < best { best = y * n + x; out[i] = WrapSpot { x: (x + 1 - a) * g, y: (y + 1 - b) * g, turned: t == 1 } }; break }
+                }
+                if y * n >= best || run >= a { break }
+            }
+        }
+        if best == std.u64.MAX { return .None }
+        let (a, b): (u64, u64) = if out[i].turned { (isles[i].h, isles[i].w) } else { (isles[i].w, isles[i].h) }
+        wrap_block(mut wide, n, out[i].x / g, out[i].y / g, (a + g - 1) / g, (b + g - 1) / g, pad)
+    }
+    .Some(move out)
+}
+priv fn wrap_block(mut to: Vec<bool>, n: u64, x: u64, y: u64, w: u64, h: u64, pad: u64) {
+    let left: u64 = if x > pad { x - pad } else { 0 }
+    for j in (if y > pad { y - pad } else { 0 })..std.num.min(y + h + pad, n) { for i in left..std.num.min(x + w + pad, n) { to[j * n + i] = true } }
+}
+
+priv fn Wrap.write(w: Wrap, isles: Vec<WrapIsle>, spots: Vec<WrapSpot>, mut m: Model, side: u64, first: u32) {
+    let s: f32 = side.to_f32()
+    let island: u32 = first
+    for i in 0..isles.len() {
+        let at: V2 = v2(spots[i].x.to_f32(), spots[i].y.to_f32())
+        for f in w.list[isles[i].id] {
+            let o: u64 = w.obj[f.to_u64()].to_u64()
+            let k: u64 = w.face[f.to_u64()].to_u64()
+            let from: u64 = w.from[f.to_u64()]
+            for c in 0..w.from[f.to_u64() + 1] - from {
+                let p: V2 = at.add(isles[i].dots(w.at[from + c], spots[i].turned))
+                m.objs[o].f[k].c[c].uv = v2(std.f32.min(p.x / s, 1.0), std.f32.min(p.y / s, 1.0))
+            }
+            m.objs[o].f[k].mapped = true
+            m.objs[o].f[k].island = island
+        }
+        island += 1
+    }
+}
+
+/// Gives every face a place on a texture of `side` dots, islands at least `gap` dots apart, and says how many dots a meter gets.
+/// `all: false` leaves faces that have a place where they are and finds room for the others at the density there is. If there is none it changes nothing and says 0.
+pub fn Model.unwrap(mut m: Model, side: u32, gap: u32, all: bool) -> f32 {
+    let s: u64 = std.num.clamp(side, 1, 8192).to_u64()
+    let g: u64 = std.num.min(gap.to_u64(), s)
+    let had: f32 = m.density(s.to_u32())
+    let fresh: bool = all || !(had > 0.0)
+    let w: Wrap = Wrap.make(m, fresh)
+    if w.face.len() == 0 { return had }
+    let sum: f32 = 0.0
+    for a in w.area { sum += a }
+    w.grow(1e30)
+    let isles: Vec<WrapIsle> = w.isles()
+    if !fresh {
+        let last: u32 = 0
+        for o in m.objs { for f in o.f { if f.mapped { last = std.num.max(last, f.island) } } }
+        if std.u32.MAX - last <= isles.len().to_u32() { return 0.0 }
+        if wrap_squeeze(w, m, mut isles, had * w.size, s, g) is .Some(p) { w.write(isles, p, mut m, s, last + 1); return had }
+        return 0.0
+    }
+    let (d, spots): (f32, Vec<WrapSpot>) = wrap_best(w, mut isles, s, g)
+    // One very long island can hold back all others: see if shorter pieces do much better.
+    let long: f32 = 0.0
+    for i in isles { long = std.f32.max(long, w.hi[i.id].long()) }
+    if long > std.f32.sqrt(sum) * 1.6 {
+        let x: Wrap = Wrap.make(m, true)
+        x.grow(std.f32.sqrt(sum) * 1.3)
+        let cut: Vec<WrapIsle> = x.isles()
+        let (e, places): (f32, Vec<WrapSpot>) = wrap_best(x, mut cut, s, g)
+        if e > d * 1.4 { wrap_fit(x, mut cut, e, s); x.write(cut, places, mut m, s, 1); return e / x.size }
+    }
+    wrap_fit(w, mut isles, d, s)
+    w.write(isles, spots, mut m, s, 1)
+    d / w.size
+}
+/// Sizes the islands for the density that was picked.
+priv fn wrap_fit(w: Wrap, mut isles: Vec<WrapIsle>, d: f32, side: u64) { for i in 0..isles.len() { let _ = isles[i].size(d, side) } }
+
+/// The dots per meter that the middle one of all faces with a place gets now. 0 if there is none.
+pub fn Model.density(m: Model, side: u32) -> f32 {
+    let all: Vec<f32> = []
+    for o in m.objs {
+        for f in 0..o.f.len() {
+            let k: u64 = o.f[f].c.len()
+            if !o.f[f].mapped || k < 3 { continue }
+            let p: V3 = wrap_pos(o, o.f[f].c[0].v)
+            let q: V2 = o.f[f].c[0].uv
+            let s: f32 = 0.0
+            for c in o.f[f].c { s = std.f32.max(s, wrap_far(wrap_pos(o, c.v).sub(p))) }
+            if !(s > 0.0) { continue }
+            let n: V3 = V3 {}
+            let a: f32 = 0.0
+            for i in 1..k - 1 {
+                let c: Corner = o.f[f].c[i]
+                let d: Corner = o.f[f].c[i + 1]
+                n = n.add(wrap_pos(o, c.v).sub(p).scale(1.0 / s).cross(wrap_pos(o, d.v).sub(p).scale(1.0 / s)))
+                a += c.uv.sub(q).cross(d.uv.sub(q))
+            }
+            let r: f32 = std.f32.sqrt(std.f32.abs(a)) * side.to_f32() / (std.f32.sqrt(n.len()) * s)
+            if n.len() > 1e-5 && r > 0.0 && std.f32.is_finite(r) { all.push(r) }
+        }
+    }
+    wrap_sort(mut all)
+    if all.len() > 0 { all[all.len() / 2] } else { 0.0 }
+}
+
+/// The first of `n` island numbers that no face of the object has.
+priv fn wrap_fresh(o: Obj, n: u64) -> u32 {
+    let last: u32 = 0
+    for f in o.f { last = std.num.max(last, f.island) }
+    if last.to_u64() + n < std.u32.MAX.to_u64() { last + 1 } else { 1 }
+}
+/// Lays the selected faces flat on the texture as one island: u and v grow along the axes, `scale` of the texture for each meter from `origin`.
+pub fn Obj.project(mut o: Obj, axis_u: V3, axis_v: V3, origin: V3, scale: f32) {
+    let island: u32 = wrap_fresh(o, 1)
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { continue }
+        for c in 0..o.f[f].c.len() { let p: V3 = o.pos(o.f[f].c[c].v).sub(origin); o.f[f].c[c].uv = v2(p.dot(axis_u) * scale, p.dot(axis_v) * scale) }
+        o.f[f].mapped = true
+        o.f[f].island = island
+    }
+}
+/// Makes each selected face fill the whole texture, up side up.
+pub fn Obj.fit(mut o: Obj) {
+    let island: u32 = wrap_fresh(o, o.f.len())
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { continue }
+        let k: u64 = o.f[f].c.len()
+        let (r, d, _): (V3, V3, V3) = wrap_frame(o, f)
+        let p: Vec<V2> = []
+        let lo: V2 = v2(1e30, 1e30)
+        let hi: V2 = v2(-1e30, -1e30)
+        for c in o.f[f].c { let q: V3 = wrap_pos(o, c.v).sub(wrap_pos(o, o.f[f].c[0].v)); let u: V2 = v2(q.dot(r), q.dot(d)); p.push(u); lo = lo.low(u); hi = hi.high(u) }
+        let s: V2 = hi.sub(lo)
+        for i in 0..k { p[i] = v2(if s.x > 0.0 { (p[i].x - lo.x) / s.x } else { 0.0 }, if s.y > 0.0 { (p[i].y - lo.y) / s.y } else { 0.0 }) }
+        if k == 4 {
+            // The way around that leaves the corners closest to where they were.
+            let to: [V2; 4] = [v2(0.0, 0.0), v2(0.0, 1.0), v2(1.0, 1.0), v2(1.0, 0.0)]
+            let best: u64 = 0
+            let near: f32 = 1e30
+            for t in 0..4u64 {
+                let sum: f32 = 0.0
+                for i in 0..4u64 { let e: V2 = p[i].sub(to[(i + t) % 4]); sum += e.dot(e) }
+                if sum < near - 1e-4 { near = sum; best = t }
+            }
+            for i in 0..4u64 { p[i] = to[(i + best) % 4] }
+        }
+        for i in 0..k { o.f[f].c[i].uv = p[i] }
+        o.f[f].mapped = true
+        o.f[f].island = island
+        island += 1
+    }
+}
+
+/// The faces of an object that are in one island with `face`.
+pub fn Model.island_faces(m: Model, obj: u64, face: u64) -> Vec<u64> {
+    if obj >= m.objs.len() || face >= m.objs[obj].f.len() { return [] }
+    if !m.objs[obj].f[face].mapped { return [face] }
+    let out: Vec<u64> = []
+    for f in 0..m.objs[obj].f.len() { if m.objs[obj].f[f].mapped && m.objs[obj].f[f].island == m.objs[obj].f[face].island { out.push(f) } }
+    out
+}
+/// Changes every corner of the selected faces that have a place.
+priv fn wrap_each(mut o: Obj, change: (V2) -> V2) { for f in 0..o.f.len() { if o.f[f].sel && o.f[f].mapped { for c in 0..o.f[f].c.len() { o.f[f].c[c].uv = change(o.f[f].c[c].uv) } } } }
+/// Low and high corner around the selected faces on the texture.
+priv fn wrap_around(o: Obj) -> (V2, V2) {
+    let lo: V2 = v2(1e30, 1e30)
+    let hi: V2 = v2(-1e30, -1e30)
+    for f in o.f { if f.sel && f.mapped { for c in f.c { lo = lo.low(c.uv); hi = hi.high(c.uv) } } }
+    if hi.x < lo.x { (V2 {}, V2 {}) } else { (lo, hi) }
+}
+pub fn Obj.uv_move(mut o: Obj, d: V2) { wrap_each(mut o, { p => p.add(d) }) }
+/// Turns by quarters around the middle, clockwise as seen. What was on whole dots stays on whole dots, and four quarters lead back.
+pub fn Obj.uv_turn(mut o: Obj, quarter: i32, side: u32) {
+    let s: f32 = std.num.max(side, 1).to_f32()
+    for _ in 0..((quarter % 4) + 4) % 4 {
+        let (a, b): (V2, V2) = wrap_around(o)
+        let lo: V2 = a.scale(s)
+        let hi: V2 = b.scale(s)
+        let k: f32 = std.f32.round((hi.x - lo.x - hi.y + lo.y) / 2.0)
+        let x: f32 = std.f32.round(hi.y + lo.x + k)
+        let y: f32 = std.f32.round(lo.y - lo.x - k)
+        wrap_each(mut o, { p => v2((x - p.y * s) / s, (p.x * s + y) / s) })
+    }
+}
+/// Swaps left and right if `sideways`, otherwise top and bottom.
+pub fn Obj.uv_flip(mut o: Obj, sideways: bool) {
+    let (lo, hi): (V2, V2) = wrap_around(o)
+    wrap_each(mut o, { p => if sideways { v2(lo.x + hi.x - p.x, p.y) } else { v2(p.x, lo.y + hi.y - p.y) } })
+}
+/// Scales around `at`.
+pub fn Obj.uv_scale(mut o: Obj, s: V2, at: V2) { wrap_each(mut o, { p => v2(at.x + (p.x - at.x) * s.x, at.y + (p.y - at.y) * s.y) }) }
+/// Moves each corner to the nearest whole dot.
+pub fn Obj.uv_snap(mut o: Obj, side: u32) {
+    let s: f32 = std.num.max(side, 1).to_f32()
+    wrap_each(mut o, { p => v2(std.f32.round(p.x * s) / s, std.f32.round(p.y * s) / s) })
+}
