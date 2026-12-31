@@ -1,5 +1,5 @@
 Package {
     name: "demo"
-    deps: [Dep { name: "blood_mesh" }]
+    deps: [Dep { name: "mesh" }]
     ffi: Ffi { symbols: ["demo_*"] }
 }
