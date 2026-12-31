@@ -325,6 +325,7 @@ pub fn App.model_pull(mut a: App, i: u64, at: V2, mods: u32) {
             if snap { let q: f32 = if mods & MOD_SHIFT != 0 { 5.0 } else { 15.0 }; deg = std.f32.round(deg / q) * q }
             a.move_by(m4_turn(axis(k - 1), deg * std.f32.PI / 180.0, mid), elements)
             a.grip.said = ui_number(deg, 0, "°")
+            a.grip.amount = deg
         }
         DO_SCALE => {
             let s: V3 = v3(1.0, 1.0, 1.0)
@@ -363,7 +364,12 @@ pub fn App.model_pull(mut a: App, i: u64, at: V2, mods: u32) {
         }
         _ => {
             let w: f32 = std.f32.max(std.f32.max(std.f32.abs(at.x - a.grip.from.x), std.f32.abs(at.y - a.grip.from.y)) * a.ports[i].grain(mid), 0.0)
-            if snap { w = std.f32.round(w / (g * 0.5)) * g * 0.5 }
+            if snap {
+                // Half the grid, or finer when that would be a long way for the mouse.
+                let q: f32 = g * 0.5
+                while q > a.ports[i].grain(mid) * 8.0 && q > 0.0005 { q *= 0.5 }
+                w = std.f32.round(w / q) * q
+            }
             if w > 1e-6 { for x in mut a.m.objs { if a.grip.what == DO_INSET { x.inset(w) } else { x.round_edges(w, a.rounds); if a.rounds > 1 && x.smooth == 0.0 && x.marks.len() > 0 { x.smooth = 50.0 } } } }
             a.grip.amount = w
             a.grip.said = ui_number(w, digits + 1, "")
@@ -390,17 +396,18 @@ pub fn App.model_off(mut a: App, i: u64, at: V2) {
         a.did_shape("Knife", was)
         return
     }
-    if !a.grip.moved || a.grip.said.len() == 0 {
+    if !a.grip.moved || a.grip.said.len() == 0 || (what >= DO_EXTRUDE && what <= DO_BEVEL && a.grip.amount == 0.0 && (what != DO_EXTRUDE || a.kind == FACES)) {
         a.m = was
         // A click on one of several picked things picks only that one.
         if !a.grip.moved && a.grip.solo.len() > 0 { let q: (u64, u64) = a.grip.solo[0]; a.pick_only(q) }
         a.new_shape = true
         return
     }
-    let amount: f32 = a.grip.amount
+    let (amount, turned, mid): (f32, u8, V3) = (a.grip.amount, a.grip.axis, a.grip.at)
     a.did_shape(if what == DO_POINT { "Move point" } else { ["", "", "", "", "Move", "Turn", "Scale", "Extrude", "Inset", "Bevel"][std.num.min(what.to_u64(), 9)] }, was)
     if amount == 0.0 { return }
     if what == DO_EXTRUDE && a.kind == FACES { a.fresh = Fresh { op: OP_EXTRUDE, a: amount, b: 1.0 } }
+    if what == DO_TURN { a.fresh = Fresh { op: OP_TURN, n: std.num.max(turned, 1).to_u32() - 1, a: amount, b: if a.kind == OBJECTS { 0.0 } else { 1.0 }, gap: mid } }
     if what == DO_INSET { a.fresh = Fresh { op: OP_INSET, a: amount } }
     if what == DO_BEVEL { a.fresh = Fresh { op: OP_BEVEL, a: amount, n: a.rounds } }
 }
@@ -461,6 +468,8 @@ pub fn App.act(mut a: App, what: u8) {
     let big: V3 = hi.sub(lo)
     if what == ACT_ROUND { a.step_now(Fresh { op: OP_ROUND, a: std.f32.max(std.f32.min(big.x, std.f32.min(big.y, big.z)) * 0.1, 0.001), n: 2 }); return }
     if what == ACT_REPEAT { let g: f32 = a.step(); a.step_now(Fresh { op: OP_REPEAT, many: [2, 1, 1], gap: v3(a.to_grid(big.x + g), a.to_grid(big.y + g), a.to_grid(big.z + g)) }); return }
+    if what >= ACT_TURN_X && what <= ACT_TURN_Z { a.step_now(Fresh { op: OP_TURN, n: (what - ACT_TURN_X).to_u32(), a: 90.0, b: if kind == OBJECTS { 0.0 } else { 1.0 }, gap: mid }); return }
+    if what == ACT_EXTRUDE && kind == FACES { a.step_now(Fresh { op: OP_EXTRUDE, a: a.step(), b: 1.0 }); return }
     if what == ACT_BULGE { a.step_now(Fresh { op: OP_BULGE, a: std.f32.max(big.x, std.f32.max(big.y, big.z)) * 0.1, n: 4 }); return }
     if kind == OBJECTS {
         match what {
@@ -483,7 +492,6 @@ pub fn App.act(mut a: App, what: u8) {
             ACT_GROUND => { for o in mut a.m.objs { if o.sel { let (l, _): (V3, V3) = o.bounds(); o.transform(m4_move(v3(0.0, -l.y, 0.0)), false) } } }
             ACT_MIDDLE => { a.move_by(m4_move(v3(-mid.x, 0.0, -mid.z)), false) }
             ACT_REAL_MIRROR => { for o in mut a.m.objs { if o.sel { o.apply_mirror() } } }
-            ACT_TURN_X | ACT_TURN_Y | ACT_TURN_Z => { a.move_by(m4_turn(axis((what - ACT_TURN_X).to_u64()), std.f32.HALF_PI, mid), false) }
             ACT_FLIP => { for o in mut a.m.objs { if o.sel { o.select_none(); o.flip() } } }
             ACT_OUT => { for o in mut a.m.objs { if o.sel { o.face_out() } } }
             ACT_TRIANGLES => { for o in mut a.m.objs { if o.sel { o.select_all(FACES); o.triangulate(); o.select_none() } } }
@@ -516,10 +524,8 @@ pub fn App.act(mut a: App, what: u8) {
             ACT_WELD => { n += o.weld(g * 0.1) }
             ACT_GRID => { o.snap(g) }
             ACT_FLAT_X | ACT_FLAT_Y | ACT_FLAT_Z => { o.flatten((what - ACT_FLAT_X).to_u64()) }
-            ACT_TURN_X | ACT_TURN_Y | ACT_TURN_Z => { o.transform(m4_turn(axis((what - ACT_TURN_X).to_u64()), std.f32.HALF_PI, mid), true) }
             ACT_LOOP => { let all: Vec<u64> = []; for m in o.marks { for k in o.edge_loop(m) { if !all.contains(k) { all.push(k) } } }; for k in all { if !o.marks.contains(k) { o.marks.push(k) } } }
             ACT_CUT => { let has: bool = false; for m in o.marks { if !o.cuts.contains(m) { has = true } }; for m in o.marks { if has { if !o.cuts.contains(m) { o.cuts.push(m) } } else { let x: u64 = m; o.cuts.retain { c => c != x } } } }
-            ACT_EXTRUDE => { if kind == FACES { o.extrude(g) } else { ok = false } }
             _ => { ok = false }
         }
         // What a step leaves picked can be of another kind.
@@ -741,7 +747,7 @@ pub fn App.picked_panel(mut a: App) {
         if e.live { for o in mut a.m.objs { if o.sel { o.smooth = s } }; a.new_shape = true }
         if e.done { a.end_shape("Shading") }
     } else if a.kind == FACES {
-        a.buttons([ACT_EXTRUDE, ACT_BULGE, ACT_SPLIT, ACT_DUPLICATE, ACT_DETACH, ACT_FLIP, ACT_TRIANGLES, ACT_BRIDGE, ACT_DISSOLVE, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_EXTRUDE, ICON_BULGE, ICON_SPLIT, ICON_DUPLICATE, ICON_DETACH, ICON_FLIP, ICON_WEDGE, ICON_BRIDGE, ICON_DISSOLVE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
+        a.buttons([ACT_EXTRUDE, ACT_BULGE, ACT_SPLIT, ACT_DUPLICATE, ACT_DETACH, ACT_FLIP, ACT_TRIANGLES, ACT_BRIDGE, ACT_DISSOLVE, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_EXTRUDE, ICON_BULGE, ICON_SPLIT, ICON_DUPLICATE, ICON_DETACH, ICON_FLIP, ICON_WEDGE, ICON_BRIDGE, ICON_DISSOLVE, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
     } else if a.kind == EDGES {
         // How the picked edges share their shading. Mixed ones show the first.
         let how: u64 = 0

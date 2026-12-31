@@ -772,6 +772,7 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         if a.u.heading("Maps from the picture") {
             c = c.or(a.u.slider("Height", mut l.bumpy, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
             c = c.or(a.u.slider("Roughness", mut l.roughly, lo: 0.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Glow", mut l.shine, reset: 0.0, mul: 100.0, unit: "%"))
             c = c.or(a.u.slider("Even out light", mut l.even, reset: 0.0, mul: 100.0, unit: "%"))
         }
         if a.u.heading("Other maps", false) { a.u.push_id(3); c = c.or(stuff_rows(mut a.u, mut l.a, pal)); a.u.pop_id() }

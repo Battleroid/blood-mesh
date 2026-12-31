@@ -99,7 +99,7 @@ pub const PIXELIZE: u8 = 3
 /// `planes`: `MAPS` of them, for painted layers, each empty until it is painted on. `mask`: one part, empty is everywhere.
 /// Fills go from `a` to `b` along `pattern`. A map that only one of the two touches shows only where that one is.
 /// `scale`: meters for one repeat. `balance`: -1 all `a`, 1 all `b`. `crisp`: 0 as the pattern is, 1 a hard border. `relief`: how much of the pattern's height goes into BUMP.
-/// Pictures use `a` for every map but the color. `bumpy`: height out of the photo, below 0 turned over. `roughly`: how much the photo changes the roughness. `even`: takes light and shade out of the photo.
+/// Pictures use `a` for every map but the color. `bumpy`: height out of the photo, below 0 turned over. `roughly`: how much the photo changes the roughness. `shine`: how much the photo glows. `even`: takes light and shade out of the photo.
 /// `tune`: for pictures and for the pixelizer.
 pub struct Layer {
     pub id: u32 = 0
@@ -123,6 +123,7 @@ pub struct Layer {
     pub bumpy: f32 = 0.0
     pub roughly: f32 = 0.0
     pub even: f32 = 0.0
+    pub shine: f32 = 0.0
     pub mask: Plane = Plane {}
     pub auto: Auto = Auto {}
 }

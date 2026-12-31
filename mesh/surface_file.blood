@@ -91,6 +91,7 @@ pub fn Surface.write(s: Surface, mut out: Vec<u8>) {
         sfile_place(mut b, l.place)
         sfile_tune(mut b, l.tune)
         sfile_auto(mut b, l.auto)
+        sfile_real(mut b, l.shine)
         sfile_chunk(mut out, "LAYR", b)
         // The planes that belong to the layer just before.
         for k in 0..=BRUSH_MASK {
@@ -257,6 +258,7 @@ priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     a.scale = sfile_num(b, mut c, 0.5)
     a.seed = sfile_get(b, mut c, 0)
     l.auto = a
+    l.shine = sfile_num(b, mut c, 0.0)
     l
 }
 /// The start of a file part. Fails if it is something else or from a later version that this one can't read.

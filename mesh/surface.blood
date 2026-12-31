@@ -666,6 +666,7 @@ priv fn surf_lay_picture(l: Layer, m: SurfMade, n: u64, who: [u32], mut acc: Vec
     let a: SurfDot = surf_start(l.a)
     let bumpy: f32 = pix_fit(l.bumpy, -8.0, 8.0)
     let roughly: f32 = pix_fit(l.roughly, -8.0, 8.0)
+    let shine: f32 = pix_fit(l.shine, 0.0, 1.0)
     let bump: bool = bumpy != 0.0 && m.high.len() * 4 == m.pic.px.len()
     let rough: bool = roughly != 0.0 && m.rough.len() * 4 == m.pic.px.len()
     for j in 0..who.len() {
@@ -682,7 +683,7 @@ priv fn surf_lay_picture(l: Layer, m: SurfMade, n: u64, who: [u32], mut acc: Vec
         if (on & 8) != 0 { d.spec = surf_mix1(mode, d.spec, a.spec, k) }
         if (on & 16) != 0 || bump { d.bump = surf_mix_bump(mode, d.bump, (if (on & 16) != 0 { a.bump } else { 0.0 }) + (if bump { (m.high[at - 1].to_f32() - 128.0) * bumpy } else { 0.0 }), k) }
         if (on & 32) != 0 { d.lean = surf_mix_lean(mode, d.lean, a.lean, k) }
-        if (on & 64) != 0 { d.g = surf_mix3(mode, d.g, a.g, k) }
+        if (on & 64) != 0 || shine > 0.0 { d.g = surf_mix3(mode, d.g, a.g.along(surf_col([m.pic.px[q], m.pic.px[q + 1], m.pic.px[q + 2]]), shine), k) }
         if (on & 128) != 0 { d.shade = surf_mix1(mode, d.shade, a.shade, k) }
         if (on & 256) != 0 { d.clear = surf_mix1(mode, d.clear, a.clear, k) }
         acc[j] = d
@@ -876,7 +877,7 @@ pub struct Head { pub layers: Vec<Layer>, pub own: Vec<Palette>, pub base: Stuff
 /// A layer's settings alone.
 pub fn Layer.settings(l: Layer) -> Layer {
     Layer { id: l.id, name: l.name.clone(), kind: l.kind, on: l.on, opacity: l.opacity, blend: l.blend, a: l.a, b: l.b, pattern: l.pattern, scale: l.scale, seed: l.seed, balance: l.balance, crisp: l.crisp, relief: l.relief,
-        picture: l.picture, place: l.place, tune: l.tune, bumpy: l.bumpy, roughly: l.roughly, even: l.even, auto: l.auto }
+        picture: l.picture, place: l.place, tune: l.tune, bumpy: l.bumpy, roughly: l.roughly, even: l.even, shine: l.shine, auto: l.auto }
 }
 pub fn Surface.head(s: Surface) -> Head {
     let h: Head = Head { layers: [], own: s.own.clone(), base: s.base, relief: s.relief, shaded: s.shaded, floor: s.floor }

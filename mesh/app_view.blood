@@ -247,8 +247,8 @@ pub fn App.view_mouse(mut a: App, i: u64, act: Act) {
     }
     if act.begin && a.grip.what == 0 {
         let b: u32 = a.u.pointer.pressed
-        let turn: bool = b == 4 || (b == 1 && mods & MOD_ALT != 0)
-        if b == 2 || (turn && (mods & MOD_SHIFT != 0 || a.ports[i].side != 0)) || (b == 1 && a.u.holding(KEY_SPACE)) { a.grip = Grip { what: DO_PAN, port: i, from: at } }
+        let turn: bool = b == 2 || (b == 1 && mods & MOD_ALT != 0)
+        if b == 4 || (turn && (mods & MOD_SHIFT != 0 || a.ports[i].side != 0)) || (b == 1 && a.u.holding(KEY_SPACE)) { a.grip = Grip { what: DO_PAN, port: i, from: at } }
         else if turn { a.grip = Grip { what: DO_ORBIT, port: i, from: at } }
         else if b == 1 { a.press(i, at, mods) }
         if i == 0 { a.turn.clear() }

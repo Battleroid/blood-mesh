@@ -7,7 +7,9 @@ pub const OP_BEVEL: u8 = 3
 pub const OP_ROUND: u8 = 4
 pub const OP_BULGE: u8 = 5
 pub const OP_REPEAT: u8 = 6
-const OP_NAMES: [str; 7] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bulge", "Repeat"]
+/// `n`: the axis, `a`: degrees, `gap`: the middle, `b`: 1 for the picked parts of objects, 0 for whole objects.
+pub const OP_TURN: u8 = 7
+const OP_NAMES: [str; 8] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bulge", "Repeat", "Turn"]
 
 /// Does the step on everything that is picked.
 priv fn Fresh.run(k: Fresh, mut m: Model) {
@@ -20,6 +22,7 @@ priv fn Fresh.run(k: Fresh, mut m: Model) {
             OP_BEVEL => { if edit_any_face(o) || o.marks.len() > 0 { o.round_edges(k.a, k.n); round = k.n > 1 } }
             OP_ROUND => { if o.sel { o.pick_sharp(30.0); o.round_edges(k.a, k.n); o.select_none(); round = k.n > 1 } }
             OP_BULGE => { if edit_any_face(o) { o.bulge(k.a, k.n); round = true } }
+            OP_TURN => { if k.b == 0.0 && o.sel || k.b != 0.0 && o.selected_verts(0).len() > 0 { o.transform(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap), k.b != 0.0) } }
             OP_REPEAT => { if o.sel { o.repeat(k.many, k.gap); o.select_none() } }
             _ => {}
         }
@@ -31,7 +34,7 @@ pub fn App.step_now(mut a: App, k: Fresh) {
     let was: Model = a.m.clone()
     k.run(mut a.m)
     a.fix()
-    a.did_shape(OP_NAMES[std.num.min(k.op.to_u64(), 6)], was)
+    a.did_shape(OP_NAMES[std.num.min(k.op.to_u64(), 7)], was)
     a.fresh = k
 }
 /// The numbers of the step that was just done. Changing one does the step again.
@@ -40,7 +43,7 @@ pub fn App.step_panel(mut a: App) {
     let n: u64 = a.undo.len()
     if n == 0 || a.undo[n - 1].shape.len() == 0 || a.undo[n - 1].kept.len() > 0 { a.fresh = Fresh {}; return }
     a.u.push_id(78)
-    let open: bool = a.u.heading(OP_NAMES[std.num.min(k.op.to_u64(), 6)])
+    let open: bool = a.u.heading(OP_NAMES[std.num.min(k.op.to_u64(), 7)])
     a.u.pop_id()
     if !open { return }
     let g: f32 = a.step()
@@ -55,6 +58,8 @@ pub fn App.step_panel(mut a: App) {
         a.u.split(2)
         c = a.u.number("Width", mut k.a, lo: 0.0, hi: 1000.0, step: g * 0.5, drag: g * 0.05, digits: 3)
         c = c.or(a.u.number("Depth", mut k.b, step: g * 0.5, drag: g * 0.05, digits: 3))
+    } else if k.op == OP_TURN {
+        c = a.u.number(["Around X", "Around Y", "Around Z"][std.num.min(k.n.to_u64(), 2)], mut k.a, step: 5.0, drag: 0.5, digits: 1, unit: "°")
     } else if k.op == OP_REPEAT {
         for j in 0..3u64 {
             a.u.split(2)
