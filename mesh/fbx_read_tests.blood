@@ -1,0 +1,374 @@
+namespace mesh
+priv fn fbx_t_why(s: [u8]) -> str { try { let _ = Fbx.read(s)?; "" } catch { FileError { why } => why } }
+priv fn fbx_t_file(name: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("tests/fbx/$name") ?? [] }
+priv fn fbx_t_named(l: Loaded, name: str) -> Option<u64> { for i in 0..l.model.objs.len() { if l.model.objs[i].name == name { return .Some(i) } }; .None }
+/// What an object measures, however its faces are cut: area, volume, the middle of its surface, area on the texture, the texture along the shape, and the length of its round and hard edges.
+priv fn fbx_t_measure(o: Obj) -> [f32; 10] {
+    let r: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for f in 0..o.f.len() {
+        let t: Vec<u32> = []
+        o.triangles(f, mut t)
+        for k in 0..t.len() / 3 {
+            let c: [Corner; 3] = [o.f[f].c[t[k * 3].to_u64()], o.f[f].c[t[k * 3 + 1].to_u64()], o.f[f].c[t[k * 3 + 2].to_u64()]]
+            let p: [V3; 3] = [o.pos(c[0].v), o.pos(c[1].v), o.pos(c[2].v)]
+            let a: f32 = p[1].sub(p[0]).cross(p[2].sub(p[0])).len() * 0.5
+            let mid: V3 = p[0].add(p[1]).add(p[2]).scale(1.0 / 3.0)
+            let uv: V2 = c[0].uv.add(c[1].uv).add(c[2].uv).scale(1.0 / 3.0)
+            r[0] += a
+            r[1] += p[0].sub(o.v[0].p).dot(p[1].sub(o.v[0].p).cross(p[2].sub(o.v[0].p))) / 6.0
+            r[2] += mid.x * a
+            r[3] += mid.y * a
+            r[4] += mid.z * a
+            r[5] += c[1].uv.sub(c[0].uv).cross(c[2].uv.sub(c[0].uv)) * 0.5
+            r[6] += uv.x * a
+            r[7] += uv.y * a
+        }
+    }
+    for e in Topo.make(o).e {
+        if e.n != 2 { continue }
+        let bend: f32 = std.f32.acos(std.f32.clamp(o.normal(e.f0.to_u64()).dot(o.normal(e.f1.to_u64())), -1.0, 1.0)) * 57.29578
+        if bend < 0.6 { continue }
+        let k: u64 = edge_key(e.a, e.b)
+        r[if o.soft.contains(k) || (bend < o.smooth && !o.sharp.contains(k)) { 8 } else { 9 }] += o.pos(e.a).dist(o.pos(e.b))
+    }
+    r
+}
+priv fn fbx_t_up(l: Loaded, i: u64) -> str { if l.model.find(l.model.objs[i].up) is .Some(k) { l.model.objs[k].name.clone() } else { "" } }
+/// Every way in which `a` differs from `b`, by the names of the objects. `soft`: also which edges look round.
+priv fn fbx_t_differ(a: Loaded, b: Loaded) -> str {
+    let s: str = ""
+    if a.model.objs.len() != b.model.objs.len() { s.push("${a.model.objs.len()} objects, not ${b.model.objs.len()}; ") }
+    for j in 0..b.model.objs.len() {
+        let q: view Obj = b.model.objs[j]
+        let .Some(i) = fbx_t_named(a, q.name) else { s.push("no ${q.name}; "); continue }
+        let o: view Obj = a.model.objs[i]
+        let (x, y): ([f32; 10], [f32; 10]) = (fbx_t_measure(o), fbx_t_measure(q))
+        for k in 0..10u64 { if !(std.f32.abs(x[k] - y[k]) <= 1e-4 * (1.0 + std.f32.abs(y[k]) + y[0])) { s.push("${q.name} measure $k is ${x[k]}, not ${y[k]}; ") } }
+        if o.bounds().0.dist(q.bounds().0) + o.bounds().1.dist(q.bounds().1) > 1e-4 { s.push("${q.name} is elsewhere; ") }
+        if o.v.len() != q.v.len() { s.push("${q.name} has ${o.v.len()} points, not ${q.v.len()}; ") }
+        if o.pivot.dist(q.pivot) > 1e-4 { s.push("${q.name} turns around ${o.pivot.x} ${o.pivot.y} ${o.pivot.z}, not ${q.pivot.x} ${q.pivot.y} ${q.pivot.z}; ") }
+        if o.pin != q.pin || fbx_t_up(a, i) != fbx_t_up(b, j) { s.push("${q.name} hangs on ${fbx_t_up(a, i)}, not ${fbx_t_up(b, j)}; ") }
+        // How much of it has each material.
+        for l in b.looks {
+            let (m, n): (f32, f32) = (0.0, 0.0)
+            for f in 0..o.f.len() { if a.looks[a.face_look[i][f].to_u64()].name == l.name { m += o.area2(f).len() } }
+            for f in 0..q.f.len() { if b.looks[b.face_look[j][f].to_u64()].name == l.name { n += q.area2(f).len() } }
+            if std.f32.abs(m - n) > 1e-3 { s.push("${q.name} has $m of ${l.name}, not $n; ") }
+        }
+    }
+    s
+}
+priv fn fbx_t_close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 2e-3 }
+/// A picture seen from a few places, white without one.
+priv fn fbx_t_seen(l: Loaded, m: Option<u32>) -> [u8; 24] {
+    let r: [u8; 24] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+    let .Some(i) = m else { return r }
+    let p: view Picture = l.pictures[i.to_u64()]
+    for k in 0..6u64 { let at: u64 = ((k * 5 % 6 * p.h.to_u64() / 6) * p.w.to_u64() + k * p.w.to_u64() / 6) * 4; for c in 0..4u64 { r[k * 4 + c] = p.px[at + c] } }
+    r
+}
+/// Every way in which the materials differ. Both sides are left out, FBX has no word for them.
+priv fn fbx_t_looks(a: Loaded, b: Loaded) -> str {
+    let s: str = ""
+    for q in b.looks {
+        for l in a.looks {
+            if l.name != q.name { continue }
+            for k in 0..4u64 { if !fbx_t_close(l.base[k], q.base[k]) { s.push("${q.name} color $k is ${l.base[k]}, not ${q.base[k]}; ") } }
+            for k in 0..3u64 { if !fbx_t_close(l.glow[k], q.glow[k]) { s.push("${q.name} glow $k is ${l.glow[k]}, not ${q.glow[k]}; ") } }
+            if !fbx_t_close(l.rough, q.rough) || !fbx_t_close(l.metal, q.metal) || !fbx_t_close(l.spec, q.spec) { s.push("${q.name} is rough ${l.rough}, metal ${l.metal}, shiny ${l.spec}, not ${q.rough}, ${q.metal}, ${q.spec}; ") }
+            if l.alpha != q.alpha { s.push("${q.name} can be seen through ${l.alpha}, not ${q.alpha}; ") }
+            if fbx_t_seen(a, l.color_map) != fbx_t_seen(b, q.color_map) { s.push("${q.name} has another color picture; ") }
+            if fbx_t_seen(a, l.normal_map) != fbx_t_seen(b, q.normal_map) { s.push("${q.name} has another normal map; ") }
+            if fbx_t_seen(a, l.glow_map) != fbx_t_seen(b, q.glow_map) { s.push("${q.name} has another glow picture; ") }
+            let (m, n): ([u8; 24], [u8; 24]) = (fbx_t_seen(a, l.metal_rough_map), fbx_t_seen(b, q.metal_rough_map))
+            for k in 0..6u64 { if m[k * 4 + 1] != n[k * 4 + 1] || m[k * 4 + 2] != n[k * 4 + 2] { s.push("${q.name} has another roughness or metal picture; "); break } }
+            if l.specular_map.is_some() != q.specular_map.is_some() { s.push("${q.name} has another shine picture; ") }
+        }
+    }
+    s
+}
+/// As text, by hand: a corner of three squares, two of them round to each other. Windows folders, a picture that is elsewhere, inches and z up.
+priv const FBX_HAND: str = """
+; FBX 7.3.0 project file
+FBXHeaderExtension:  {
+	FBXVersion: 7300
+}
+GlobalSettings:  {
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",2
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",1
+		P: "FrontAxisSign", "int", "Integer", "",-1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",2.54
+	}
+}
+Objects:  {
+	Geometry: 10, "Geometry::", "Mesh" {
+		Vertices: *21 {
+			a: 0,0,0,1,0,0,1,1,0,0,1,0,0,0,1,1,0,1,
+0,1,1
+		} 
+		PolygonVertexIndex: *12 {
+			a: 3,2,1,-1,0,1,5,-5,0,4,6,-4
+		} 
+		Edges: *9 {
+			a: 0,1,2,3,5,6,7,9,10
+		} 
+		LayerElementSmoothing: 0 {
+			MappingInformationType: "ByEdge"
+			ReferenceInformationType: "Direct"
+			Smoothing: *9 {
+				a: 1,1,1,0,1,1,1,1,1
+			} 
+		}
+		LayerElementUV: 0 {
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *8 {
+				a: 0,0,1,0,1,1,0,1
+			} 
+			UVIndex: *12 {
+				a: 0,1,2,3,0,1,2,3,-1,1,2,3
+			} 
+		}
+		LayerElementMystery: 0 {
+			Nobody: "knows",, 7
+		}
+		LayerElementMaterial: 0 {
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *3 {
+				a: 1,0,5
+			} 
+		}
+	}
+	Model: 20, "Model::Shelf &quot;A&quot;", "Mesh" {
+		Properties70:  {
+			P: "RotationActive", "bool", "", "",0
+			P: "PreRotation", "Vector3D", "Vector", "",90,0,0
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,100
+		}
+		Shading: Y
+		Culling: "CullingOff"
+	}
+	Material: 30, "Material::Oak", "" {
+		ShadingModel: "lambert"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.5,0.25,1
+			P: "DiffuseFactor", "Number", "", "A",0.5
+		}
+	}
+	Material: 31, "Material::Tin", "" {
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "TransparencyFactor", "Number", "", "A",1
+			P: "Shininess", "Number", "", "A",64
+			P: "SpecularColor", "Color", "", "A",0.25,0.25,0.25
+			P: "ReflectionFactor", "Number", "", "A",0.5
+		}
+	}
+	Texture: 40, "Texture::file1", "" {
+		FileName: "C:\\Users\\somebody\\wood.png"
+		RelativeFilename: "..\\wood.png"
+	}
+	AnimationCurve: 50, "AnimCurve::", "" {
+		KeyTime: *2 {
+			a: 0,1
+		} 
+	}
+}
+Connections:  {
+	;Model::Shelf, Model::RootNode
+	C: "OO",20,0
+	C: "OO",10,20
+	C: "OO",30,20
+	C: "OO",31,20
+	C: "OP",40,30, "DiffuseColor"
+}
+"""
+
+test "FBX files from Blender are the same as its GLB files" {
+    provide { std.sys.Host } {
+        for q in [("shapes", "shapes"), ("shapes-groups", "shapes"), ("tree", "tree"), ("tree-text", "tree"), ("bare", "bare"), ("looks", "looks"), ("looks-old", "looks")] {
+            let (a, b): (Loaded, Loaded) = (Fbx.read(fbx_t_file("${q.0}.fbx"))?, Glb.read(fbx_t_file("${q.1}.glb"))?)
+            let s: str = fbx_t_differ(a, b)
+            s.push(fbx_t_looks(a, b))
+            assert "${q.0}: $s" == "${q.0}: "
+        }
+    }
+}
+test "faces with many sides stay whole" {
+    provide { std.sys.Host } {
+        let l: Loaded = Fbx.read(fbx_t_file("shapes.fbx"))?
+        for q in [("Box", 6u64, 8u64), ("Drum", 10, 16), ("Flat drum", 7, 10), ("Ball", 48, 42)] {
+            let o: view Obj = l.model.objs[fbx_t_named(l, q.0) ?? 99]
+            assert o.f.len() == q.1 && o.v.len() == q.2
+        }
+        assert l.model.objs[fbx_t_named(l, "Flat drum") ?? 99].smooth == 0.0 && l.notes.len() == 0
+        let c: Loaded = Fbx.read(fbx_t_file("bare.fbx"))?
+        assert c.model.objs.len() == 1 && c.model.objs[0].f.len() == 8 && c.model.objs[0].f[0].c.len() == 6 && !c.model.objs[0].f[0].mapped
+        assert c.notes == ["Loose points and lines were left out"]
+        // Bones hold it, but it is as it was made.
+        let s: Loaded = Fbx.read(fbx_t_file("bones.fbx"))?
+        assert s.model.objs.len() == 1 && s.model.objs[0].f.len() == 10 && std.f32.abs(s.model.objs[0].bounds().0.y - 0.35) < 1e-5 && std.f32.abs(s.model.objs[0].bounds().1.y - 2.35) < 1e-5
+    }
+}
+test "pivots, offsets and the order of turns" {
+    provide { std.sys.Host } {
+        let (a, b): (Loaded, Loaded) = (Fbx.read(fbx_t_file("pivots.fbx"))?, Glb.read(fbx_t_file("pivots.glb"))?)
+        assert a.model.objs.len() == 6
+        for q in b.model.objs {
+            let o: view Obj = a.model.objs[fbx_t_named(a, q.name) ?? 99]
+            assert o.bounds().0.dist(q.bounds().0) < 1e-3 && o.bounds().1.dist(q.bounds().1) < 1e-3
+            assert fbx_t_measure(o)[1] > 0.0 && std.f32.abs(fbx_t_measure(o)[1] - fbx_t_measure(q)[1]) < 1e-3
+        }
+    }
+}
+test "an FBX written by hand opens" {
+    let l: Loaded = Fbx.read(std.bytes.of_str(FBX_HAND))?
+    let o: view Obj = l.model.objs[0]
+    assert l.model.objs.len() == 1 && o.name == "Shelf \"A\"" && o.f.len() == 3 && o.v.len() == 7
+    // A hundred inches up, whatever a turned off turn says.
+    assert o.pivot.dist(v3(0.0, 2.54, 0.0)) < 1e-6 && o.bounds().0.dist(v3(0.0, 2.54, -0.0254)) < 1e-6 && o.bounds().1.dist(v3(0.0254, 2.5654, 0.0)) < 1e-6
+    assert o.f[0].mapped && o.f[1].mapped && !o.f[2].mapped && o.f[0].c[0].uv.y == 1.0 && o.f[0].c[2].uv.y == 0.0
+    // One of its three edges is hard, two are round.
+    assert o.smooth == 60.0 && o.sharp.len() == 0 && o.soft.len() == 2
+    assert l.looks.len() == 3 && l.looks[0].name == "Tin" && l.looks[1].name == "Oak" && l.looks[2].name == "Material" && l.face_look[0] == [0u32, 1, 2]
+    assert fbx_t_close(l.looks[1].base[0], 0.25) && l.looks[1].base[3] == 1.0 && l.looks[1].rough == 1.0 && l.looks[1].alpha == 0
+    assert fbx_t_close(l.looks[0].rough, 0.2) && l.looks[0].metal == 0.0 && l.looks[0].alpha == 0 && fbx_t_close(l.looks[0].spec, 0.5)
+    assert l.notes == ["wood.png is not in the file. Add it as a picture.", "Its animations were left out"]
+}
+test "an FBX that can't be used says why" {
+    assert fbx_t_why("") == "This is not an FBX file"
+    assert fbx_t_why("v 0 0 0\nf 1 2 3\n") == "This is not an FBX file"
+    assert fbx_t_why("; FBX 7.4.0 project file\n") == "There are no shapes in it"
+    assert fbx_t_why("; FBX 7.4.0 project file\nObjects: {\n") == "The file is cut short"
+    assert fbx_t_why("; FBX 7.4.0 project file\nObjects: {\n}\n}\n") == "The file is damaged at line 4"
+    assert fbx_t_why("; FBX 7.4.0 project file\nObjects {\n}\n") == "The file is damaged at line 2"
+    assert fbx_t_why("; FBX 5.0\nFBXHeaderExtension: { FBXVersion: 5000 }\n").contains("old kind of FBX")
+    assert fbx_t_why("Kaydara FBX Binary  \0\u{1a}\0") == "The file is cut short"
+    assert fbx_t_why(std.bytes.of_str(FBX_HAND.replace("3,2,1,-1", "3,2,99,-1"))) == "The file is damaged: a face uses a point that is not there"
+    assert fbx_t_why(std.bytes.of_str(FBX_HAND.replace("a: 0,0,0,1", "a: 0,0,1.#INF,1"))) == "The file is damaged: some of its points are endlessly far away"
+    assert fbx_t_why(std.bytes.of_str(FBX_HAND.replace("C: \"OO\",20,0", "C: \"OO\",20,20"))) == "The file is damaged: its parts go around in a circle"
+    let deep: str = "; FBX\n"
+    for _ in 0..100u64 { deep.push("Objects: {\n") }
+    assert fbx_t_why(std.bytes.of_str(deep)).contains("damaged")
+}
+/// Opens `n` broken copies of a file. Gives how many could still be opened.
+priv fn fbx_t_break(whole: Vec<u8>, n: u64, seed: u64) -> u64 {
+    let r: u64 = seed
+    let opened: u64 = 0
+    for i in 0..n {
+        let b: Vec<u8> = whole.clone()
+        for _ in 0..1 + i % 4 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let at: u64 = (r >> 20) % b.len()
+            if i % 9 == 0 { b.truncate(at); if at == 0 { break }; continue }
+            // Most of it anywhere, some where the counts and sizes are.
+            if i % 3 == 0 { while at > 0 && b[at] >= 10 { at -= 1 } }
+            b[at] = if i % 2 == 0 { ((r >> 50) % 13).to_u8() + 45 } else if i % 5 == 0 { 255 } else { (r >> 48).to_u8() }
+        }
+        if fbx_t_why(b) == "" { opened += 1 }
+    }
+    opened
+}
+test "damaged FBX files never bring it down" {
+    let n: u64 = fbx_t_break(std.bytes.of_str(FBX_HAND), 2000, 3)
+    assert n > 100 && n < 1900
+    provide { std.sys.Host } {
+        for q in ["tree.fbx", "tree-text.fbx", "looks.fbx", "looks-old.fbx", "shapes-groups.fbx", "pivots.fbx"] { let k: u64 = fbx_t_break(fbx_t_file(q), 150, 7); assert k > 5 && k < 145 }
+    }
+}
+/// A square with one material that has pictures connected to `ties`, all of them the same two by two dots.
+priv fn fbx_t_square(px: [u8], ties: [str], props: str) -> str {
+    let s: str = std.enc.base64_str(gltf_png(2, px.to_vec()), .Standard)
+    let o: str = "; FBX 7.4.0 project file\nObjects: {\nGeometry: 1, \"Geometry::\", \"Mesh\" {\nVertices: *12 { a: 0,0,0,100,0,0,100,100,0,0,100,0 }\nPolygonVertexIndex: *4 { a: 0,1,2,-4 }\n}\nModel: 2, \"Model::Square\", \"Mesh\" {\n}\nMaterial: 3, \"Material::M\", \"\" {\nShadingModel: \"Phong\"\nProperties70: {\n$props\n}\n}\n"
+    o.push("Video: 4, \"Video::v\", \"Clip\" {\nFilename: \"/home/me/dots.png\"\nContent: ,\n\"${s[0..40]}\",\n\"${s[40..]}\"\n}\n")
+    let c: str = "C: \"OO\",2,0\nC: \"OO\",1,2\nC: \"OO\",3,2\n"
+    for i in 0..ties.len() { o.push("Texture: ${10 + i}, \"Texture::t\", \"\" {\nRelativeFilename: \"dots.png\"\n}\nLayeredTexture: ${50 + i}, \"LayeredTexture::l\", \"\" {\n}\n"); c.push(if i % 2 == 0 { "C: \"OO\",4,${10 + i}\nC: \"OP\",${10 + i},3, \"${ties[i]}\"\n" } else { "C: \"OO\",${10 + i},${50 + i}\nC: \"OP\",${50 + i},3, \"${ties[i]}\"\n" }) }
+    "$o}\nConnections: {\n$c}\n"
+}
+priv fn fbx_t_one(px: [u8], ties: [str], props: str) -> Loaded fails { FileError } { Fbx.read(std.bytes.of_str(fbx_t_square(px, ties, props)))? }
+test "pictures of an FBX go where they are used" {
+    let gray: [u8; 16] = [10, 10, 10, 255, 100, 100, 100, 255, 200, 200, 200, 255, 250, 250, 250, 255]
+    let blue: [u8; 16] = [128, 128, 255, 255, 120, 128, 250, 255, 128, 140, 250, 255, 128, 128, 255, 255]
+    let l: Loaded = fbx_t_one(gray, ["DiffuseColor", "3dsMax|Parameters|roughness_map", "SpecularColor", "Maya|TEX_ao_map", "EmissiveColor"], "")?
+    let q: view Look = l.looks[0]
+    assert l.pictures[(q.color_map ?? 99).to_u64()].px == gray.to_vec() && q.base == [1.0f32, 1.0, 1.0, 1.0] && l.notes.len() == 0
+    assert l.pictures[(q.metal_rough_map ?? 99).to_u64()].px == [255u8, 10, 255, 255, 255, 100, 255, 255, 255, 200, 255, 255, 255, 250, 255, 255] && q.rough == 1.0 && q.metal == 0.0
+    assert l.pictures[(q.specular_map ?? 99).to_u64()].px == [255u8, 255, 255, 10, 255, 255, 255, 100, 255, 255, 255, 200, 255, 255, 255, 250] && q.shade_map == q.color_map && q.glow == [1.0f32, 1.0, 1.0]
+    // Gloss is roughness the other way around.
+    let g: Loaded = fbx_t_one(gray, ["ShininessExponent", "ReflectionFactor"], "")?
+    assert g.pictures[(g.looks[0].metal_rough_map ?? 99).to_u64()].px == [255u8, 245, 10, 255, 255, 155, 100, 255, 255, 55, 200, 255, 255, 5, 250, 255]
+    // Heights are not directions, but many programs connect directions there.
+    assert fbx_t_one(blue, ["Bump"], "")?.looks[0].normal_map.is_some()
+    let h: Loaded = fbx_t_one(gray, ["Bump", "TransparentColor"], "")?
+    assert h.looks[0].normal_map.is_none() && h.looks[0].alpha == 0 && h.notes == ["The height picture \"dots.png\" was left out, only normal maps are read", "The see-through picture \"dots.png\" was left out"]
+    assert fbx_t_one(gray, ["DiffuseColor", "TransparentColor"], "")?.looks[0].alpha == 2
+}
+test "how much of a material can be seen" {
+    for q in [("", 1.0f32), ("P: \"Opacity\", \"double\", \"Number\", \"\",0.25", 0.25), ("P: \"TransparencyFactor\", \"Number\", \"\", \"A\",1", 1.0), ("P: \"TransparencyFactor\", \"Number\", \"\", \"A\",0.75", 0.25), ("P: \"TransparencyFactor\", \"Number\", \"\", \"A\",1\nP: \"TransparentColor\", \"Color\", \"\", \"A\",0.75,0.75,0.75", 0.25), ("P: \"TransparentColor\", \"Color\", \"\", \"A\",1,1,1\nP: \"Opacity\", \"double\", \"Number\", \"\",1", 1.0)] {
+        let l: Loaded = fbx_t_one([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [], q.0)?
+        assert fbx_t_close(l.looks[0].base[3], q.1) && l.looks[0].alpha == if q.1 < 1.0 { 2 } else { 0 }
+    }
+    let m: Loaded = fbx_t_one([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [], "P: \"Maya|metallic\", \"Float\", \"\", \"A\",0.75\nP: \"Maya|roughness\", \"Float\", \"\", \"A\",0.125")?
+    assert m.looks[0].metal == 0.75 && m.looks[0].rough == 0.125
+}
+test "in older files things go by their names" {
+    let s: str = """
+; FBX 6.1.0 project file
+Creator: "FBX SDK/FBX Plugins build 20070228"
+Objects:  {
+    Model: "Model::Holder", "Null" {
+        Properties60:  {
+            Property: "Lcl Translation", "Lcl Translation", "A+",0,100,0
+            Property: "PreRotation", "Vector3D", "",0,0,90
+        }
+    }
+    Model: "Model::Leaf", "Mesh" {
+        Properties60:  {
+            Property: "Lcl Translation", "Lcl Translation", "A+",50,0,0
+        }
+        Vertices: 0,0,0,100,0,0
+        ,100,0,-100,0,0,-100
+        PolygonVertexIndex: 0,1,-3,0,2,-4
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByVertice"
+            ReferenceInformationType: "Direct"
+            Normals: 0,1,0,0,1,0,0,1,0,0,1,0
+        }
+        LayerElementMaterial: 0 {
+            MappingInformationType: "AllSame"
+            ReferenceInformationType: "Direct"
+            Materials: 0
+        }
+    }
+    Material: "Material::Green", "" {
+        ShadingModel: "phong"
+        Properties60:  {
+            Property: "DiffuseColor", "ColorRGB", "",0,1,0
+        }
+    }
+    Texture: "Texture::leaf", "TextureVideoClip" {
+        Media: "Video::leaf"
+        FileName: "D:/pictures/leaf.tga"
+    }
+}
+Connections:  {
+    Connect: "OO", "Model::Holder", "Model::Scene"
+    Connect: "OO", "Model::Leaf", "Model::Holder"
+    Connect: "OO", "Material::Green", "Model::Leaf"
+    Connect: "OO", "Texture::leaf", "Model::Leaf"
+}
+"""
+    let l: Loaded = Fbx.read(std.bytes.of_str(s))?
+    let o: view Obj = l.model.objs[0]
+    // The holder stands a meter up and is turned, so half a meter to the side is half a meter up.
+    assert o.name == "Leaf" && o.f.len() == 1 && o.bounds().0.dist(v3(0.0, 1.5, -1.0)) < 1e-6 && o.bounds().1.dist(v3(0.0, 2.5, 0.0)) < 1e-6
+    // It takes over the pivot of the holder, as with GLB.
+    assert o.pin && o.up == 0 && o.pivot.dist(v3(0.0, 1.0, 0.0)) < 1e-6
+    assert l.looks.len() == 1 && l.looks[0].name == "Green" && l.looks[0].base[0] == 0.0 && l.looks[0].base[1] == 1.0
+    assert l.notes == ["leaf.tga is not in the file. Add it as a picture."]
+}
