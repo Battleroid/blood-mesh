@@ -1,0 +1,88 @@
+namespace mesh
+// Six times the volume, counted from the origin. Positive when the faces look out.
+priv fn shape_volume(o: Obj) -> f32 {
+    let s: f32 = 0.0
+    for f in 0..o.f.len() {
+        let t: Vec<u32> = []
+        o.triangles(f, mut t)
+        for i in 0..t.len() / 3 {
+            let a: V3 = o.pos(o.f[f].c[t[i * 3].to_u64()].v)
+            let b: V3 = o.pos(o.f[f].c[t[i * 3 + 1].to_u64()].v)
+            let c: V3 = o.pos(o.f[f].c[t[i * 3 + 2].to_u64()].v)
+            s += a.dot(b.cross(c)) / 6.0
+        }
+    }
+    s
+}
+priv fn shape_area(o: Obj) -> f32 { let s: f32 = 0.0; for f in 0..o.f.len() { s += o.area2(f).len() / 2.0 }; s }
+/// Every edge has two faces that agree on which side is out.
+priv fn shape_closed(o: Obj) -> bool { let t: Topo = Topo.make(o); for e in 0..t.e.len() { if !edit_good(o, t, e) { return false } }; true }
+/// Vertices - edges + faces: 2 for anything like a ball, 0 for a donut.
+priv fn shape_euler(o: Obj) -> i64 { o.v.len().to_i64() - Topo.make(o).e.len().to_i64() + o.f.len().to_i64() }
+priv fn shape_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1e-3 * std.f32.max(1.0, std.f32.abs(b)) }
+priv fn assert_shape(o: Obj, verts: u64, faces: u64, euler: i64, volume: f32, size: V3) {
+    assert (o.check() ?? "") == ""
+    assert o.v.len() == verts
+    assert o.f.len() == faces
+    assert shape_closed(o)
+    assert shape_euler(o) == euler
+    assert shape_near(shape_volume(o), volume)
+    let (lo, hi): (V3, V3) = o.bounds()
+    assert hi.sub(lo).dist(size) < 1e-3
+    assert std.f32.abs(lo.y) < 1e-5 && std.f32.abs(lo.x + hi.x) < 1e-4 && std.f32.abs(lo.z + hi.z) < 1e-4
+}
+/// The area of a polygon with `n` corners on a circle.
+priv fn shape_disk(r: f32, n: f32) -> f32 { n / 2.0 * r * r * std.f32.sin(std.f32.TAU / n) }
+
+test "blocks have the right size and volume" {
+    let s: V3 = v3(2.0, 3.0, 4.0)
+    assert_shape(Obj.box(s), 8, 6, 2, 24.0, s)
+    assert_shape(Obj.wedge(s), 6, 5, 2, 12.0, s)
+    assert_shape(Obj.pyramid(s), 5, 5, 2, 8.0, s)
+    assert_shape(Obj.stairs(s, 4), 20, 12, 2, 24.0 * 10.0 / 16.0, s)
+    assert_shape(Obj.stairs(s, 1), 8, 6, 2, 24.0, s)
+}
+test "a ramp and stairs rise toward the back" {
+    for o in [Obj.wedge(v3(1.0, 1.0, 1.0)), Obj.stairs(v3(1.0, 1.0, 1.0), 3)] {
+        let back: f32 = -1.0
+        for v in o.v { if v.p.y > 0.99 { back = std.f32.max(back, v.p.z) } }
+        assert back < 0.0 && back > -1.0
+    }
+}
+test "round shapes have the right volume" {
+    let c: f32 = std.f32.cos(std.f32.PI / 8.0)
+    assert_shape(Obj.cylinder(1.0, 2.0, 8), 16, 10, 2, shape_disk(1.0, 8.0) * 2.0, v3(2.0 * c, 2.0, 2.0 * c))
+    assert_shape(Obj.cone(1.0, 2.0, 8), 9, 9, 2, shape_disk(1.0, 8.0) * 2.0 / 3.0, v3(2.0 * c, 2.0, 2.0 * c))
+    assert_shape(Obj.tube(1.0, 0.5, 2.0, 8), 32, 32, 0, shape_disk(1.0, 8.0) * 1.5, v3(2.0 * c, 2.0, 2.0 * c))
+    let b: Obj = Obj.ball(1.0, 32, 24)
+    assert shape_closed(b) && shape_euler(b) == 2 && b.v.len() == 2 + 32 * 23 && b.f.len() == 32 * 24
+    assert std.f32.abs(shape_volume(b) - 4.18879) < 0.06
+    let r: Obj = Obj.ring(2.0, 0.5, 24, 48)
+    assert shape_closed(r) && shape_euler(r) == 0 && r.f.len() == 24 * 48
+    assert std.f32.abs(shape_volume(r) - 2.0 * 9.8696 * 2.0 * 0.25) < 0.2
+    assert std.f32.abs(r.bounds().0.y) < 1e-5
+}
+test "an arch has a hole through it" {
+    // Wide: the round part starts at the floor. The opening is half of a polygon with 16 corners.
+    let o: Obj = Obj.arch(v3(4.0, 1.5, 1.0), 8)
+    let r: f32 = 1.275
+    assert_shape(o, 2 * (9 + 9 + 4), 2 * 10 + 8 + 10 + 2 + 2, 2, 6.0 - shape_disk(r, 16.0) / 2.0, v3(4.0, 1.5, 1.0))
+    // Tall: legs below it.
+    let t: Obj = Obj.arch(v3(2.0, 3.0, 1.0), 8)
+    assert_shape(t, 2 * 26, 2 * 12 + 8 + 10 + 4 + 2 + 2, 2, 6.0 - 1.4 * 2.0 - shape_disk(0.7, 16.0) / 2.0, v3(2.0, 3.0, 1.0))
+    for f in t.f { assert f.c.len() == 4 }
+}
+test "a plane faces up" {
+    let o: Obj = Obj.plane(v3(2.0, 0.0, 3.0))
+    assert (o.check() ?? "") == "" && o.f.len() == 1
+    assert o.normal(0).y > 0.999 && shape_near(shape_area(o), 6.0)
+}
+test "silly sizes still give a sound shape" {
+    for x in [0.0f32, -5.0, std.f32.NAN, std.f32.INFINITY, 1e30] {
+        for n in [0u32, 1, 4000000000] {
+            for o in [Obj.box(v3(x, x, x)), Obj.wedge(v3(x, x, x)), Obj.pyramid(v3(x, x, x)), Obj.plane(v3(x, x, x)), Obj.stairs(v3(x, x, x), n), Obj.arch(v3(x, 1.0, x), n), Obj.cylinder(x, x, n), Obj.cone(x, x, n), Obj.tube(x, x, x, n), Obj.ball(x, n, n), Obj.ring(x, x, n, n)] {
+                assert (o.check() ?? "") == ""
+            }
+        }
+    }
+}

@@ -1,0 +1,207 @@
+namespace mesh
+// Ready-made shapes to start from. Each stands on y = 0 around x = z = 0.
+
+priv fn shape_len(x: f32) -> f32 { let a: f32 = std.f32.abs(x); if a > 0.001 { std.f32.min(a, 1e4) } else { 0.001 } }
+priv fn shape_size(s: V3) -> V3 { v3(shape_len(s.x), shape_len(s.y), shape_len(s.z)) }
+priv fn shape_count(n: u32, lo: u32, hi: u32) -> u32 { std.num.max(lo, std.num.min(n, hi)) }
+priv fn shape_new(name: str) -> Obj { Obj { id: 0, name: name.clone() } }
+priv fn shape_vert(mut o: Obj, p: V3) -> u32 { o.v.push(Vert { p }); o.v.len().to_u32() - 1 }
+priv fn shape_face(mut o: Obj, vs: [u32]) {
+    let c: Vec<Corner> = []
+    for v in vs { c.push(Corner { v }) }
+    o.f.push(Face { c })
+}
+/// Point `i` of `n` on a circle, turned so a flat side faces x and z where it can.
+priv fn shape_turn(i: u32, n: u32, r: f32) -> V2 {
+    let (s, c): (f32, f32) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
+    v2(c * r, s * r)
+}
+/// Where a flat outline is laid down: Front faces z, Up faces y, Side faces x with its right end to the back.
+@derive(Copy) priv enum ShapeWay { Front, Up, Side }
+/// Gives a flat outline a thickness. `cells`: its faces, counterclockwise. Edges used by one cell become walls.
+priv fn shape_slab(name: str, p: Vec<V2>, cells: Vec<Vec<u32>>, h: f32, way: ShapeWay) -> Obj {
+    let o: Obj = shape_new(name)
+    let n: u32 = p.len().to_u32()
+    for w in [-0.5f32, 0.5] {
+        for q in p {
+            let _ = shape_vert(mut o, match way { .Front => v3(q.x, q.y, w * h), .Up => v3(q.x, (w + 0.5) * h, -q.y), .Side => v3(w * h, q.y, -q.x) })
+        }
+    }
+    let once: Map<u64, u32> = Map.new()
+    for c in cells {
+        let top: Vec<u32> = []
+        let low: Vec<u32> = []
+        for i in 0..c.len() {
+            top.push(c[i] + n)
+            low.push(c[c.len() - 1 - i])
+            let k: u64 = edge_key(c[i], c[(i + 1) % c.len()])
+            once.insert(k, (once.lookup(k) ?? 0) + 1)
+        }
+        shape_face(mut o, top)
+        shape_face(mut o, low)
+    }
+    for c in cells {
+        for i in 0..c.len() {
+            let a: u32 = c[i]
+            let b: u32 = c[(i + 1) % c.len()]
+            if (once.lookup(edge_key(a, b)) ?? 0) == 1 { shape_face(mut o, [a, b, b + n, a + n]) }
+        }
+    }
+    o
+}
+
+pub fn Obj.box(size: V3) -> Obj {
+    let s: V3 = shape_size(size)
+    let x: f32 = s.x / 2.0
+    shape_slab("Box", [v2(-x, 0.0), v2(x, 0.0), v2(x, s.y), v2(-x, s.y)], [[0, 1, 2, 3]], s.z, .Front)
+}
+/// A ramp, low in front and high at the back.
+pub fn Obj.wedge(size: V3) -> Obj {
+    let s: V3 = shape_size(size)
+    let z: f32 = s.z / 2.0
+    shape_slab("Wedge", [v2(-z, 0.0), v2(z, 0.0), v2(z, s.y)], [[0, 1, 2]], s.x, .Side)
+}
+/// Stairs that go up toward the back.
+pub fn Obj.stairs(size: V3, steps: u32) -> Obj {
+    let s: V3 = shape_size(size)
+    let n: u32 = shape_count(steps, 1, 256)
+    let p: Vec<V2> = [v2(-s.z / 2.0, 0.0), v2(s.z / 2.0, 0.0)]
+    for i in 0..n {
+        let t: f32 = (n - i).to_f32() / n.to_f32()
+        p.push(v2(s.z * (t - 0.5), s.y * t))
+        p.push(v2(s.z * (t - 1.0 / n.to_f32() - 0.5), s.y * t))
+    }
+    let c: Vec<u32> = []
+    for i in 0..p.len() { c.push(i.to_u32()) }
+    let cells: Vec<Vec<u32>> = []
+    cells.push(c)
+    shape_slab("Stairs", p, cells, s.x, .Side)
+}
+/// A block with an opening from front to back, round at the top. Tall blocks get straight sides below the round part.
+pub fn Obj.arch(size: V3, sides: u32) -> Obj {
+    let s: V3 = shape_size(size)
+    let n: u32 = shape_count(sides, 2, 128)
+    let x: f32 = s.x / 2.0
+    let r: f32 = std.f32.min(s.x * 0.35, s.y * 0.85)
+    let leg: f32 = std.f32.max(s.y - r - s.x * 0.15, 0.0)
+    if leg < s.y * 0.01 { leg = 0.0 }
+    // Points 0..n run along the round part from left to right, the next n + 1 lie above them on the top.
+    let p: Vec<V2> = []
+    for i in 0..=n {
+        let (sn, cs): (f32, f32) = std.f32.sin_cos(i.to_f32() / n.to_f32() * std.f32.PI)
+        p.push(v2(if i == n { r } else { -cs * r }, leg + if i == 0 || i == n { 0.0 } else { sn * r }))
+    }
+    for i in 0..=n { p.push(v2(p[i.to_u64()].x, s.y)) }
+    let t: u32 = n + 1
+    let cells: Vec<Vec<u32>> = []
+    for i in 0..n { cells.push([i, i + 1, i + 1 + t, i + t]) }
+    let q: u32 = p.len().to_u32()
+    for a in [v2(-x, leg), v2(x, leg), v2(-x, s.y), v2(x, s.y)] { p.push(a) }
+    cells.push([q, 0, t, q + 2])
+    cells.push([n, q + 1, q + 3, n + t])
+    if leg > 0.0 {
+        for a in [v2(-x, 0.0), v2(-r, 0.0), v2(r, 0.0), v2(x, 0.0)] { p.push(a) }
+        cells.push([q + 4, q + 5, 0, q])
+        cells.push([q + 6, q + 7, q + 1, n])
+    }
+    shape_slab("Arch", p, cells, s.z, .Front)
+}
+pub fn Obj.cylinder(r: f32, h: f32, sides: u32) -> Obj {
+    let n: u32 = shape_count(sides, 3, 256)
+    let p: Vec<V2> = []
+    let c: Vec<u32> = []
+    for i in 0..n { p.push(shape_turn(i, n, shape_len(r))); c.push(i) }
+    let cells: Vec<Vec<u32>> = []
+    cells.push(c)
+    shape_slab("Cylinder", p, cells, shape_len(h), .Up)
+}
+/// `inner`: how wide the hole is, as a radius.
+pub fn Obj.tube(r: f32, inner: f32, h: f32, sides: u32) -> Obj {
+    let n: u32 = shape_count(sides, 3, 256)
+    let big: f32 = shape_len(r)
+    let small: f32 = std.f32.max(big * 0.02, std.f32.min(shape_len(inner), big * 0.98))
+    let p: Vec<V2> = []
+    let cells: Vec<Vec<u32>> = []
+    for i in 0..n { p.push(shape_turn(i, n, big)) }
+    for i in 0..n { p.push(shape_turn(i, n, small)); let j: u32 = (i + 1) % n; cells.push([i, j, j + n, i + n]) }
+    shape_slab("Tube", p, cells, shape_len(h), .Up)
+}
+/// A flat base with a point above its middle.
+priv fn shape_spike(name: str, base: Vec<V2>, h: f32) -> Obj {
+    let o: Obj = shape_new(name)
+    let low: Vec<u32> = []
+    let n: u32 = base.len().to_u32()
+    for i in 0..n { let q: V2 = base[i.to_u64()]; let _ = shape_vert(mut o, v3(q.x, 0.0, -q.y)); low.push(n - 1 - i) }
+    let top: u32 = shape_vert(mut o, v3(0.0, h, 0.0))
+    shape_face(mut o, low)
+    for i in 0..n { shape_face(mut o, [i, (i + 1) % n, top]) }
+    o
+}
+pub fn Obj.pyramid(size: V3) -> Obj {
+    let s: V3 = shape_size(size)
+    let x: f32 = s.x / 2.0
+    let z: f32 = s.z / 2.0
+    shape_spike("Pyramid", [v2(-x, -z), v2(x, -z), v2(x, z), v2(-x, z)], s.y)
+}
+pub fn Obj.cone(r: f32, h: f32, sides: u32) -> Obj {
+    let n: u32 = shape_count(sides, 3, 256)
+    let p: Vec<V2> = []
+    for i in 0..n { p.push(shape_turn(i, n, shape_len(r))) }
+    shape_spike("Cone", p, shape_len(h))
+}
+/// `sides` around, `rings` from top to bottom.
+pub fn Obj.ball(r: f32, sides: u32, rings: u32) -> Obj {
+    let n: u32 = shape_count(sides, 3, 128)
+    let m: u32 = shape_count(rings, 2, 128)
+    let big: f32 = shape_len(r)
+    let o: Obj = shape_new("Ball")
+    let low: u32 = shape_vert(mut o, V3 {})
+    for j in 1..m {
+        let (s, c): (f32, f32) = std.f32.sin_cos(j.to_f32() / m.to_f32() * std.f32.PI)
+        for i in 0..n { let q: V2 = shape_turn(i, n, big * s); let _ = shape_vert(mut o, v3(q.x, big - big * c, -q.y)) }
+    }
+    let top: u32 = shape_vert(mut o, v3(0.0, big * 2.0, 0.0))
+    for i in 0..n {
+        let k: u32 = (i + 1) % n
+        shape_face(mut o, [low, 1 + k, 1 + i])
+        for j in 0..m - 2 { let a: u32 = 1 + j * n; shape_face(mut o, [a + i, a + k, a + n + k, a + n + i]) }
+        let a: u32 = 1 + (m - 2) * n
+        shape_face(mut o, [a + i, a + k, top])
+    }
+    o
+}
+/// A donut lying flat. `r`: from its middle to the middle of the tube. `thick`: the tube's radius. `sides` around the tube, `around` the whole ring.
+pub fn Obj.ring(r: f32, thick: f32, sides: u32, around: u32) -> Obj {
+    let n: u32 = shape_count(sides, 3, 128)
+    let m: u32 = shape_count(around, 3, 256)
+    let big: f32 = shape_len(r)
+    let small: f32 = std.f32.min(shape_len(thick), big * 0.98)
+    let o: Obj = shape_new("Ring")
+    let lift: f32 = 0.0
+    for i in 0..n { lift = std.f32.max(lift, -shape_turn(i, n, small).y) }
+    for j in 0..m {
+        for i in 0..n {
+            let q: V2 = shape_turn(i, n, small)
+            let p: V2 = shape_turn(j, m, big + q.x)
+            let _ = shape_vert(mut o, v3(p.x, q.y + lift, -p.y))
+        }
+    }
+    for j in 0..m {
+        for i in 0..n {
+            let k: u32 = (i + 1) % n
+            let l: u32 = (j + 1) % m
+            shape_face(mut o, [j * n + i, l * n + i, l * n + k, j * n + k])
+        }
+    }
+    o
+}
+/// One quad facing up.
+pub fn Obj.plane(size: V3) -> Obj {
+    let s: V3 = shape_size(size)
+    let o: Obj = shape_new("Plane")
+    let x: f32 = s.x / 2.0
+    let z: f32 = s.z / 2.0
+    for p in [v3(-x, 0.0, z), v3(x, 0.0, z), v3(x, 0.0, -z), v3(-x, 0.0, -z)] { let _ = shape_vert(mut o, p) }
+    shape_face(mut o, [0, 1, 2, 3])
+    o
+}
