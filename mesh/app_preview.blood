@@ -104,7 +104,7 @@ pub fn App.preview_panel(mut a: App) {
             c = c.or(when(a.u.toggle("On", mut q.on)))
             if q.on {
                 c = c.or(a.u.swatch("Color", mut q.color))
-                c = c.or(a.u.slider("Strength", mut q.power, lo: 0.0, hi: 20.0, reset: 1.0, curve: 3.0))
+                c = c.or(a.u.slider("Strength", mut q.power, lo: 0.0, hi: 20.0, reset: 1.0, curve: 3.0, digits: 2))
                 c = c.or(a.u.slider("Size", mut q.size, lo: 0.0, hi: 1.0, reset: 0.15))
                 c = c.or(a.u.slider("Beam", mut q.cone, lo: 5.0, hi: 180.0, reset: 180.0, step: 1.0, unit: "°"))
                 c = c.or(when(a.u.toggle("Held at camera", mut q.follow)))

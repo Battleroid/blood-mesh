@@ -149,3 +149,32 @@ test "cables and shading come back from a file" {
     let r: Model = Model.read(b, mut at) catch { _ => Model {} }
     assert r.objs.len() == 1 && r.objs[0].wire.len() == 1 && r.objs[0].wire[0].coils == 3 && r.objs[0].wire[0].at.len() == 3 && r.objs[0].sharp.len() == 1
 }
+test "faces with more detail get more dots, and keep that in a file" {
+    let o: Obj = edit_cube()
+    let f: u64 = edit_facing(o, v3(0.0, 0.0, 1.0))
+    o.f[f].fine = 1
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].fine = -2
+    let m: Model = Model { objs: [o] }
+    let d: f32 = m.unwrap(256, 2, true)
+    let side: fn(Obj, u64) -> f32 = { x, i => x.f[i].c[0].uv.sub(x.f[i].c[1].uv).len() * 256.0 / 2.0 }
+    let g: u64 = edit_facing(m.objs[0], v3(1.0, 0.0, 0.0))
+    assert d > 10.0 && std.f32.abs(side(m.objs[0], f) / side(m.objs[0], g) - 2.0) < 0.1
+    let b: Vec<u8> = []
+    m.write(mut b)
+    let at: u64 = 0
+    let r: Model = Model.read(b, mut at) catch { _ => Model {} }
+    for i in 0..6u64 { assert r.objs[0].f[i].fine == m.objs[0].f[i].fine }
+}
+test "a bulged face lies straight on the texture" {
+    let o: Obj = edit_cube()
+    let f: u64 = edit_facing(o, v3(0.0, 0.0, 1.0))
+    o.f[f].sel = true
+    o.bulge(0.3, 5)
+    let m: Model = Model { objs: [o] }
+    let _ = m.unwrap(512, 2, true)
+    // The piece in the middle has level and upright edges.
+    let best: u64 = 0
+    for i in 0..m.objs[0].f.len() { if m.objs[0].middle(i).z > m.objs[0].middle(best).z { best = i } }
+    let d: V2 = m.objs[0].f[best].c[1].uv.sub(m.objs[0].f[best].c[0].uv)
+    assert std.f32.min(std.f32.abs(d.x), std.f32.abs(d.y)) < 0.03 * d.len()
+}

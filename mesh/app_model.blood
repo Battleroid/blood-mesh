@@ -248,7 +248,7 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
     let hit: Option<(u64, u64)> = a.under(i, at)
     if hit is .Some(q) {
         let had: bool = a.is_picked(q)
-        if a.u.pointer.double && !add { a.pick_more(q); return }
+        if a.u.pointer.double && mods & MOD_CTRL == 0 { a.pick_more(q); return }
         if add { a.set_picked(q, !had) }
         else if !had { for x in mut a.m.objs { x.sel = false; x.select_none() }; a.set_picked(q, true); a.fresh = Fresh {} }
         a.active = q.0
@@ -262,7 +262,8 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
         else if a.tool == TOOL_EXTRUDE { g.what = DO_EXTRUDE; g.axis = a.free_plane(i).to_u8() + 4; g.way = on_plane(g.at, axis(g.axis.to_u64() - 4), o, d) }
         else if a.tool == TOOL_INSET { g.what = DO_INSET }
         else if a.tool == TOOL_BEVEL { g.what = DO_BEVEL }
-        else { g.shape = []; g.what = DO_NOTHING; if had && !add { a.pick_only(q) } }
+        // A drag that starts on the model draws a box too. `axis` 8: a click there is done already.
+        else { g.shape = []; g.what = DO_BOX; g.axis = 8; if had && !add { a.pick_only(q) } }
         if had && !add { g.solo = [q] }
         a.grip = g
         return
@@ -414,6 +415,7 @@ pub fn App.model_off(mut a: App, i: u64, at: V2) {
 /// Picks everything inside the box that was drawn. A click on nothing picks nothing.
 pub fn App.box_pick(mut a: App, i: u64, at: V2, mods: u32) {
     let add: bool = mods & (MOD_SHIFT | MOD_CTRL) != 0
+    if a.grip.axis == 8 && !a.grip.moved { return }
     if !add { for o in mut a.m.objs { o.sel = false; o.select_none() }; a.new_tint = true }
     if !a.grip.moved { a.fresh = Fresh {}; return }
     let p: V2 = a.grip.from
@@ -737,6 +739,7 @@ pub fn App.picked_panel(mut a: App) {
         a.buttons([ACT_DUPLICATE, ACT_REPEAT, ACT_ROUND, ACT_JOIN, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_GROUND, ACT_MIDDLE, ACT_GRID, ACT_OUT, ACT_WELD, ACT_DELETE], [ICON_DUPLICATE, ICON_REPEAT, ICON_ROUND, ICON_JOIN, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_DOWN, ICON_HOME, ICON_GRID, ICON_FLIP, ICON_WELD, ICON_DELETE])
         // A step may have taken the object away.
         if a.kind != OBJECTS || i >= a.m.objs.len() { return }
+        a.detail_row()
         let m: u64 = a.m.objs[i].mirror.to_u64()
         let was: Model = Model {}
         if a.u.choice("Mirror", ["Off", "Across X", "Across Y", "Across Z"], mut m) { was = a.m.clone(); for o in mut a.m.objs { if o.sel { o.mirror = m.to_u8() } }; a.did_shape("Mirror", was) }
@@ -748,6 +751,7 @@ pub fn App.picked_panel(mut a: App) {
         if e.done { a.end_shape("Shading") }
     } else if a.kind == FACES {
         a.buttons([ACT_EXTRUDE, ACT_BULGE, ACT_SPLIT, ACT_DUPLICATE, ACT_DETACH, ACT_FLIP, ACT_TRIANGLES, ACT_BRIDGE, ACT_DISSOLVE, ACT_TURN_X, ACT_TURN_Y, ACT_TURN_Z, ACT_FLAT_X, ACT_FLAT_Y, ACT_FLAT_Z, ACT_GRID, ACT_DELETE], [ICON_EXTRUDE, ICON_BULGE, ICON_SPLIT, ICON_DUPLICATE, ICON_DETACH, ICON_FLIP, ICON_WEDGE, ICON_BRIDGE, ICON_DISSOLVE, ICON_ROTATE, ICON_ROTATE, ICON_ROTATE, ICON_FLATTEN, ICON_FLATTEN, ICON_FLATTEN, ICON_GRID, ICON_DELETE])
+        a.detail_row()
     } else if a.kind == EDGES {
         // How the picked edges share their shading. Mixed ones show the first.
         let how: u64 = 0

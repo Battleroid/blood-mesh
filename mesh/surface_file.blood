@@ -126,7 +126,7 @@ pub fn Model.write(m: Model, mut out: Vec<u8>) {
         sfile_int(mut b, o.f.len().to_u32())
         for f in o.f {
             sfile_int(mut b, f.c.len().to_u32())
-            b.push((if f.sel { 1 } else { 0 }) + (if f.mapped { 2 } else { 0 }))
+            b.push((if f.sel { 1 } else { 0 }) + (if f.mapped { 2 } else { 0 }) + ((f.fine & 7) << 2).to_u8())
             sfile_int(mut b, f.island)
             for c in f.c { sfile_int(mut b, c.v); sfile_real(mut b, c.uv.x); sfile_real(mut b, c.uv.y) }
         }
@@ -372,6 +372,8 @@ pub fn Model.read(bytes: [u8], mut at: u64) -> Model fails { FileError } {
     at = c.at
     m
 }
+/// Three bits, with a sign.
+priv fn sfile_fine(how: u8) -> i32 { let x: i32 = ((how >> 2) & 7).to_i32(); std.num.clamp(if x > 3 { x - 8 } else { x }, -2, 2) }
 priv fn sfile_shape(b: [u8]) -> Obj fails { FileError } {
     let c: SfileCut = SfileCut { at: 0, end: b.len() }
     let o: Obj = Obj { id: sfile_get(b, mut c, 0), name: "" }
@@ -391,7 +393,7 @@ priv fn sfile_shape(b: [u8]) -> Obj fails { FileError } {
     for _ in 0..k {
         let w: u64 = sfile_get(b, mut c, 0).to_u64()
         let how: u8 = sfile_byte(b, mut c, 0)
-        let f: Face = Face { c: [], sel: (how & 1) != 0, mapped: (how & 2) != 0, island: sfile_get(b, mut c, 0) }
+        let f: Face = Face { c: [], sel: (how & 1) != 0, mapped: (how & 2) != 0, island: sfile_get(b, mut c, 0), fine: sfile_fine(how) }
         if w > (c.end - c.at) / 12 { fail sfile_no("A shape in the file is damaged.") }
         for _ in 0..w {
             let v: u32 = sfile_get(b, mut c, 0)

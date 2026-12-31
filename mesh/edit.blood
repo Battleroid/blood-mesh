@@ -11,7 +11,7 @@ priv fn edit_num(x: f32) -> f32 { if std.f32.is_finite(x) { std.f32.max(-1e6, st
 priv fn edit_point(p: V3) -> V3 { v3(edit_num(p.x), edit_num(p.y), edit_num(p.z)) }
 priv fn edit_vert(mut o: Obj, p: V3) -> u32 { o.v.push(Vert { p: edit_point(p) }); o.v.len().to_u32() - 1 }
 /// The same kind of face with other corners.
-priv fn edit_face(f: Face, move c: Vec<Corner>) -> Face { Face { c, sel: f.sel, mapped: f.mapped, island: f.island } }
+priv fn edit_face(f: Face, move c: Vec<Corner>) -> Face { Face { c, sel: f.sel, mapped: f.mapped, island: f.island, fine: f.fine } }
 /// Adds a face without a place on the texture, selected or not.
 priv fn edit_wall(mut o: Obj, vs: [u32], sel: bool) {
     let c: Vec<Corner> = []
@@ -604,7 +604,7 @@ pub fn Obj.inset(mut o: Obj, amount: f32) {
         let f: u64 = r.f.to_u64()
         let i: u64 = r.c.to_u64()
         let j: u64 = (i + 1) % was[f].len()
-        o.f.push(Face { c: [was[f][i], was[f][j], o.f[f].c[j], o.f[f].c[i]], mapped: o.f[f].mapped, island: o.f[f].island })
+        o.f.push(Face { c: [was[f][i], was[f][j], o.f[f].c[j], o.f[f].c[i]], mapped: o.f[f].mapped, island: o.f[f].island, fine: o.f[f].fine })
     }
     edit_faces_only(mut o)
     o.tidy()

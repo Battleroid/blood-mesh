@@ -211,3 +211,18 @@ pub fn App.wire_panel(mut a: App) {
     if c.live { a.wire_new(q, w) }
     if c.done { a.end_shape("Cable") }
 }
+
+// ---------- Room on the texture ----------
+
+/// How many dots what is picked gets on the texture, compared to the rest.
+pub fn App.detail_row(mut a: App) {
+    let kind: u8 = a.kind
+    let now: i32 = 0
+    for o in a.m.objs { if o.hidden { continue }; let hit: bool = false; for f in o.f { if (kind == OBJECTS && o.sel) || (kind == FACES && f.sel) { now = f.fine; hit = true; break } }; if hit { break } }
+    let k: u64 = (std.num.clamp(now, -2, 2) + 2).to_u64()
+    if !a.u.choice("Texture detail", ["Quarter", "Half", "Normal", "Double", "4 times"], mut k) { return }
+    let was: Model = a.m.clone()
+    for o in mut a.m.objs { if o.hidden || o.locked { continue }; let all: bool = kind == OBJECTS && o.sel; for f in mut o.f { if all || (kind == FACES && f.sel) { f.fine = k.to_i32() - 2 } } }
+    a.did_shape("Texture detail", was)
+    a.repack(false)
+}

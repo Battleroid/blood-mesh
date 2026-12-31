@@ -458,6 +458,7 @@ pub fn App.places_panel(mut a: App) {
         }
         i += 2
     }
+    if any { a.detail_row() }
 }
 pub fn App.symmetry(mut a: App) {
     let k: u64 = a.brush.mirror.to_u64()
@@ -603,6 +604,37 @@ pub fn App.add_layer(mut a: App, move l: Layer) {
 pub fn App.on_faces(a: App) -> bool { a.kind == FACES && (a.mode == MODEL || (a.mode == TEXTURE && a.pen == PEN_PLACES) || (a.mode == PAINTING && a.brush.only)) && a.any_picked() }
 /// Hides a layer everywhere but on the picked faces.
 pub fn App.mask_faces(mut a: App, i: u64) -> Patch { a.s.bucket(i, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, a.m, 0, 0, 0, 0) }
+/// For each object whether a layer's mask shows it there. Without a mask on none.
+pub fn App.mask_on(a: App, i: u64) -> Vec<bool> {
+    let r: Vec<bool> = Vec.filled(a.m.objs.len(), false)
+    let m: view Vec<u8> = a.s.layers[i].mask.px
+    if m.len() != a.s.chart.face.len() { return r }
+    for d in 0..m.len() { if m[d] > 127 && a.s.chart.face[d] != 0 { let o: u64 = a.s.chart.tris[a.s.chart.face[d].to_u64() - 1].obj.to_u64(); if o < r.len() { r[o] = true } } }
+    r
+}
+/// Points a picture that goes straight through at the faces that are picked, and makes it as wide as they are.
+pub fn App.aim(a: App, mut p: Place) -> bool {
+    if a.kind != FACES { return false }
+    for o in a.m.objs {
+        if o.hidden || o.selected_verts(FACES).len() == 0 { continue }
+        let n: V3 = V3 {}
+        for f in 0..o.f.len() { if o.f[f].sel { n = n.add(o.area2(f)) } }
+        let (x, y, z): (f32, f32, f32) = (std.f32.abs(n.x), std.f32.abs(n.y), std.f32.abs(n.z))
+        p.axis = if y > x && y > z { 1 } else if x > z { 0 } else { 2 }
+        p.flip = n.at(p.axis.to_u64()) < 0.0
+        let k: V3 = axis(p.axis.to_u64())
+        let u: V3 = if p.axis == 1 { v3(0.0, 0.0, -1.0) } else { v3(0.0, 1.0, 0.0) }
+        let r: V3 = u.cross(k)
+        let (l, h): (V3, V3) = o.bounds()
+        let mid: V3 = l.lerp(h, 0.5)
+        let (lo, hi): (V2, V2) = (v2(1e30, 1e30), v2(-1e30, -1e30))
+        for v in o.selected_verts(FACES) { let q: V3 = o.pos(v).sub(mid); lo = v2(std.f32.min(lo.x, q.dot(r)), std.f32.min(lo.y, q.dot(u))); hi = v2(std.f32.max(hi.x, q.dot(r)), std.f32.max(hi.y, q.dot(u))) }
+        p.at = lo.lerp(hi, 0.5)
+        p.size = std.f32.max(hi.x - lo.x, 0.01)
+        return true
+    }
+    false
+}
 /// A photo on the faces that are picked, or on everything.
 pub fn App.add_picture(mut a: App, move p: Picture) {
     let was: Head = a.s.head()
@@ -699,6 +731,7 @@ pub fn App.layer_panel(mut a: App, i: u64) {
     let c: Change = Change {}
     let pal: Vec<[u8; 3]> = a.colors()
     let wants: u8 = 0
+    let only: u64 = 0
     if a.u.heading_as("Layer", l.name) {
         let k: u64 = l.blend.to_u64()
         if l.kind != PIXELIZE { if a.u.choice("Blend", blend_names(), mut k) { l.blend = k.to_u8(); c = c.or(DONE) } }
@@ -706,9 +739,14 @@ pub fn App.layer_panel(mut a: App, i: u64) {
     }
     if a.u.heading("Mask", l.auto.kind > 0 || a.s.layers[i].mask.px.len() > 0) {
         let has: bool = a.s.layers[i].mask.px.len() > 0
-        a.u.split(2, 26.0)
-        if a.u.button("Paint mask", icon: ICON_MASK, on: a.on_mask) { a.on_mask = !a.on_mask }
-        if a.u.button("Selected faces", icon: ICON_FACE, off: a.kind != FACES || !a.any_picked()) { wants = 7 }
+        a.u.split(3, 26.0)
+        if a.u.button("Paint", icon: ICON_MASK, on: a.on_mask) { a.on_mask = !a.on_mask }
+        if a.u.button("Faces", icon: ICON_FACE, tip: "Show only on the selected faces", off: a.kind != FACES || !a.any_picked()) { wants = 7 }
+        if a.u.button("Objects", icon: ICON_OBJECT, tip: "Choose the objects it shows on", off: a.m.objs.len() == 0) { a.u.open_context("mask objects") }
+        let list: Vec<Item> = []
+        let seen: Vec<bool> = if a.u.context_open("mask objects") { a.mask_on(i) } else { Vec.filled(a.m.objs.len(), false) }
+        for o in 0..a.m.objs.len() { list.push(Item { name: a.m.objs[o].name.clone(), on: seen[o], off: a.m.objs[o].hidden || a.m.objs[o].locked }) }
+        if a.u.context_menu("mask objects", list) is .Some(o) { wants = 8; only = o }
         a.u.split(4, 26.0)
         if a.u.button("None", tip: "Remove mask", off: !has) { wants = 3 }
         if a.u.button("Hide", tip: "Hide everything") { wants = 4 }
@@ -754,7 +792,7 @@ pub fn App.layer_panel(mut a: App, i: u64) {
             if a.picture_choice("Picture", mut id, FOR_PICTURE) { l.picture = id; c = c.or(DONE) }
             if a.u.button("Cut out…", icon: ICON_RECTANGLE, tip: "Cut one side out of the photo") { a.start_cut(l.picture) }
             let k: u64 = l.place.mode.to_u64()
-            if a.u.choice("Placement", place_names(), mut k) { l.place.mode = k.to_u8(); if k >= 2 { l.place.size = 1.0 } else if l.place.size == 1.0 { let (lo, hi): (V3, V3) = a.bounds(false); l.place.size = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 0.01) }; if k == 4 { wants = 1 }; c = c.or(DONE) }
+            if a.u.choice("Placement", place_names(), mut k) { l.place.mode = k.to_u8(); if k != 1 { l.place.at = V2 {} }; if k >= 2 { l.place.size = 1.0 } else if k == 1 && a.aim(mut l.place) { } else if l.place.size == 1.0 { let (lo, hi): (V3, V3) = a.bounds(false); l.place.size = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 0.01) }; if k == 4 { wants = 1 }; c = c.or(DONE) }
             if l.place.mode == 4 { if a.u.button("Use this view", icon: ICON_CAMERA) { wants = 1; c = c.or(DONE) } }
             if l.place.mode == 1 { let x: u64 = l.place.axis.to_u64(); if a.u.segments("Along", ["X", "Y", "Z"], mut x) { l.place.axis = x.to_u8(); c = c.or(DONE) } }
             c = c.or(a.u.slider("Scale", mut l.place.size, lo: 0.02, hi: if l.place.mode < 2 { 16.0 } else { 4.0 }, reset: 1.0, curve: 3.0, unit: if l.place.mode < 2 { " m" } else { "" }))
@@ -794,8 +832,16 @@ pub fn App.layer_panel(mut a: App, i: u64) {
     }
     if wants >= 3 {
         let st: Step = Step { name: "Mask" }
-        let p: Patch = a.s.mask_all(i, if wants == 7 { 1 } else { wants - 3 })
-        if !p.none() { st.patch.push(p) }
+        let had: bool = wants == 8 && a.mask_on(i)[only]
+        // The first object that is chosen hides the layer everywhere else, others join it or leave.
+        if wants != 8 || a.s.layers[i].mask.px.len() == 0 {
+            let p: Patch = a.s.mask_all(i, if wants >= 7 { 1 } else { wants - 3 })
+            if !p.none() { st.patch.push(p) }
+        }
+        if wants == 8 {
+            let q: Patch = a.s.bucket(i, Brush { on_mask: true, erase: had, stuff: Stuff { on: 511 } }, 2, a.m, only, 0, 0, 0)
+            if !q.none() { st.patch.push(q) }
+        }
         if wants == 7 { let q: Patch = a.mask_faces(i); if !q.none() { st.patch.push(q) } }
         if st.patch.len() > 0 { a.did(st) }
         a.s.touch_all()

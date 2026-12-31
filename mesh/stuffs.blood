@@ -35,7 +35,7 @@ priv const PT_MARBLE: u8 = 16
 priv const PT_LOZENGES: u8 = 18
 priv const PT_LEATHER: u8 = 19
 
-priv const STUFFS: u64 = 44
+priv const STUFFS: u64 = 45
 pub fn stuff_count() -> u64 { STUFFS }
 /// Material `i`. Past the end it is the last one.
 pub fn stuff_at(i: u64) -> Ready {
@@ -55,40 +55,41 @@ pub fn stuff_at(i: u64) -> Ready {
         // Made things
         11 => stuff_ready("Rubber", stuff_of(0x2b2b2f, 215), stuff_of(0x3a3a3e, 235), PT_NOISE, 0.2, 0.08, 0.0, 0.0)
         12 => stuff_ready("Black plastic", stuff_of(0x232428, 120), stuff_of(0x2d2e33, 150), PT_NOISE, 0.08, 0.12, 0.0, 0.0)
-        13 => stuff_ready("Toy plastic", stuff_of(0xe8432e, 70), stuff_of(0xd93a2a, 85), PT_CLOUDS, 1.0, 0.0, 0.0, 0.0)
-        14 => stuff_ready("Bakelite", stuff_of(0x4a2015, 60), stuff_of(0x7a3a1c, 75), PT_MARBLE, 0.6, 0.0, -0.05, 0.0)
-        15 => stuff_ready("Glass", stuff_clear(0xa8c8c4, 10, 70), stuff_clear(0xc2d8d2, 30, 100), PT_CLOUDS, 1.0, 0.0, -0.1, 0.0)
-        16 => stuff_ready("Glossy tile", stuff_of(0x2f6f78, 35), stuff_of(0xc4bfae, 200), PT_TILES, 0.333333, 0.6, -0.05, 0.4)
-        17 => stuff_ready("Bathroom tile", stuff_of(0xdfe3da, 45), stuff_of(0x85837a, 210), PT_TILES, 0.25, 0.5, -0.05, 0.4)
-        18 => stuff_ready("Brick", stuff_of(0x9a4632, 205), stuff_of(0xb8ab98, 235), PT_BRICKS, 0.5, 0.8, 0.0, 0.1)
-        19 => stuff_ready("Old brick", stuff_of(0x5f3229, 220), stuff_of(0x858770, 240), PT_BRICKS, 0.5, 1.1, 0.14, 0.0)
-        20 => stuff_ready("Concrete", stuff_of(0x8f8d86, 215), stuff_of(0xa9a69c, 230), PT_CLOUDS, 0.6, 0.15, 0.0, 0.0)
-        21 => stuff_ready("Wet concrete", stuff_of(0x4e4f4d, 50), stuff_of(0x7b7a74, 190), PT_CLOUDS, 1.0, 0.15, 0.0, 0.5)
-        22 => stuff_ready("Asphalt", stuff_of(0x3a3a3c, 225), stuff_of(0x6a6a68, 200), PT_SPECKLE, 0.12, 0.6, 0.0, 0.0)
-        23 => stuff_ready("Plaster", stuff_of(0xd8cfbb, 225), stuff_of(0x9c8c70, 240), PT_CRACKS, 0.9, 0.35, 0.0, 0.0)
+        13 => stuff_ready("Office plastic", stuff_of(0xc8bc9c, 135), stuff_of(0xb8aa88, 155), PT_NOISE, 0.35, 0.05, 0.0, 0.0)
+        14 => stuff_ready("Toy plastic", stuff_of(0xe8432e, 70), stuff_of(0xd93a2a, 85), PT_CLOUDS, 1.0, 0.0, 0.0, 0.0)
+        15 => stuff_ready("Bakelite", stuff_of(0x4a2015, 60), stuff_of(0x7a3a1c, 75), PT_MARBLE, 0.6, 0.0, -0.05, 0.0)
+        16 => stuff_ready("Glass", stuff_clear(0xa8c8c4, 10, 70), stuff_clear(0xc2d8d2, 30, 100), PT_CLOUDS, 1.0, 0.0, -0.1, 0.0)
+        17 => stuff_ready("Glossy tile", stuff_of(0x2f6f78, 35), stuff_of(0xc4bfae, 200), PT_TILES, 0.333333, 0.6, -0.05, 0.4)
+        18 => stuff_ready("Bathroom tile", stuff_of(0xdfe3da, 45), stuff_of(0x85837a, 210), PT_TILES, 0.25, 0.5, -0.05, 0.4)
+        19 => stuff_ready("Brick", stuff_of(0x9a4632, 205), stuff_of(0xb8ab98, 235), PT_BRICKS, 0.5, 0.8, 0.0, 0.1)
+        20 => stuff_ready("Old brick", stuff_of(0x5f3229, 220), stuff_of(0x858770, 240), PT_BRICKS, 0.5, 1.1, 0.14, 0.0)
+        21 => stuff_ready("Concrete", stuff_of(0x8f8d86, 215), stuff_of(0xa9a69c, 230), PT_CLOUDS, 0.6, 0.15, 0.0, 0.0)
+        22 => stuff_ready("Wet concrete", stuff_of(0x4e4f4d, 50), stuff_of(0x7b7a74, 190), PT_CLOUDS, 1.0, 0.15, 0.0, 0.5)
+        23 => stuff_ready("Asphalt", stuff_of(0x3a3a3c, 225), stuff_of(0x6a6a68, 200), PT_SPECKLE, 0.12, 0.6, 0.0, 0.0)
+        24 => stuff_ready("Plaster", stuff_of(0xd8cfbb, 225), stuff_of(0x9c8c70, 240), PT_CRACKS, 0.9, 0.35, 0.0, 0.0)
         // Wood and paper
-        24 => stuff_ready("Planks", stuff_of(0xa9794a, 190), stuff_of(0x3f2a1c, 230), PT_PLANKS, 0.8, 0.6, 0.0, 0.0)
-        25 => stuff_ready("Varnished wood", stuff_of(0x8a4a22, 60), stuff_of(0x4f2412, 75), PT_GRAIN, 0.35, 0.05, 0.0, 0.0)
-        26 => stuff_ready("Bark", stuff_of(0x75573d, 235), stuff_of(0x251b15, 245), PT_GRAIN, 0.3, 2.2, 0.05, 0.55)
-        27 => stuff_ready("Cardboard", stuff_of(0xb58c5c, 225), stuff_of(0x9c7446, 235), PT_SPECKLE, 0.2, 0.05, -0.15, 0.0)
-        28 => stuff_ready("Paper", stuff_of(0xece4d0, 230), stuff_of(0xd8ccb0, 235), PT_CLOUDS, 0.7, 0.04, -0.1, 0.0)
+        25 => stuff_ready("Planks", stuff_of(0xa9794a, 190), stuff_of(0x3f2a1c, 230), PT_PLANKS, 0.8, 0.6, 0.0, 0.0)
+        26 => stuff_ready("Varnished wood", stuff_of(0x8a4a22, 60), stuff_of(0x4f2412, 75), PT_GRAIN, 0.35, 0.05, 0.0, 0.0)
+        27 => stuff_ready("Bark", stuff_of(0x75573d, 235), stuff_of(0x251b15, 245), PT_GRAIN, 0.3, 2.2, 0.05, 0.55)
+        28 => stuff_ready("Cardboard", stuff_of(0xb58c5c, 225), stuff_of(0x9c7446, 235), PT_SPECKLE, 0.2, 0.05, -0.15, 0.0)
+        29 => stuff_ready("Paper", stuff_of(0xece4d0, 230), stuff_of(0xd8ccb0, 235), PT_CLOUDS, 0.7, 0.04, -0.1, 0.0)
         // Cloth and skin
-        29 => stuff_ready("Denim", stuff_of(0x46608c, 225), stuff_of(0x2a3c60, 240), PT_WEAVE, 0.25, 0.35, 0.0, 0.0)
-        30 => stuff_ready("Carpet", stuff_of(0x7a2f35, 245), stuff_of(0x5a1f2a, 250), PT_NOISE, 0.06, 0.5, 0.0, 0.0)
-        31 => stuff_ready("Leather", stuff_of(0x6e4127, 120), stuff_of(0x33190f, 170), PT_LEATHER, 0.6, 0.5, 0.0, 0.0)
-        32 => stuff_ready("Camo canvas", stuff_of(0x76744a, 230), stuff_of(0x3c4a30, 230), PT_CAMO, 0.8, 0.0, 0.0, 0.0)
-        33 => stuff_ready("Skin", stuff_of(0xd39c80, 150), stuff_of(0xc48370, 165), PT_CLOUDS, 0.3, 0.05, -0.1, 0.0)
-        34 => stuff_ready("Bone", stuff_of(0xe0d3b0, 150), stuff_of(0xa58a62, 195), PT_CRACKS, 0.5, 0.25, 0.0, 0.0)
+        30 => stuff_ready("Denim", stuff_of(0x46608c, 225), stuff_of(0x2a3c60, 240), PT_WEAVE, 0.25, 0.35, 0.0, 0.0)
+        31 => stuff_ready("Carpet", stuff_of(0x7a2f35, 245), stuff_of(0x5a1f2a, 250), PT_NOISE, 0.06, 0.5, 0.0, 0.0)
+        32 => stuff_ready("Leather", stuff_of(0x6e4127, 120), stuff_of(0x33190f, 170), PT_LEATHER, 0.6, 0.5, 0.0, 0.0)
+        33 => stuff_ready("Camo canvas", stuff_of(0x76744a, 230), stuff_of(0x3c4a30, 230), PT_CAMO, 0.8, 0.0, 0.0, 0.0)
+        34 => stuff_ready("Skin", stuff_of(0xd39c80, 150), stuff_of(0xc48370, 165), PT_CLOUDS, 0.3, 0.05, -0.1, 0.0)
+        35 => stuff_ready("Bone", stuff_of(0xe0d3b0, 150), stuff_of(0xa58a62, 195), PT_CRACKS, 0.5, 0.25, 0.0, 0.0)
         // Ground
-        35 => stuff_ready("Moss", stuff_of(0x4f6a2c, 240), stuff_of(0x7f9a3e, 245), PT_NOISE, 0.12, 0.8, 0.0, 0.0)
-        36 => stuff_ready("Dirt", stuff_of(0x4c3828, 240), stuff_of(0x80644a, 245), PT_CLOUDS, 0.3, 0.9, 0.0, 0.2)
-        37 => stuff_ready("Sand", stuff_of(0xd4b57c, 235), stuff_of(0xbd9a63, 240), PT_NOISE, 0.25, 0.3, 0.0, 0.0)
-        38 => stuff_ready("Snow", stuff_of(0xf2f6fa, 170), stuff_of(0xccd8ea, 200), PT_CLOUDS, 0.8, 0.4, -0.1, 0.0)
-        39 => stuff_ready("Ice", stuff_clear(0xa9d4e6, 25, 215), stuff_clear(0xe6f4fa, 90, 245), PT_CRACKS, 0.7, 0.3, 0.0, 0.0)
+        36 => stuff_ready("Moss", stuff_of(0x4f6a2c, 240), stuff_of(0x7f9a3e, 245), PT_NOISE, 0.12, 0.8, 0.0, 0.0)
+        37 => stuff_ready("Dirt", stuff_of(0x4c3828, 240), stuff_of(0x80644a, 245), PT_CLOUDS, 0.3, 0.9, 0.0, 0.2)
+        38 => stuff_ready("Sand", stuff_of(0xd4b57c, 235), stuff_of(0xbd9a63, 240), PT_NOISE, 0.25, 0.3, 0.0, 0.0)
+        39 => stuff_ready("Snow", stuff_of(0xf2f6fa, 170), stuff_of(0xccd8ea, 200), PT_CLOUDS, 0.8, 0.4, -0.1, 0.0)
+        40 => stuff_ready("Ice", stuff_clear(0xa9d4e6, 25, 215), stuff_clear(0xe6f4fa, 90, 245), PT_CRACKS, 0.7, 0.3, 0.0, 0.0)
         // Things that shine by themselves
-        40 => stuff_ready("Slime", stuff_glow(0x5fae2a, 20, 0x0c2a04), stuff_glow(0xb6e24a, 35, 0x2c5408), PT_CLOUDS, 0.45, 0.8, 0.0, 0.2)
-        41 => stuff_ready("Lava", stuff_of(0x241614, 230), stuff_glow(0xff7a1e, 160, 0xff6410), PT_CRACKS, 0.5, 1.0, 0.0, 0.0)
-        42 => stuff_ready("Neon", stuff_glow(0x5a1038, 60, 0xff3fb0), stuff_glow(0x5a1038, 60, 0xff6ac6), PT_CLOUDS, 0.8, 0.0, 0.0, 0.0)
+        41 => stuff_ready("Slime", stuff_glow(0x5fae2a, 20, 0x0c2a04), stuff_glow(0xb6e24a, 35, 0x2c5408), PT_CLOUDS, 0.45, 0.8, 0.0, 0.2)
+        42 => stuff_ready("Lava", stuff_of(0x241614, 230), stuff_glow(0xff7a1e, 160, 0xff6410), PT_CRACKS, 0.5, 1.0, 0.0, 0.0)
+        43 => stuff_ready("Neon", stuff_glow(0x5a1038, 60, 0xff3fb0), stuff_glow(0x5a1038, 60, 0xff6ac6), PT_CLOUDS, 0.8, 0.0, 0.0, 0.0)
         _ => stuff_ready("Screen glow", stuff_glow(0x0c2420, 40, 0x38e0ae), stuff_glow(0x07100f, 40, 0x0c4636), PT_TILES, 0.0625, 0.0, 0.22, 0.8)
     }
 }

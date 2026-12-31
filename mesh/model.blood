@@ -2,8 +2,9 @@ namespace mesh
 // The shape: objects made of flat faces with any number of corners. 1 unit is 1 meter, y is up, corners run counterclockwise seen from outside.
 
 @derive(Copy) pub struct Corner { pub v: u32, pub uv: V2 = V2 {} }
+/// `fine`: how much room it gets on the texture, 1 is twice as many dots across, -1 half.
 /// `mapped`: its corners have places on the texture. `island`: faces with the same number are joined there.
-pub struct Face { pub c: Vec<Corner>, pub sel: bool = false, pub mapped: bool = false, pub island: u32 = 0 }
+pub struct Face { pub c: Vec<Corner>, pub sel: bool = false, pub mapped: bool = false, pub island: u32 = 0, pub fine: i32 = 0 }
 @derive(Copy) pub struct Vert { pub p: V3, pub sel: bool = false }
 /// `marks`: selected edges, `cuts`: edges the texture is cut along, both as `edge_key`.
 /// `sharp`, `soft`: edges that never or always share their shading, whatever `smooth` says. `wire`: what a cable is made from, as long as nothing else changed it.

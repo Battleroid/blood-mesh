@@ -655,6 +655,8 @@ pub fn Ui.menu(mut u: Ui, name: str, items: [Item], icon: u32 = 0) -> Option<u64
 pub fn Ui.open_context(mut u: Ui, name: str) { u.pop_open(ui_mix(ui_hash(name), 12), rect(u.pointer.pos.x, u.pointer.pos.y - 2.0, 0.0, 0.0)) }
 /// Runs it if it is open. Gives the item that was picked.
 pub fn Ui.context_menu(mut u: Ui, name: str, items: [Item]) -> Option<u64> { ui_items(mut u, ui_mix(ui_hash(name), 12), items, std.u64.MAX, 160.0) }
+/// Whether it is open.
+pub fn Ui.context_open(u: Ui, name: str) -> bool { u.is_open(ui_mix(ui_hash(name), 12)) }
 /// A free place that opens: `open_popup`, then in every frame `popup`, and if that gives a place, fill it and `end_popup`.
 pub fn Ui.open_popup(mut u: Ui, name: str, at: Rect) { u.pop_open(ui_mix(ui_hash(name), 13), at) }
 pub fn Ui.popup(mut u: Ui, name: str, w: f32, h: f32, side: bool = false) -> Option<Rect> { u.pop_begin(ui_mix(ui_hash(name), 13), w, h, side) }

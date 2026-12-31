@@ -86,10 +86,11 @@ priv fn Wrap.make(m: Model, all: bool) -> Wrap {
         let at: u64 = w.at.len()
         let (r, d, n): (V3, V3, V3) = wrap_frame(m.objs[o], f)
         normal.push(n)
+        let more: f32 = [0.25f32, 0.5, 1.0, 2.0, 4.0][(std.num.clamp(m.objs[o].f[f].fine, -2, 2) + 2).to_u64()]
         w.from.push(at)
         w.tfrom.push(w.tri.len())
         for c in m.objs[o].f[f].c {
-            let p: V3 = wrap_pos(m.objs[o], c.v).sub(wrap_pos(m.objs[o], m.objs[o].f[f].c[0].v)).scale(1.0 / w.size)
+            let p: V3 = wrap_pos(m.objs[o], c.v).sub(wrap_pos(m.objs[o], m.objs[o].f[f].c[0].v)).scale(more / w.size)
             w.at.push(v2(p.dot(r), p.dot(d)))
             w.v.push(c.v)
         }
@@ -111,7 +112,7 @@ priv fn Wrap.make(m: Model, all: bool) -> Wrap {
     w.tfrom.push(w.tri.len())
     for i in 0..w.face.len() { w.settle(i) }
     w.rest = w.at.clone()
-    // Edges that may be folded: two faces, wound the same way, not cut, both with an area.
+    // Edges that may be folded: two faces, wound the same way, not cut, both with an area and as much room.
     let i: u64 = 0
     while i < w.face.len() {
         let o: u64 = w.obj[i].to_u64()
@@ -123,7 +124,7 @@ priv fn Wrap.make(m: Model, all: bool) -> Wrap {
             if e.n != 2 || e.f0 == e.f1 || cut.contains(edge_key(e.a, e.b)) { continue }
             let fa: u32 = place[e.f0.to_u64()]
             let fb: u32 = place[e.f1.to_u64()]
-            if fa == std.u32.MAX || fb == std.u32.MAX || m.objs[o].f[e.f1.to_u64()].c[e.c1.to_u64()].v != e.b { continue }
+            if fa == std.u32.MAX || fb == std.u32.MAX || m.objs[o].f[e.f0.to_u64()].fine != m.objs[o].f[e.f1.to_u64()].fine || m.objs[o].f[e.f1.to_u64()].c[e.c1.to_u64()].v != e.b { continue }
             let a: u64 = w.from[fa.to_u64()] + e.c0.to_u64()
             let b: u64 = w.from[fb.to_u64()] + e.c1.to_u64()
             let l: f32 = w.at[w.next(a, fa)].sub(w.at[a]).len()
@@ -161,6 +162,10 @@ priv fn Wrap.settle(mut w: Wrap, i: u64) {
     }
     let best: u64 = 0
     for k in 1..90u64 { if sum[k] > sum[best] * 1.001 { best = k } }
+    // Bent pieces have edges in many directions: go by all of them unless one stands out.
+    let (all, x, y): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for k in 0..90u64 { let (s, c): (f32, f32) = std.f32.sin_cos(way[k] * std.f32.PI / 45.0); all += sum[k]; x += c * sum[k]; y += s * sum[k] }
+    if sum[best] < all * 0.5 && v2(x, y).len() > all * 0.6 { way[best] = std.f32.atan2(y, x) * 45.0 / std.f32.PI }
     let (s, c): (f32, f32) = std.f32.sin_cos(-way[best] * std.f32.PI / 180.0)
     let r: V2 = v2(c, s)
     let u: V2 = up.spin(r)
