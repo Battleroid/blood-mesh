@@ -1,0 +1,61 @@
+namespace mesh
+priv fn objf_t_why(s: [u8]) -> str { try { let _ = ObjFile.read(s)?; "" } catch { FileError { why } => why } }
+priv const OBJF_HAND: str = "# by hand\r\ng default\r\nv 0 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv 0 1 0\r\nv 0 0 1 1\r\nv 0 0 0\r\nvt 0 0\r\nvt 1 0\r\nvt 1 1\r\nvt 0 1 0\r\ng wall\r\nusemtl red brick\r\nf 1/1 2/2 3/3 4/4\r\nusemtl grass\r\nf -6/1 -5/2 \\\r\n -2/3\r\no roof\r\nf 6 2 5\r\n"
+
+test "a hand-made OBJ opens" {
+    let l: Loaded = ObjFile.read(std.bytes.of_str(OBJF_HAND))?
+    assert l.model.objs.len() == 2 && l.model.objs[0].name == "wall" && l.model.objs[1].name == "roof"
+    assert l.model.objs[0].v.len() == 5 && l.model.objs[0].f.len() == 2 && l.model.objs[0].f[0].c.len() == 4
+    assert l.looks.len() == 2 && l.looks[0].name == "red brick" && l.face_look[0] == [0u32, 1] && l.face_look[1] == [1u32]
+    // Up the texture is down here.
+    assert l.model.objs[0].f[0].c[0].uv.y == 1.0 && l.model.objs[0].f[0].c[2].uv.y == 0.0
+    assert l.model.objs[0].f[0].mapped && !l.model.objs[1].f[0].mapped
+}
+test "an OBJ that can't be used says why" {
+    assert objf_t_why("") == "There are no faces in it"
+    assert objf_t_why("v 0 0 0\nf 1 2 3\n").contains("not there")
+    assert objf_t_why("v 0 0 0\nf -1 -2 -3\n") == "Line 2 is damaged: a face uses a point that is not there"
+    assert objf_t_why("v 0 0\n").contains("Line 1")
+    assert objf_t_why("v 0 0 nan\n").contains("Line 1")
+    assert objf_t_why("v 0 0 0\nf 1 1\n").contains("fewer than three")
+    assert objf_t_why("v 0 0 0\nf 1 0 1\n").contains("Line 2")
+    assert objf_t_why("v 0 0 0\nf 99999999999999999999 1 1\n").contains("Line 2")
+}
+test "an OBJ comes back the same" {
+    let o: Obj = Obj { id: 1, name: "Two words", pivot: v3(5.0, 0.0, 0.0) }
+    for a in [V3 {}, v3(2.0, 0.0, 0.0), v3(2.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), v3(2.0, 0.0, -1.0), v3(2.0, 1.0, -1.0)] { o.v.push(Vert { p: a }) }
+    o.f.push(Face { c: [Corner { v: 0, uv: v2(0.0, 1.0) }, Corner { v: 1, uv: v2(0.5, 1.0) }, Corner { v: 2, uv: v2(0.5, 0.25) }, Corner { v: 3, uv: v2(0.0, 0.25) }], mapped: true })
+    o.f.push(Face { c: [Corner { v: 1, uv: v2(0.5, 1.0) }, Corner { v: 4, uv: v2(1.0, 1.0) }, Corner { v: 5, uv: v2(1.0, 0.25) }, Corner { v: 2, uv: v2(0.5, 0.25) }], mapped: true })
+    let m: Baked = Baked { side: 2, color: [9, 9, 9, 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255], normal: [], orm: [], spec: [], glow: [] }
+    let z: zip.Archive = zip.Archive.from_bytes(ObjFile.write([o.part()], m, SaveAs { name: "my/thing", scale: 2.0 }))?
+    assert z.find("my_thing.mtl").is_some() && z.find("my_thing_color.png").is_some() && z.entries().len() == 3
+    let l: Loaded = ObjFile.read(z.bytes("my_thing.obj", zip.Options.default())?)?
+    let b: view Obj = l.model.objs[0]
+    assert b.name == "Two words" && b.v.len() == 6 && b.f.len() == 2 && b.smooth == 0.0 && b.cuts.len() == 0 && b.f[1].island == 1
+    assert b.bounds().1.dist(v3(4.0, 2.0, 0.0)) < 1e-5
+    for c in b.f[0].c { let p: V3 = b.pos(c.v); assert std.f32.abs(c.uv.x - p.x / 8.0) < 1e-5 && std.f32.abs(c.uv.y - (1.0 - p.y * 0.375)) < 1e-5 }
+}
+test "every map is a picture of its own" {
+    let one: Vec<u8> = [10, 20, 30, 40]
+    let m: Baked = Baked { side: 1, color: one.clone(), normal: one.clone(), orm: one.clone(), spec: one.clone(), glow: one.clone() }
+    let z: zip.Archive = zip.Archive.from_bytes(maps_zip(m, "x"))?
+    let want: [(str, [u8; 4])] = [("color", [10, 20, 30, 40]), ("normal", [10, 20, 30, 255]), ("roughness", [20, 20, 20, 255]), ("metallic", [30, 30, 30, 255]), ("specular", [40, 40, 40, 255]), ("occlusion", [10, 10, 10, 255]), ("glow", [10, 20, 30, 255]), ("orm", [10, 20, 30, 255])]
+    assert z.entries().len() == 8
+    for w in want { assert image.decode(z.bytes("x_${w.0}.png", zip.Options.default())?, image.Caps.default())?.pixels == w.1.to_vec() }
+}
+test "damaged OBJ files never bring it down" {
+    let whole: Vec<u8> = std.bytes.of_str(OBJF_HAND)
+    let r: u64 = 3
+    let opened: u64 = 0
+    for n in 0..4000u64 {
+        let b: Vec<u8> = whole.clone()
+        for _ in 0..1 + n % 3 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let at: u64 = (r >> 20) % b.len()
+            if n % 9 == 0 { b.truncate(at); break }
+            b[at] = if n % 2 == 0 { ((r >> 50) % 13).to_u8() + 45 } else { (r >> 48).to_u8() }
+        }
+        if objf_t_why(b) == "" { opened += 1 }
+    }
+    assert opened > 100 && opened < 3900
+}

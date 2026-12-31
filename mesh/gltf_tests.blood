@@ -1,0 +1,203 @@
+namespace mesh
+priv fn gltf_t_face(mut o: Obj, vs: [u32], uv: [V2], n: u32) {
+    let c: Vec<Corner> = []
+    for i in 0..vs.len() { c.push(Corner { v: vs[i], uv: uv[i] }) }
+    o.f.push(Face { c, mapped: true, island: n })
+}
+/// A box with every side in its own place on the texture.
+priv fn gltf_t_box(a: V3, b: V3) -> Obj {
+    let o: Obj = Obj { id: 1, name: "Box" }
+    for i in 0..8u32 { o.v.push(Vert { p: v3(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z }) }) }
+    let q: [[u32; 4]; 6] = [[4, 5, 7, 6], [1, 0, 2, 3], [5, 1, 3, 7], [6, 7, 3, 2], [0, 1, 5, 4], [0, 4, 6, 2]]
+    for i in 0..6u64 {
+        let u: f32 = (i % 3).to_f32() * 0.25
+        let v: f32 = (i / 3).to_f32() * 0.5
+        gltf_t_face(mut o, q[i], [v2(u, v + 0.5), v2(u + 0.25, v + 0.5), v2(u + 0.25, v), v2(u, v)], i.to_u32() + 1)
+    }
+    o
+}
+/// An open tube, unrolled over the texture.
+priv fn gltf_t_tube(sides: u32) -> Obj {
+    let o: Obj = Obj { id: 1, name: "Tube", smooth: 60.0, pivot: v3(0.5, 1.0, -2.0) }
+    for i in 0..sides {
+        let (s, c): (f32, f32) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / sides.to_f32())
+        o.v.push(Vert { p: v3(c, 0.0, -s) })
+        o.v.push(Vert { p: v3(c, 2.0, -s) })
+    }
+    for i in 0..sides {
+        let j: u32 = (i + 1) % sides
+        let (u, w): (f32, f32) = (i.to_f32() / sides.to_f32(), (i + 1).to_f32() / sides.to_f32())
+        gltf_t_face(mut o, [i * 2, j * 2, j * 2 + 1, i * 2 + 1], [v2(u, 1.0), v2(w, 1.0), v2(w, 0.0), v2(u, 0.0)], 1)
+    }
+    o
+}
+priv fn gltf_t_maps(busy: bool) -> Baked {
+    let m: Baked = Baked { side: 8, color: [], normal: [], orm: [], spec: [], glow: [] }
+    for i in 0..64u32 {
+        let x: u8 = if busy { (i * 4).to_u8() } else { 255 }
+        m.color.push_bytes([x, x, 255, 255])
+        m.normal.push_bytes([if busy { x } else { 128 }, 128, 255, 255])
+        m.orm.push_bytes([x, if busy { x } else { 102 }, if busy { x } else { 0 }, 255])
+        m.spec.push_bytes([255, 255, 255, if busy { x } else { 255 }])
+        m.glow.push_bytes([if busy { x } else { 0 }, 0, 0, 255])
+    }
+    m
+}
+priv fn gltf_t_at(xs: [f32], i: u64) -> V3 { v3(xs[i * 3], xs[i * 3 + 1], xs[i * 3 + 2]) }
+priv fn gltf_t_tan(p: Part, i: u64) -> V3 { v3(p.tan[i * 4], p.tan[i * 4 + 1], p.tan[i * 4 + 2]) }
+/// Six times what it encloses. Negative if it is inside out.
+priv fn gltf_t_holds(p: Part) -> f32 {
+    let s: f32 = 0.0
+    for t in 0..p.idx.len() / 3 { s += gltf_t_at(p.pos, p.idx[t * 3].to_u64()).dot(gltf_t_at(p.pos, p.idx[t * 3 + 1].to_u64()).cross(gltf_t_at(p.pos, p.idx[t * 3 + 2].to_u64()))) }
+    s
+}
+priv fn gltf_t_sound(p: Part) -> bool {
+    if !p.whole() { return false }
+    for i in 0..p.pos.len() / 3 {
+        let n: V3 = gltf_t_at(p.nor, i)
+        let t: V3 = gltf_t_tan(p, i)
+        if !(std.f32.abs(n.len() - 1.0) < 1e-4 && std.f32.abs(t.len() - 1.0) < 1e-4 && std.f32.abs(n.dot(t)) < 1e-4 && std.f32.abs(p.tan[i * 4 + 3]) == 1.0) { return false }
+    }
+    true
+}
+priv fn gltf_t_text(b: [u8]) -> str { std.text.from_utf8_lossy(b[20..20 + std.bytes.load_u32_le(b, 12).to_u64()]) }
+priv fn gltf_t_why(b: [u8]) -> str { try { let _ = Glb.read(b)?; "" } catch { FileError { why } => why } }
+/// A glTF with one triangle, changed in one place.
+priv fn gltf_t_tri(from: str, to: str) -> str {
+    let b: Vec<u8> = []
+    for x in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] { b.push_u32_le(x.to_bits()) }
+    for i in [0u16, 1, 2] { b.push_u16_le(i) }
+    let data: str = std.enc.base64_str(b, .Standard)
+    let s: str = """
+    {"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[0,0,5]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":0,"byteOffset":36,"componentType":5123,"count":3,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteLength":42}],"buffers":[{"byteLength":42,"uri":"data:application/octet-stream;base64,$data"}]}
+    """
+    s.replace(from, to)
+}
+
+test "a flat box has its own points for every side" {
+    let p: Part = gltf_t_box(v3(-1.0, 0.0, -1.0), v3(1.0, 1.0, 1.0)).part()
+    assert p.pos.len() == 24 * 3 && p.idx.len() == 36
+    assert gltf_t_sound(p)
+    assert std.f32.abs(gltf_t_holds(p) - 24.0) < 1e-3
+    // The front: u runs right, and the picture's up is up.
+    assert gltf_t_at(p.nor, 0).dist(v3(0.0, 0.0, 1.0)) < 1e-5
+    assert gltf_t_tan(p, 0).dist(v3(1.0, 0.0, 0.0)) < 1e-5
+    assert gltf_t_at(p.nor, 0).cross(gltf_t_tan(p, 0)).scale(p.tan[3]).dist(v3(0.0, 1.0, 0.0)) < 1e-5
+}
+test "a round tube shares its points and shades outward" {
+    let p: Part = gltf_t_tube(16).part()
+    assert p.pos.len() == 34 * 3
+    assert gltf_t_sound(p)
+    for i in 0..34u64 { let a: V3 = gltf_t_at(p.pos, i).add(p.pivot); assert gltf_t_at(p.nor, i).dist(v3(a.x, 0.0, a.z)) < 1e-3 }
+}
+test "a corner sharper than the limit stays sharp" {
+    let o: Obj = gltf_t_box(V3 {}, v3(1.0, 1.0, 1.0))
+    o.smooth = 80.0
+    assert gltf_t_at(o.part().nor, 0).dist(v3(0.0, 0.0, 1.0)) < 1e-5
+    o.smooth = 100.0
+    assert std.f32.abs(gltf_t_at(o.part().nor, 0).dot(v3(0.0, 0.0, 1.0)) - 0.57735) < 1e-3
+}
+test "the mirrored half closes the shape and turns the texture's side" {
+    let o: Obj = gltf_t_box(V3 {}, v3(1.0, 1.0, 1.0))
+    let _ = o.f.pop()?
+    o.mirror = 1
+    o.pivot = v3(2.0, 3.0, 4.0)
+    o.smooth = 30.0
+    let p: Part = o.part()
+    assert p.pos.len() == 40 * 3 && p.idx.len() == 60
+    assert gltf_t_sound(p)
+    o.pivot = V3 {}
+    assert std.f32.abs(gltf_t_holds(o.part()) - 12.0) < 1e-3
+    assert p.tan[3] == 1.0 && p.tan[20 * 4 + 3] == -1.0
+}
+test "shading runs on over the middle of a mirrored shape" {
+    let o: Obj = Obj { id: 1, name: "Roof", mirror: 1, smooth: 100.0 }
+    for a in [v3(0.0, 1.0, 1.0), v3(1.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)] { o.v.push(Vert { p: a }) }
+    gltf_t_face(mut o, [0, 1, 2, 3], [v2(0.0, 1.0), v2(1.0, 1.0), v2(1.0, 0.0), v2(0.0, 0.0)], 1)
+    assert gltf_t_at(o.part().nor, 0).dist(v3(0.0, 1.0, 0.0)) < 1e-4
+}
+test "faces without size or texture place never give broken numbers" {
+    let o: Obj = Obj { id: 1, name: "Bad", smooth: 60.0 }
+    for a in [V3 {}, V3 {}, v3(1.0, 0.0, 0.0), v3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)] { o.v.push(Vert { p: a }) }
+    gltf_t_face(mut o, [0, 1, 2], [V2 {}, V2 {}, V2 {}], 1)
+    gltf_t_face(mut o, [0, 2, 3], [V2 {}, v2(1.0, 0.0), v2(2.0, 0.0)], 1)
+    gltf_t_face(mut o, [0, 2, 4], [V2 {}, V2 {}, V2 {}], 1)
+    assert gltf_t_sound(o.part())
+}
+
+test "what is written comes back the same" {
+    let tube: Obj = gltf_t_tube(12)
+    let l: Loaded = Glb.read(Glb.write([tube.part(), gltf_t_box(V3 {}, v3(1.0, 2.0, 3.0)).part()], gltf_t_maps(true), SaveAs { glow: 2.0, alpha: 1, two_sided: true, material: "Tin \"foil\"" }))?
+    assert l.model.objs.len() == 2 && l.pictures.len() == 5 && l.notes.len() == 0
+    assert l.model.objs[0].name == "Tube" && l.model.objs[0].v.len() == 24 && l.model.objs[0].f.len() == 12 && l.model.objs[0].smooth == 60.0
+    assert l.model.objs[0].pivot.dist(tube.pivot) < 1e-6
+    assert l.model.objs[1].v.len() == 8 && l.model.objs[1].f.len() == 6 && l.model.objs[1].smooth == 0.0
+    assert l.model.objs[0].f[11].mapped && l.model.objs[0].f[11].island == 1 && l.model.objs[0].cuts.len() == 1
+    assert l.model.objs[1].f[5].island == 6 && l.model.objs[1].cuts.len() == 12
+    assert l.face_look[1] == [0u32, 0, 0, 0, 0, 0]
+    let k: view Look = l.looks[0]
+    assert k.name == "Tin \"foil\"" && k.alpha == 1 && k.two_sided && k.glow[0] == 2.0 && k.metal == 1.0 && k.rough == 1.0
+    assert l.pictures[(k.color_map ?? 9).to_u64()].px == gltf_t_maps(true).color
+    assert k.metal_rough_map == k.shade_map && k.normal_map.is_some() && k.glow_map.is_some()
+    assert l.pictures[(k.specular_map ?? 9).to_u64()].px == gltf_t_maps(true).spec
+}
+test "maps that say nothing are left out" {
+    let s: str = gltf_t_text(Glb.write([gltf_t_box(V3 {}, v3(1.0, 1.0, 1.0)).part()], gltf_t_maps(false), SaveAs { glow: 3.0, scale: 0.5 }))
+    assert !s.contains("images") && !s.contains("extension") && s.contains("\"metallicFactor\":0.0,\"roughnessFactor\":0.4")
+    assert s.contains("\"max\":[0.5,0.5,0.5]") && !s.contains("byteStride")
+}
+test "nothing to save is still a file" { assert gltf_t_why(Glb.write([], gltf_t_maps(true), SaveAs {})) == "There are no shapes in it" }
+
+test "a small file with its data inside opens" {
+    let l: Loaded = Glb.read(std.bytes.of_str(gltf_t_tri("", "")))?
+    assert l.model.objs[0].f.len() == 1 && l.model.objs[0].v[0].p.z == 5.0 && !l.model.objs[0].f[0].mapped && l.looks.len() == 1
+}
+test "a node that mirrors keeps the faces outside out" {
+    let l: Loaded = Glb.read(std.bytes.of_str(gltf_t_tri("\"translation\":[0,0,5]", "\"scale\":[-1,1,1]")))?
+    assert l.model.objs[0].normal(0).z > 0.99 && l.model.objs[0].bounds().0.x == -1.0
+}
+test "files that can't be used say why" {
+    let no: [(str, str, str)] = [
+        ("\"scenes\"", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"scenes\"", "Draco"),
+        ("\"scenes\"", "\"extensionsRequired\":[\"EXT_meshopt_compression\"],\"scenes\"", "meshopt"),
+        ("\"scenes\"", "\"extensionsRequired\":[\"ACME_x\"],\"scenes\"", "ACME_x"),
+        ("\"type\":\"VEC3\"", "\"type\":\"VEC3\",\"sparse\":{}", "sparse"),
+        ("data:application/octet-stream;base64,", "model.bin?", "separate files"),
+        ("\"count\":3,\"type\":\"VEC3\"", "\"count\":30,\"type\":\"VEC3\"", "cut short"),
+        ("\"count\":3,\"type\":\"VEC3\"", "\"count\":4294967295,\"type\":\"VEC3\"", "too detailed"),
+        ("\"count\":3,\"type\":\"VEC3\"", "\"count\":-3,\"type\":\"VEC3\"", "sensible"),
+        ("\"count\":3,\"type\":\"VEC3\"", "\"count\":2,\"type\":\"VEC3\"", "not there"),
+        ("\"byteLength\":42}],\"buffers\"", "\"byteLength\":4200}],\"buffers\"", "cut short"),
+        ("\"byteLength\":42}],\"buffers\"", "\"byteLength\":42,\"byteStride\":70000}],\"buffers\"", "too far apart"),
+        ("\"mesh\":0", "\"mesh\":7", "not there"),
+        ("\"mesh\":0", "\"mesh\":0,\"children\":[0]", "circle"),
+        ("\"mesh\":0", "\"mesh\":0,\"children\":[5]", "missing"),
+        ("[0,0,5]", "[0,0,1e30]", "far away"),
+        ("\"version\":\"2.0\"", "\"version\":\"1.0\"", "old kind"),
+    ]
+    for n in no { assert gltf_t_why(std.bytes.of_str(gltf_t_tri(n.0, n.1))).contains(n.2) }
+    assert gltf_t_why([]).contains("not a GLB")
+    assert gltf_t_why(b"glTF").contains("cut short")
+    let deep: str = "{\"asset\":"
+    for _ in 0..5000u32 { deep.push("[") }
+    assert gltf_t_why(std.bytes.of_str(deep)).contains("damaged")
+}
+test "damaged files never bring it down" {
+    let whole: Vec<u8> = Glb.write([gltf_t_tube(5).part()], gltf_t_maps(true), SaveAs { glow: 2.0 })
+    let inline: Vec<u8> = std.bytes.of_str(gltf_t_tri("", ""))
+    let head: u64 = 20 + std.bytes.load_u32_le(whole, 12).to_u64()
+    let r: u64 = 7
+    let opened: u64 = 0
+    for n in 0..4000u64 {
+        let b: Vec<u8> = if n % 2 == 0 { whole.clone() } else { inline.clone() }
+        for k in 0..1 + n % 3 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let at: u64 = (r >> 20) % if k == 0 && n % 2 == 0 { head } else { b.len() }
+            if n % 9 == 0 { b.truncate(at); break }
+            // Half of the time only digits change, so that the rest can still be read.
+            if n % 4 < 2 { while at + 1 < b.len() && !(b[at] >= '0' && b[at] <= '9') { at += 1 }; b[at] = ((r >> 50) % 10).to_u8() + 48 } else { b[at] = (r >> 48).to_u8() }
+        }
+        if gltf_t_why(b) == "" { opened += 1 }
+    }
+    assert opened > 100 && opened < 3000
+}
