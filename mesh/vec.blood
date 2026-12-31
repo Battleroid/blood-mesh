@@ -1,0 +1,70 @@
+namespace mesh
+// Points, directions and matrices.
+
+@derive(Copy) pub struct V2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+@derive(Copy, Eq) pub struct V3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+pub fn v2(x: f32, y: f32) -> V2 { V2 { x, y } }
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+pub fn V2.add(a: V2, b: V2) -> V2 { v2(a.x + b.x, a.y + b.y) }
+pub fn V2.sub(a: V2, b: V2) -> V2 { v2(a.x - b.x, a.y - b.y) }
+pub fn V2.scale(a: V2, s: f32) -> V2 { v2(a.x * s, a.y * s) }
+pub fn V2.dot(a: V2, b: V2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn V2.cross(a: V2, b: V2) -> f32 { a.x * b.y - a.y * b.x }
+pub fn V2.len(a: V2) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V2.lerp(a: V2, b: V2, t: f32) -> V2 { v2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.mul(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn V3.scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+/// `a + b * s`
+pub fn V3.along(a: V3, b: V3, s: f32) -> V3 { v3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.dist(a: V3, b: V3) -> f32 { a.sub(b).len() }
+/// Length one, or zero if there is no direction.
+pub fn V3.unit(a: V3) -> V3 { let l: f32 = a.len(); if l > 1e-12 { a.scale(1.0 / l) } else { V3 {} } }
+pub fn V3.lerp(a: V3, b: V3, t: f32) -> V3 { a.along(b.sub(a), t) }
+pub fn V3.min(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+pub fn V3.max(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+/// 0: x, 1: y, 2: z
+pub fn V3.at(a: V3, k: u64) -> f32 { if k == 0 { a.x } else if k == 1 { a.y } else { a.z } }
+pub fn V3.with(a: V3, k: u64, s: f32) -> V3 { if k == 0 { v3(s, a.y, a.z) } else if k == 1 { v3(a.x, s, a.z) } else { v3(a.x, a.y, s) } }
+pub fn axis(k: u64) -> V3 { V3 {}.with(k, 1.0) }
+/// Any direction at a right angle to `n`.
+pub fn V3.side(n: V3) -> V3 { let a: V3 = if std.f32.abs(n.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }; a.cross(n).unit() }
+/// Turned around the unit axis `k` by `t` radians.
+pub fn V3.turn(a: V3, k: V3, t: f32) -> V3 {
+    let (s, c): (f32, f32) = std.f32.sin_cos(t)
+    a.scale(c).add(k.cross(a).scale(s)).add(k.scale(k.dot(a) * (1.0 - c)))
+}
+
+/// Column-major, as WebGPU reads it.
+@derive(Copy) pub struct M4 { pub m: [f32; 16] }
+pub fn M4.mul(a: M4, b: M4) -> M4 {
+    let o: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for c in 0..4u64 { for r in 0..4u64 { for k in 0..4u64 { o[c * 4 + r] += a.m[k * 4 + r] * b.m[c * 4 + k] } } }
+    M4 { m: o }
+}
+/// The point with its fourth number.
+pub fn M4.apply(a: M4, p: V3) -> (V3, f32) {
+    let m: [f32; 16] = a.m
+    (v3(m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]), m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15])
+}
+/// Looks from `eye` along `f`. `r`, `u`: right and up.
+pub fn M4.view(eye: V3, r: V3, u: V3, f: V3) -> M4 {
+    M4 { m: [r.x, u.x, -f.x, 0.0, r.y, u.y, -f.y, 0.0, r.z, u.z, -f.z, 0.0, -r.dot(eye), -u.dot(eye), f.dot(eye), 1.0] }
+}
+/// `t`: tangent of half the height's angle. Depth 0 near, 1 far.
+pub fn M4.perspective(t: f32, aspect: f32, near: f32, far: f32) -> M4 {
+    let d: f32 = far / (near - far)
+    M4 { m: [1.0 / (t * aspect), 0.0, 0.0, 0.0, 0.0, 1.0 / t, 0.0, 0.0, 0.0, 0.0, d, -1.0, 0.0, 0.0, d * near, 0.0] }
+}
+/// `h`: half the height.
+pub fn M4.ortho(h: f32, aspect: f32, near: f32, far: f32) -> M4 {
+    let d: f32 = 1.0 / (near - far)
+    M4 { m: [1.0 / (h * aspect), 0.0, 0.0, 0.0, 0.0, 1.0 / h, 0.0, 0.0, 0.0, 0.0, d, 0.0, 0.0, 0.0, near * d, 1.0] }
+}

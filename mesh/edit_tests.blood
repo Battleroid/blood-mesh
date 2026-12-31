@@ -1,0 +1,737 @@
+namespace mesh
+priv fn assert_sound(o: Obj) { assert (o.check() ?? "") == "" }
+/// Sound and closed, with this many vertices, faces and this volume.
+priv fn assert_solid(o: Obj, verts: u64, faces: u64, volume: f32) {
+    assert_sound(o)
+    assert o.v.len() == verts
+    assert o.f.len() == faces
+    assert shape_closed(o)
+    assert shape_near(shape_volume(o), volume)
+}
+priv fn edit_cube() -> Obj { Obj.box(v3(2.0, 2.0, 2.0)) }
+/// The first face looking along `d`.
+priv fn edit_facing(o: Obj, d: V3) -> u64 { for f in 0..o.f.len() { if o.normal(f).dot(d) > 0.99 { return f } }; 0 }
+/// The edge between two places.
+priv fn edit_edge_at(o: Obj, p: V3, q: V3) -> u64 {
+    let r: [u32; 2] = [0, 0]
+    for i in 0..o.v.len() { if o.v[i].p.dist(p) < 1e-3 { r[0] = i.to_u32() }; if o.v[i].p.dist(q) < 1e-3 { r[1] = i.to_u32() } }
+    edge_key(r[0], r[1])
+}
+priv fn edit_count(o: Obj) -> u64 { let n: u64 = 0; for f in o.f { if f.sel { n += 1 } }; n }
+priv fn edit_grid(n: u32) -> Obj {
+    let o: Obj = Obj { id: 1, name: "grid" }
+    for z in 0..=n { for x in 0..=n { o.v.push(Vert { p: v3(x.to_f32(), 0.0, -z.to_f32()) }) } }
+    for z in 0..n { for x in 0..n { let a: u32 = z * (n + 1) + x; edit_wall(mut o, [a, a + 1, a + n + 2, a + n + 1], false) } }
+    o
+}
+/// Places the corners on the texture straight from above, 1 to 1, so later places can be checked against positions.
+priv fn edit_lay(mut o: Obj) { for f in 0..o.f.len() { o.f[f].mapped = true; o.f[f].island = 7; for c in 0..o.f[f].c.len() { let p: V3 = o.pos(o.f[f].c[c].v); o.f[f].c[c].uv = v2(p.x + p.y * 0.5, p.z) } } }
+priv fn assert_laid(o: Obj) { for f in o.f { if f.mapped { for c in f.c { let p: V3 = o.pos(c.v); assert c.uv.sub(v2(p.x + p.y * 0.5, p.z)).len() < 1e-3; assert f.island == 7 } } } }
+
+test "extrude one side of a box" {
+    let o: Obj = edit_cube()
+    let up: V3 = v3(0.0, 1.0, 0.0)
+    o.f[edit_facing(o, up)].sel = true
+    o.extrude(1.5)
+    assert_solid(o, 12, 10, 14.0)
+    assert edit_count(o) == 1
+    let f: u64 = edit_facing(o, up)
+    assert o.f[f].sel && shape_near(o.middle(f).y, 3.5)
+    o.extrude(-1.5)
+    assert_solid(o, 16, 14, 8.0)
+}
+test "extrude without a distance, then move the cap" {
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(1.0, 0.0, 0.0))].sel = true
+    o.extrude(0.0)
+    assert_solid(o, 12, 10, 8.0)
+    o.slide(v3(1.0, 0.0, 0.0))
+    assert_solid(o, 12, 10, 12.0)
+}
+test "extrude a bent region keeps its walls the same thickness" {
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    o.f[edit_facing(o, v3(1.0, 0.0, 0.0))].sel = true
+    o.extrude(0.5)
+    // 2.5 by 2.5 now, 2 deep.
+    assert_solid(o, 14, 12, 12.5)
+    assert edit_count(o) == 2
+    let b: Obj = edit_cube()
+    b.select_all(1)
+    b.extrude(0.5)
+    assert_solid(b, 8, 6, 27.0)
+}
+test "extrude faces that only touch at a corner keeps them apart" {
+    let o: Obj = edit_grid(2)
+    o.f[0].sel = true
+    o.f[3].sel = true
+    o.extrude(1.0)
+    assert_sound(o)
+    assert o.v.len() == 9 + 8 && o.f.len() == 4 + 8
+    assert edit_count(o) == 2
+}
+test "extrude a sheet makes a block" {
+    for d in [2.0f32, -2.0] {
+        let o: Obj = edit_grid(2)
+        o.select_all(1)
+        o.extrude(d)
+        assert_solid(o, 18, 16, 8.0)
+        assert edit_count(o) == 4
+    }
+}
+test "extrude open edges" {
+    let o: Obj = Obj.plane(v3(2.0, 0.0, 2.0))
+    o.marks = [edit_edge_at(o, v3(1.0, 0.0, 1.0), v3(1.0, 0.0, -1.0)), edit_edge_at(o, v3(1.0, 0.0, 1.0), v3(-1.0, 0.0, 1.0))]
+    o.extrude_edges(v3(0.0, -1.0, 0.0))
+    assert_sound(o)
+    assert o.v.len() == 7 && o.f.len() == 3 && o.marks.len() == 2
+    assert o.normal(edit_facing(o, v3(1.0, 0.0, 0.0))).x > 0.99 && o.normal(edit_facing(o, v3(0.0, 0.0, 1.0))).z > 0.99
+    o.extrude_edges(v3(0.0, -1.0, 0.0))
+    assert o.v.len() == 10 && o.f.len() == 5
+    assert shape_near(shape_area(o), 12.0)
+}
+test "inset one side" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    let up: V3 = v3(0.0, 1.0, 0.0)
+    o.f[edit_facing(o, up)].sel = true
+    o.inset(0.25)
+    assert_solid(o, 12, 10, 8.0)
+    assert_laid(o)
+    for f in 0..o.f.len() { if o.f[f].sel { assert shape_near(o.area2(f).len() / 2.0, 2.25) } }
+    // Asking for too much stops before the middle.
+    o.inset(50.0)
+    assert_solid(o, 16, 14, 8.0)
+    for f in 0..o.f.len() { if o.normal(f).y > 0.9 { assert o.area2(f).dot(up) > 0.0 } }
+}
+test "inset a region as one" {
+    let o: Obj = edit_grid(3)
+    edit_lay(mut o)
+    o.select_all(1)
+    o.inset(0.5)
+    assert_sound(o)
+    assert_laid(o)
+    assert o.f.len() == 9 + 12 && o.v.len() == 16 + 12
+    let s: f32 = 0.0
+    for f in 0..o.f.len() { if o.f[f].sel { s += o.area2(f).len() / 2.0 } }
+    assert shape_near(s, 4.0) && shape_near(shape_area(o), 9.0)
+    // The middle face does not move, so the rim can not go past it.
+    o.inset(5.0)
+    for f in 0..o.f.len() { assert o.area2(f).y > 0.0 }
+    assert shape_near(shape_area(o), 9.0)
+}
+test "inset a hollow outline keeps its width" {
+    let o: Obj = Obj.stairs(v3(1.0, 2.0, 2.0), 2)
+    let side: u64 = edit_facing(o, v3(1.0, 0.0, 0.0))
+    o.f[side].sel = true
+    o.inset(0.1)
+    assert_sound(o)
+    assert shape_closed(o) && shape_near(shape_volume(o), 3.0)
+    // Area 3, outline 8, five corners out and one in: 3 - 8 * 0.1 + 4 * 0.01.
+    for f in 0..o.f.len() { if o.f[f].sel { assert shape_near(o.area2(f).len() / 2.0, 2.24) } }
+}
+test "bevel one edge" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    o.marks = [edit_edge_at(o, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))]
+    o.bevel(0.5)
+    assert_solid(o, 10, 7, 8.0 - 0.25)
+    assert_laid(o)
+    assert o.marks.len() == 2 && edit_count(o) == 1
+    let n: u64 = 0
+    for f in o.f { if f.mapped { n += 1 } }
+    assert n == 6
+}
+test "bevel two and three edges at a corner" {
+    let o: Obj = edit_cube()
+    let c: V3 = v3(1.0, 2.0, 1.0)
+    o.marks = [edit_edge_at(o, c, v3(1.0, 2.0, -1.0)), edit_edge_at(o, c, v3(-1.0, 2.0, 1.0))]
+    o.bevel(0.5)
+    // Each takes 0.25, and where they overlap a pyramid was counted twice.
+    assert_solid(o, 11, 8, 8.0 - 0.5 + 0.125 / 3.0)
+    let p: Obj = edit_cube()
+    p.marks = [edit_edge_at(p, c, v3(1.0, 2.0, -1.0)), edit_edge_at(p, c, v3(-1.0, 2.0, 1.0)), edit_edge_at(p, c, v3(1.0, 0.0, 1.0))]
+    p.bevel(0.5)
+    assert_solid(p, 13, 10, shape_volume(p))
+    assert shape_euler(p) == 2 && edit_count(p) == 4
+}
+test "bevel all edges of a box" {
+    let o: Obj = edit_cube()
+    o.select_all(2)
+    o.bevel(0.5)
+    // A cube with its edges and corners cut off: 26 faces, 6 of them squares of side 1.
+    assert_solid(o, 24, 26, 1.0 + 6.0 * 0.5 + 12.0 * 0.125 + 8.0 / 48.0)
+    assert o.marks.len() == 24
+    let b: Obj = edit_cube()
+    b.select_all(2)
+    b.bevel(100.0)
+    assert_sound(b)
+    assert shape_closed(b) && shape_volume(b) > 1.3
+    for f in 0..b.f.len() { assert b.area2(f).dot(b.middle(f).sub(v3(0.0, 1.0, 0.0))) > 0.0 }
+}
+test "bevel around selected faces" {
+    let o: Obj = Obj.cylinder(1.0, 2.0, 12)
+    let before: f32 = shape_volume(o)
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    o.bevel(0.1)
+    assert_sound(o)
+    assert o.f.len() == 14 + 12 && o.v.len() == 24 + 12
+    assert shape_closed(o) && shape_volume(o) < before && shape_volume(o) > before * 0.97
+}
+test "bevel a line across a sheet reaches its borders" {
+    let o: Obj = edit_grid(2)
+    o.marks = [edge_key(1, 4), edge_key(4, 7)]
+    edit_lay(mut o)
+    o.bevel(0.25)
+    assert_sound(o)
+    assert_laid(o)
+    assert o.f.len() == 6 && o.v.len() == 12 && shape_near(shape_area(o), 4.0)
+    // One that stops inside gets a point.
+    let p: Obj = edit_grid(2)
+    p.marks = [edge_key(1, 4)]
+    p.bevel(0.25)
+    assert_sound(p)
+    assert shape_near(shape_area(p), 4.0) && edit_count(p) == 2
+}
+test "loop cut around a box" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    let e: u64 = edit_edge_at(o, v3(1.0, 0.0, 1.0), v3(1.0, 2.0, 1.0))
+    assert o.loop_edges(e).len() == 4
+    assert Obj.loop_edges(o, 12345678).len() == 0
+    let k: u32 = edge_ends(e).0
+    let low: bool = o.pos(k).y < 1.0
+    o.loop_cut(e, 0.25, 1)
+    assert_solid(o, 12, 10, 8.0)
+    assert_laid(o)
+    assert o.marks.len() == 4
+    for v in o.selected_verts(2) { assert shape_near(o.pos(v).y, if low { 0.5 } else { 1.5 }) }
+    let p: Obj = edit_cube()
+    p.loop_cut(edit_edge_at(p, v3(1.0, 0.0, 1.0), v3(1.0, 2.0, 1.0)), 0.5, 3)
+    assert_solid(p, 8 + 12, 6 + 12, 8.0)
+    for y in [0.5f32, 1.0, 1.5] { let n: u64 = 0; for v in p.v { if shape_near(v.p.y, y) { n += 1 } }; assert n == 4 }
+}
+test "a loop cut that ends at other faces leaves no gap" {
+    // Across the slope of a ramp the ring runs into nothing but quads, along it into the two triangles.
+    let o: Obj = Obj.wedge(v3(2.0, 2.0, 2.0))
+    let t: Topo = Topo.make(o)
+    for e in t.e {
+        let p: Obj = Obj.wedge(v3(2.0, 2.0, 2.0))
+        p.loop_cut(edge_key(e.a, e.b), 0.3, 2)
+        assert_sound(p)
+        assert shape_closed(p) && shape_euler(p) == 2 && shape_near(shape_volume(p), 4.0)
+    }
+}
+test "edge loops" {
+    let c: Obj = Obj.cylinder(1.0, 2.0, 8)
+    for f in 0..c.f.len() { if c.f[f].c.len() == 8 { assert c.edge_loop(edge_key(c.f[f].c[0].v, c.f[f].c[1].v)).len() == 8 } }
+    let g: Obj = edit_grid(3)
+    assert g.edge_loop(edge_key(1, 5)).len() == 3
+    assert g.edge_loop(edge_key(0, 1)).len() == 12
+    let r: Obj = Obj.ring(2.0, 0.5, 6, 10)
+    assert r.edge_loop(edge_key(0, 1)).len() == 6
+    assert r.edge_loop(edge_key(0, 6)).len() == 10
+    assert r.loop_edges(edge_key(0, 1)).len() == 10
+}
+test "knife through a box" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    o.knife(v3(0.0, 1.0, 0.0), v3(0.0, 1.0, 0.0))
+    assert_solid(o, 12, 10, 8.0)
+    assert_laid(o)
+    assert o.marks.len() == 4
+    // Through corners: only two faces are split, two edges were already there.
+    let p: Obj = edit_cube()
+    p.knife(v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 1.0))
+    assert_solid(p, 8, 8, 8.0)
+    assert p.marks.len() == 4
+    // Only the selected face is split, the ones next to it get a corner.
+    let q: Obj = edit_cube()
+    q.f[edit_facing(q, v3(0.0, 1.0, 0.0))].sel = true
+    q.knife(v3(0.2, 0.0, 0.0), v3(1.0, 0.0, 0.0))
+    assert_solid(q, 10, 7, 8.0)
+    assert q.marks.len() == 1
+}
+test "knife through a hollow face splits it in several places" {
+    let o: Obj = Obj { id: 1, name: "u" }
+    for p in [v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0), v3(3.0, 3.0, 0.0), v3(2.0, 3.0, 0.0), v3(2.0, 1.0, 0.0), v3(1.0, 1.0, 0.0), v3(1.0, 3.0, 0.0), v3(0.0, 3.0, 0.0)] { let _ = edit_vert(mut o, p) }
+    edit_wall(mut o, [0, 1, 2, 3, 4, 5, 6, 7], false)
+    o.knife(v3(0.0, 2.0, 0.0), v3(0.0, 1.0, 0.0))
+    assert_sound(o)
+    assert o.f.len() == 3 && o.v.len() == 12 && shape_near(shape_area(o), 7.0)
+    for f in 0..3u64 { assert o.area2(f).z > 0.0 }
+}
+test "split" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    o.select_all(1)
+    o.split()
+    assert_solid(o, 26, 24, 8.0)
+    assert_laid(o)
+    assert edit_count(o) == 24
+    let p: Obj = edit_cube()
+    p.f[0].sel = true
+    p.split()
+    assert_solid(p, 13, 9, 8.0)
+    let more: Vec<Obj> = [Obj.pyramid(v3(1.0, 1.0, 1.0)), Obj.cylinder(1.0, 1.0, 7), Obj.stairs(v3(1.0, 1.0, 1.0), 4), Obj.arch(v3(2.0, 3.0, 1.0), 6)]
+    for x in mut more {
+        let v: f32 = shape_volume(x)
+        let a: f32 = shape_area(x)
+        x.select_all(1)
+        x.split()
+        assert_sound(x)
+        assert shape_closed(x) && shape_near(shape_volume(x), v) && shape_near(shape_area(x), a)
+    }
+}
+test "triangulate" {
+    let o: Obj = edit_cube()
+    o.triangulate()
+    assert_solid(o, 8, 12, 8.0)
+    let s: Obj = Obj.stairs(v3(1.0, 1.0, 1.0), 4)
+    let v: f32 = shape_volume(s)
+    s.triangulate()
+    assert_sound(s)
+    assert shape_closed(s) && shape_near(shape_volume(s), v)
+}
+test "fill a hole" {
+    let up: V3 = v3(0.0, 1.0, 0.0)
+    let a: Obj = edit_cube()
+    a.f[edit_facing(a, up)].sel = true
+    a.erase(1)
+    assert_sound(a)
+    assert a.f.len() == 5 && a.v.len() == 8
+    // From one edge, from the whole border, from its vertices.
+    for way in 0..3u64 {
+        let o: Obj = edit_part(a, "x", false)
+        for h in edit_holes(o, Topo.make(o)) {
+            if way == 0 { o.marks = [h.k[1]] }
+            if way == 1 { o.marks = h.k.clone() }
+            if way == 2 { for v in h.v { o.v[v.to_u64()].sel = true } }
+        }
+        assert o.fill()
+        assert_solid(o, 8, 6, 8.0)
+        assert edit_count(o) == 1 && o.normal(edit_facing(o, up)).y > 0.99
+        assert !o.fill()
+    }
+    // Two edges in a row make a triangle, and then the last edge closes it.
+    let h: EditHole = edit_holes(a, Topo.make(a))[0]
+    a.marks = [h.k[3], h.k[0]]
+    assert a.fill()
+    assert a.f.len() == 6 && !shape_closed(a)
+    a.marks = [edit_holes(a, Topo.make(a))[0].k[0]]
+    assert a.fill()
+    assert_solid(a, 8, 7, 8.0)
+}
+test "fill refuses faces that make no sense" {
+    let o: Obj = edit_cube()
+    o.select_all(3)
+    assert !o.fill()
+    o.select_all(2)
+    assert !o.fill()
+    let p: Obj = Obj.plane(v3(1.0, 1.0, 1.0))
+    p.select_all(3)
+    assert !p.fill()
+    assert p.f.len() == 1
+}
+test "bridge" {
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    o.inset(0.5)
+    let top: u64 = 0
+    for f in 0..o.f.len() { if o.f[f].sel { top = f } }
+    o.select_none()
+    o.f[edit_facing(o, v3(0.0, -1.0, 0.0))].sel = true
+    o.inset(0.5)
+    o.f[top].sel = true
+    assert o.bridge()
+    // A square hole of 1 by 1 straight through.
+    assert_solid(o, 16, 16, 6.0)
+    assert shape_euler(o) == 0 && edit_count(o) == 4
+    assert !o.bridge()
+}
+test "bridge two open borders with different corners" {
+    let o: Obj = Obj.cylinder(1.0, 1.0, 8)
+    let b: Obj = Obj.cylinder(0.5, 1.0, 5)
+    for v in mut b.v { v.p.y += 3.0 }
+    o.join(b)
+    assert o.v.len() == 26 && edit_count(o) == 7
+    o.select_none()
+    for f in 0..o.f.len() { let y: f32 = o.middle(f).y; if o.f[f].c.len() > 4 && y > 0.5 && y < 3.5 { o.f[f].sel = true } }
+    assert edit_count(o) == 2
+    o.erase(1)
+    for h in edit_holes(o, Topo.make(o)) { o.marks.push(h.k[0]) }
+    assert o.bridge()
+    assert_sound(o)
+    assert shape_closed(o) && shape_euler(o) == 2 && shape_volume(o) > 4.5
+}
+test "merge" {
+    let o: Obj = edit_cube()
+    for v in mut o.v { v.sel = v.p.y > 1.0 }
+    o.merge(0)
+    assert_solid(o, 5, 5, 8.0 / 3.0)
+    assert o.selected_verts(3).len() == 1 && o.pos(o.selected_verts(3)[0]).dist(v3(0.0, 2.0, 0.0)) < 1e-5
+    let p: Obj = edit_cube()
+    p.marks = [edit_edge_at(p, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))]
+    let first: V3 = p.pos(p.selected_verts(2)[0])
+    p.merge(1)
+    assert_sound(p)
+    assert p.v.len() == 7 && p.f.len() == 6 && p.pos(p.selected_verts(0)[0]).dist(first) < 1e-6
+    p.select_all(3)
+    p.merge(0)
+    assert_sound(p)
+    assert p.v.len() == 0 && p.f.len() == 0
+}
+test "weld" {
+    let o: Obj = edit_cube()
+    let b: Obj = edit_cube()
+    for v in mut b.v { v.p.x += 2.00001 }
+    o.join(b)
+    assert o.v.len() == 16
+    o.select_none()
+    assert o.weld(0.001) == 4
+    // The two sides that met inside are gone, so this is one block now.
+    assert_solid(o, 12, 10, 16.0)
+    assert o.weld(0.001) == 0
+    let p: Obj = edit_cube()
+    for v in mut p.v { v.sel = v.p.y > 1.0 }
+    assert p.weld(2.0) == 2
+    assert p.v.len() == 6
+    assert_sound(p)
+}
+test "dissolve" {
+    // Undoes a loop cut.
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    o.loop_cut(edit_edge_at(o, v3(1.0, 0.0, 1.0), v3(1.0, 2.0, 1.0)), 0.3, 1)
+    o.dissolve()
+    assert_solid(o, 8, 6, 8.0)
+    assert_laid(o)
+    for f in o.f { assert f.c.len() == 4 && f.mapped }
+    // Undoes a split.
+    let q: Obj = edit_grid(2)
+    q.v[4].sel = true
+    q.dissolve()
+    assert_sound(q)
+    assert q.f.len() == 1 && q.v.len() == 8 && edit_count(q) == 1
+    let r: Obj = edit_grid(3)
+    r.select_all(1)
+    r.dissolve()
+    assert_sound(r)
+    assert r.f.len() == 1 && shape_near(shape_area(r), 9.0)
+    // A corner of a box, and one edge of it.
+    let c: Obj = edit_cube()
+    c.v[0].sel = true
+    c.dissolve()
+    assert_sound(c)
+    assert c.v.len() == 7 && c.f.len() == 4 && shape_closed(c)
+    let e: Obj = edit_cube()
+    e.marks = [edit_edge_at(e, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))]
+    e.dissolve()
+    assert_solid(e, 6, 5, 4.0)
+    // Everything at once can not become one face.
+    e.select_all(2)
+    e.dissolve()
+    assert_sound(e)
+}
+test "erase" {
+    let o: Obj = edit_cube()
+    o.marks = [edit_edge_at(o, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))]
+    o.erase(2)
+    assert_sound(o)
+    assert o.f.len() == 4 && o.v.len() == 8
+    let p: Obj = edit_cube()
+    p.v[0].sel = true
+    p.erase(3)
+    assert_sound(p)
+    assert p.f.len() == 3 && p.v.len() == 7
+    p.select_all(1)
+    p.erase(1)
+    assert p.f.len() == 0 && p.v.len() == 0
+}
+test "flip and face out" {
+    let o: Obj = edit_cube()
+    o.flip()
+    assert shape_near(shape_volume(o), -8.0)
+    o.face_out()
+    assert_solid(o, 8, 6, 8.0)
+    let b: Obj = Obj.ring(2.0, 0.5, 5, 9)
+    let v: f32 = shape_volume(b)
+    for f in 0..b.f.len() { if f % 3 == 0 || f % 7 == 1 { b.f[f].sel = true } }
+    b.flip()
+    b.join(edit_cube())
+    b.face_out()
+    assert shape_closed(b) && shape_near(shape_volume(b), v + 8.0)
+    let p: Obj = edit_grid(3)
+    p.f[4].sel = true
+    p.flip()
+    p.face_out()
+    for f in 0..9u64 { assert p.normal(f).y > 0.99 }
+}
+test "detach, join and duplicate" {
+    let o: Obj = edit_cube()
+    o.cuts = [edit_edge_at(o, v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))]
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    let top: Obj = o.detach("Lid")
+    assert_sound(o)
+    assert_sound(top)
+    assert top.name == "Lid" && top.v.len() == 4 && top.f.len() == 1 && top.cuts.len() == 1 && edit_count(top) == 1
+    assert o.v.len() == 8 && o.f.len() == 5 && edit_count(o) == 0
+    o.join(top)
+    assert_sound(o)
+    assert o.v.len() == 12 && o.f.len() == 6 && edit_count(o) == 1
+    o.select_none()
+    assert o.weld(1e-4) == 4
+    assert_solid(o, 8, 6, 8.0)
+    o.f[0].sel = true
+    o.duplicate_faces()
+    assert_sound(o)
+    assert o.v.len() == 12 && o.f.len() == 7 && edit_count(o) == 1 && o.f[6].sel
+}
+test "mirror" {
+    let o: Obj = edit_cube()
+    for v in mut o.v { v.p.x += 1.0 }
+    o.mirror = 1
+    let m: Obj = o.mirrored()
+    // The side on the mirror is gone, its corners are shared.
+    assert_solid(m, 12, 10, 16.0)
+    assert o.f.len() == 6 && m.mirror == 0
+    o.apply_mirror()
+    assert_solid(o, 12, 10, 16.0)
+    assert o.mirror == 0
+    let p: Obj = Obj.pyramid(v3(1.0, 1.0, 1.0))
+    p.mirror = 2
+    p.pivot = v3(0.0, 2.0, 0.0)
+    p.apply_mirror()
+    assert_solid(p, 10, 10, 2.0 / 3.0)
+    assert shape_near(p.bounds().1.y, 4.0)
+}
+test "transform, snap and flatten" {
+    let o: Obj = edit_cube()
+    o.pivot = v3(1.0, 0.0, 0.0)
+    let m: M4 = M4 { m: [-2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 1.0] }
+    o.transform(m, false)
+    assert_solid(o, 8, 6, 16.0)
+    assert o.pivot.dist(v3(-1.5, 0.0, 0.0)) < 1e-6
+    o.transform(m, true)
+    assert shape_near(shape_volume(o), 16.0)
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    o.slide(v3(0.1, 0.2, 0.1))
+    o.snap(0.5)
+    for v in o.selected_verts(1) { let p: V3 = o.pos(v); assert p.y == 2.0 && p.x * 2.0 == std.f32.round(p.x * 2.0) }
+    o.select_none()
+    o.v[0].sel = true
+    o.v[6].sel = true
+    let s: f32 = (o.v[0].p.y + o.v[6].p.y) / 2.0
+    o.flatten(1)
+    assert shape_near(o.v[0].p.y, s) && shape_near(o.v[6].p.y, s)
+}
+test "selection" {
+    let o: Obj = edit_grid(4)
+    o.f[5].sel = true
+    o.grow(1)
+    assert edit_count(o) == 9
+    o.shrink(1)
+    assert edit_count(o) == 4
+    o.select_none()
+    o.f[5].sel = true
+    o.convert(1, 2)
+    assert o.marks.len() == 4 && edit_count(o) == 0
+    o.convert(2, 3)
+    assert o.selected_verts(3).len() == 4 && o.marks.len() == 0
+    o.convert(3, 1)
+    assert edit_count(o) == 1 && o.f[5].sel
+    o.convert(1, 3)
+    o.grow(3)
+    assert o.selected_verts(3).len() == 12
+    o.shrink(3)
+    assert o.selected_verts(3).len() == 4
+    o.select_all(2)
+    assert o.marks.len() == 40
+    o.shrink(2)
+    assert o.marks.len() == 40
+    o.marks = [edge_key(0, 1)]
+    o.grow(2)
+    assert o.marks.len() == 4
+    let b: Obj = edit_cube()
+    b.join(Obj.cylinder(1.0, 1.0, 12))
+    b.select_none()
+    b.linked(7)
+    assert edit_count(b) == 14
+    b.select_none()
+    b.flat_area(0, 45.0)
+    assert edit_count(b) == 1
+    let c: Obj = Obj.cylinder(1.0, 1.0, 12)
+    c.flat_area(3, 31.0)
+    assert edit_count(c) == 3
+}
+test "tidy clears up a broken object" {
+    let o: Obj = edit_cube()
+    o.f.push(Face { c: [Corner { v: 99 }, Corner { v: 1 }, Corner { v: 2 }] })
+    o.f.push(Face { c: [Corner { v: 1 }, Corner { v: 1 }, Corner { v: 2 }] })
+    o.f.push(Face { c: [] })
+    o.v.push(Vert { p: v3(std.f32.NAN, 0.0, 0.0) })
+    o.marks = [edge_key(0, 99), 5, edge_key(0, 8)]
+    o.cuts = [std.u64.MAX]
+    assert o.check().is_some()
+    o.tidy()
+    assert_solid(o, 8, 6, 8.0)
+    // An outline that touches itself becomes two faces.
+    let p: Obj = edit_grid(2)
+    p.f = [Face { c: [Corner { v: 0 }, Corner { v: 1 }, Corner { v: 4 }, Corner { v: 5 }, Corner { v: 8 }, Corner { v: 4 }, Corner { v: 3 }] }]
+    p.tidy()
+    assert_sound(p)
+    assert p.f.len() == 2 && p.v.len() == 6
+}
+test "cut edges follow every step" {
+    let e: (V3, V3) = (v3(1.0, 2.0, 1.0), v3(1.0, 2.0, -1.0))
+    let o: Obj = edit_cube()
+    o.cuts = [edit_edge_at(o, e.0, e.1)]
+    o.knife(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))
+    assert o.cuts.len() == 2
+    o.select_all(1)
+    o.split()
+    assert o.cuts.len() == 4
+    for k in o.cuts { let (a, b): (u32, u32) = edge_ends(k); assert shape_near(o.pos(a).x, 1.0) && shape_near(o.pos(b).y, 2.0) }
+}
+
+// ---- Random steps ----
+
+priv fn edit_random_shape(mut r: std.rand.Rng) -> Obj {
+    let s: V3 = v3(r.range_f32(0.2, 3.0), r.range_f32(0.2, 3.0), r.range_f32(0.2, 3.0))
+    let n: u32 = r.below(6).to_u32() + 2
+    match r.below(12) {
+        0 => Obj.box(s)
+        1 => Obj.wedge(s)
+        2 => Obj.pyramid(s)
+        3 => Obj.cylinder(s.x, s.y, n)
+        4 => Obj.cone(s.x, s.y, n)
+        5 => Obj.tube(s.x, s.y, s.z, n)
+        6 => Obj.ball(s.x, n, n)
+        7 => Obj.ring(s.x, s.y, n, n)
+        8 => Obj.plane(s)
+        9 => Obj.stairs(s, n)
+        10 => Obj.arch(s, n)
+        _ => edit_grid(n)
+    }
+}
+priv fn edit_random_pick(mut o: Obj, mut r: std.rand.Rng) {
+    if r.below(3) > 0 { o.select_none() }
+    let t: Topo = Topo.make(o)
+    let part: u64 = r.below(8) + 1
+    let kind: u64 = r.below(6)
+    if kind == 0 || kind == 3 { for f in mut o.f { if r.below(part) == 0 { f.sel = true } } }
+    if kind == 1 || kind == 3 { for e in t.e { if r.below(part) == 0 { o.marks.push(edge_key(e.a, e.b)) } } }
+    if kind == 2 || kind == 3 { for v in mut o.v { if r.below(part) == 0 { v.sel = true } } }
+    if kind == 4 && o.f.len() > 0 { let f: u64 = r.below(o.f.len()); o.f[f].sel = true }
+    if kind == 5 && t.e.len() > 0 { let e: Edge = t.e[r.below(t.e.len())]; o.marks.push(edge_key(e.a, e.b)) }
+    o.marks = edit_sorted(o.marks.clone())
+    if r.below(20) == 0 && t.e.len() > 0 { let e: Edge = t.e[r.below(t.e.len())]; o.cuts.push(edge_key(e.a, e.b)); o.cuts = edit_sorted(o.cuts.clone()) }
+}
+priv fn edit_random_edge(o: Obj, mut r: std.rand.Rng) -> u64 {
+    let f: u64 = if o.f.len() > 0 { r.below(o.f.len()) } else { 0 }
+    if r.below(30) == 0 || o.f.len() == 0 { return r.next() }
+    if o.f[f].c.len() == 0 { return 0 }
+    let c: u64 = r.below(o.f[f].c.len())
+    edge_key(o.f[f].c[c].v, o.f[f].c[(c + 1) % o.f[f].c.len()].v)
+}
+/// Usually a sensible length, now and then a silly one.
+priv fn edit_random_len(mut r: std.rand.Rng) -> f32 {
+    match r.below(40) { 0 => 0.0, 1 => std.f32.NAN, 2 => std.f32.INFINITY, 3 => -1e30, 4 => 1e30, 5 => 1e-20, _ => r.range_f32(-0.5, 1.5) }
+}
+priv fn edit_random_step(mut o: Obj, mut r: std.rand.Rng, op: u64) {
+    let d: f32 = edit_random_len(mut r)
+    let way: V3 = v3(edit_random_len(mut r), edit_random_len(mut r), edit_random_len(mut r))
+    let edge: u64 = edit_random_edge(o, mut r)
+    let k: u8 = r.below(5).to_u8()
+    let face: u64 = r.below(o.f.len() + 2)
+    match op {
+        0 => o.extrude(d)
+        1 => o.inset(d)
+        2 => o.bevel(d)
+        3 => o.loop_cut(edge, d, k.to_u32())
+        4 => o.knife(if r.below(4) == 0 { v3(0.0, 1.0, 0.0) } else { way }, if r.below(4) == 0 { v3(0.0, 1.0, 0.0) } else { way.sub(v3(0.5, 0.5, 0.5)) })
+        5 => o.split()
+        6 => o.triangulate()
+        7 => o.flip()
+        8 => o.face_out()
+        9 => o.extrude_edges(way)
+        10 => { let _ = o.fill() }
+        11 => { let _ = o.bridge() }
+        12 => o.merge(k)
+        13 => { let _ = o.weld(d * 0.3) }
+        14 => o.dissolve()
+        15 => o.erase(k)
+        16 => { let x: Obj = o.detach("x"); assert_sound(x); if r.below(2) == 0 { o.join(x) } }
+        17 => o.duplicate_faces()
+        18 => { o.mirror = k; assert_sound(o.mirrored()); if r.below(3) == 0 { o.apply_mirror() } else { o.mirror = 0 } }
+        19 => o.transform(M4 { m: [way.x, d, 0.0, 0.0, 0.0, way.y, 0.0, 0.0, 0.0, 0.0, way.z, 0.0, d, 0.0, 0.0, 1.0] }, r.below(2) == 0)
+        20 => o.snap(d)
+        21 => o.flatten(k.to_u64())
+        22 => o.slide(way)
+        23 => o.convert(k, r.below(5).to_u8())
+        24 => o.grow(k)
+        25 => o.shrink(k)
+        26 => o.linked(face)
+        27 => o.flat_area(face, d * 90.0)
+        28 => { let all: Vec<u64> = o.loop_edges(edge); all.append_copy(o.edge_loop(edge)); o.marks = edit_sorted(all) }
+        _ => o.select_all(k)
+    }
+}
+test "thousands of random steps never break a shape" {
+    let r: std.rand.Rng = std.rand.seeded(7)
+    for run in 0..600u64 {
+        let o: Obj = edit_random_shape(mut r)
+        for step in 0..15u64 {
+            edit_random_pick(mut o, mut r)
+            let op: u64 = r.below(30)
+            edit_random_step(mut o, mut r, op)
+            let bad: str = o.check() ?? ""
+            if bad != "" { dbg("run $run step $step op $op: $bad") }
+            assert bad == ""
+            if o.f.len() > 1500 { break }
+        }
+    }
+}
+test "broken objects do not stop any step" {
+    let r: std.rand.Rng = std.rand.seeded(3)
+    for run in 0..3000u64 {
+        let o: Obj = edit_random_shape(mut r)
+        edit_random_pick(mut o, mut r)
+        for _n in 0..r.below(5) + 1 {
+            let f: u64 = r.below(o.f.len())
+            let k: u64 = o.f[f].c.len()
+            match r.below(6) {
+                0 => { if k > 0 { o.f[f].c[r.below(k)].v = 1000000 + r.below(4000000000).to_u32() } }
+                1 => { if k > 0 { o.f[f].c[r.below(k)].v = r.below(o.v.len()).to_u32() } }
+                2 => { o.f[f].c.clear() }
+                3 => { o.marks.push(r.next()) }
+                4 => { o.cuts.push(edge_key(r.below(o.v.len() + 3).to_u32(), r.below(o.v.len() + 3).to_u32())) }
+                _ => { let v: u64 = r.below(o.v.len()); o.v[v].p.y = edit_random_len(mut r) }
+            }
+        }
+        edit_random_step(mut o, mut r, run % 30)
+        o.tidy()
+        assert_sound(o)
+    }
+}
+test "steps that only add detail keep a shape closed" {
+    let r: std.rand.Rng = std.rand.seeded(11)
+    for run in 0..400u64 {
+        let o: Obj = edit_random_shape(mut r)
+        if !shape_closed(o) { continue }
+        let e: i64 = shape_euler(o)
+        for step in 0..6u64 {
+            edit_random_pick(mut o, mut r)
+            let op: u64 = r.below(8)
+            edit_random_step(mut o, mut r, op)
+            assert_sound(o)
+            if op == 7 { o.select_none(); o.face_out() }
+            // A new diagonal can land on an edge that is already there. That is rare and still has no gaps.
+            if op == 5 || op == 6 { let bare: bool = false; let twice: bool = false; for x in Topo.make(o).e { if x.n % 2 == 1 { bare = true }; if x.n > 2 { twice = true } }; assert !bare; if twice { break } }
+            if !shape_closed(o) || shape_euler(o) != e { dbg("run $run step $step op $op euler ${shape_euler(o)} was $e") }
+            assert shape_closed(o)
+            assert shape_euler(o) == e
+            if o.f.len() > 1500 { break }
+        }
+    }
+}

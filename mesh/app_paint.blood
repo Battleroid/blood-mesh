@@ -1,0 +1,919 @@
+namespace mesh
+// Painting on the shape and on the flat texture, the layer stack, and their panels.
+
+// Pens while texturing.
+pub const PEN_PLACES: u64 = 0
+pub const PEN_PENCIL: u64 = 1
+pub const PEN_LINE: u64 = 2
+pub const PEN_RECT: u64 = 3
+pub const PEN_ELLIPSE: u64 = 4
+pub const PEN_FILL: u64 = 5
+pub const PEN_PICK: u64 = 6
+pub const PEN_ERASER: u64 = 7
+pub const PEN_WORDS: u64 = 8
+// Pens while painting: 0 to 7 are the brush's tips, then these.
+pub const PEN_RUB: u64 = 8
+pub const PEN_POUR: u64 = 9
+pub const PEN_TAKE: u64 = 10
+
+const DONE: Change = Change { start: true, live: true, done: true }
+fn when(b: bool) -> Change { if b { DONE } else { Change {} } }
+
+pub fn App.pens(mut a: App) {
+    if a.mode == TEXTURE {
+        let icons: [u32; 9] = [ICON_SELECT, ICON_PENCIL, ICON_LINE, ICON_RECTANGLE, ICON_ELLIPSE, ICON_BUCKET, ICON_EYEDROPPER, ICON_ERASER, ICON_WORDS]
+        let names: [str; 9] = ["Places", "Pencil", "Line", "Rectangle", "Ellipse", "Fill", "Pick", "Eraser", "Text"]
+        for i in 0..9u64 { if a.u.tool_button(icons[i], names[i], on: a.pen == i, keys: PEN_KEYS[i].clone()) { a.pen = i } }
+    } else {
+        let icons: [u32; 11] = [ICON_BRUSH, ICON_SQUARE_BRUSH, ICON_SPRAY, ICON_BRISTLE, ICON_STAR, ICON_STAMP, ICON_DISSOLVE, ICON_BLUR, ICON_ERASER, ICON_BUCKET, ICON_EYEDROPPER]
+        let names: [str; 11] = ["Brush", "Square", "Spray", "Bristles", "Grunge", "Stamp", "Smudge", "Blur", "Eraser", "Fill", "Pick"]
+        for i in 0..11u64 { if a.u.tool_button(icons[i], names[i], on: a.pen == i, keys: BRUSH_KEYS[i].clone()) { a.pen = i; if i == 5 && a.brush.picture == 0 { if a.s.pictures.len() > 0 { a.brush.picture = a.s.pictures[a.s.pictures.len() - 1].id } else { a.errands.push(Errand { kind: 2, about: FOR_STAMP, name: PICTURES.clone() }) } } } }
+    }
+}
+const PEN_KEYS: [str; 9] = ["V", "B", "L", "R", "O", "F", "I", "E", "T"]
+const BRUSH_KEYS: [str; 11] = ["B", "S", "Y", "", "", "", "", "", "E", "F", "I"]
+pub const PICTURES: str = ".png,.jpg,.jpeg,.webp,.bmp,.gif,.qoi"
+
+pub fn App.paint_keys(mut a: App) {
+    let keys: Vec<str> = []
+    if a.mode == TEXTURE { for k in PEN_KEYS { keys.push(k.clone()) } } else { for k in BRUSH_KEYS { keys.push(k.clone()) } }
+    for i in 0..keys.len() { if keys[i].len() > 0 && a.u.use_key(keys[i].byte(0).to_u32()) { a.pen = i } }
+    let big: f32 = if a.brush.size < 8.0 { 1.0 } else { a.brush.size * 0.15 }
+    if a.u.use_key(91) { a.brush.size = std.f32.max(std.f32.round(a.brush.size - big), 1.0) }
+    if a.u.use_key(93) { a.brush.size = std.f32.min(std.f32.round(a.brush.size + big), 512.0) }
+    if a.u.use_key(77) { a.brush.mirror = if a.brush.mirror == 0 { 1 } else { 0 } }
+    if a.mode == TEXTURE && a.pen == PEN_PLACES {
+        let d: V2 = V2 {}
+        if a.u.use_key(KEY_LEFT) { d.x = -1.0 }
+        if a.u.use_key(KEY_RIGHT) { d.x = 1.0 }
+        if a.u.use_key(KEY_UP) { d.y = -1.0 }
+        if a.u.use_key(KEY_DOWN) { d.y = 1.0 }
+        if d.len() > 0.0 { a.places_step("Move on texture", 0, d.scale(1.0 / a.s.side.to_f32())) }
+    }
+}
+/// The brush with what the pen at hand makes of it.
+pub fn App.brush_now(a: App) -> Brush {
+    let b: Brush = a.brush
+    b.on_mask = a.on_mask
+    if a.mode == TEXTURE { b.erase = a.pen == PEN_ERASER; b.hard = 1.0; b.flow = 1.0; b.jitter = 0.0; if b.tip > 1 { b.tip = 1 }; if b.size < 3.0 { b.tip = 1 } }
+    else { b.tip = if a.pen < 8 { a.pen.to_u8() } else { 0 }; b.erase = a.pen == PEN_RUB }
+    b
+}
+/// Where a new layer goes: over the one that is picked.
+pub fn App.above(a: App) -> u64 { if a.s.find(a.layer) is .Some(i) { i + 1 } else { a.s.layers.len() } }
+/// The layer that paint goes to. If the one that is picked can't take any, a new one is put above it, and `held` keeps the stack from before.
+pub fn App.canvas(mut a: App) -> u64 {
+    a.held = []
+    if a.s.find(a.layer) is .Some(i) { if a.s.layers[i].kind == PAINT || a.on_mask { return i } }
+    let at: u64 = a.above()
+    a.held = [a.s.head()]
+    let i: u64 = a.s.add(Layer { name: a.layer_name("Paint"), kind: PAINT }, at)
+    a.layer = a.s.layers[i].id
+    a.new_layers = true
+    i
+}
+pub fn App.layer_name(a: App, name: str) -> str {
+    let s: str = name.clone()
+    for n in 2..1000u64 { let taken: bool = false; for l in a.s.layers { if l.name == s { taken = true } }; if !taken { break }; s = "$name $n" }
+    s
+}
+priv fn pen_picks(mode: u64, pen: u64) -> bool { (mode == TEXTURE && pen == PEN_PICK) || (mode == PAINTING && pen == PEN_TAKE) }
+priv fn pen_pours(mode: u64, pen: u64) -> bool { (mode == TEXTURE && pen == PEN_FILL) || (mode == PAINTING && pen == PEN_POUR) }
+
+// ---------- On the shape ----------
+
+pub fn App.paint_hover(mut a: App, i: u64, at: V2) {
+    a.near_hit = []
+    if a.pick(i, at) is .Some(h) { a.near_hit = [h] }
+    if a.mode == TEXTURE && a.pen == PEN_PLACES { return }
+    a.u.cursor = if a.near_hit.len() > 0 { CURSOR_CROSS } else { CURSOR_ARROW }
+}
+pub fn App.paint_press(mut a: App, i: u64, at: V2, mods: u32) {
+    if a.mode == TEXTURE && a.pen == PEN_PLACES { let t: u64 = a.tool; a.tool = TOOL_SELECT; a.model_press(i, at, mods); a.tool = t; return }
+    let .Some(h) = a.pick(i, at) else { a.grip = Grip { what: if a.ports[i].side == 0 { DO_ORBIT } else { DO_PAN }, port: i, from: at }; return }
+    if pen_picks(a.mode, a.pen) || mods & MOD_CTRL != 0 { if a.dot_of(h) is .Some(k) { a.take(k) }; return }
+    if pen_pours(a.mode, a.pen) { let k: u64 = a.dot_of(h) ?? 0; a.pour(h.obj, h.face, k); return }
+    if a.m.objs[h.obj].locked { return }
+    let l: u64 = a.canvas()
+    a.s.stroke_begin(l, a.brush_now(), a.m)
+    a.grip = Grip { what: DO_STROKE, port: i, from: at, hit: [h] }
+    let (p, n): (V3, V3) = a.real(h)
+    a.s.dab(a.m, h.obj, p, n)
+}
+/// Where a hit on the mirrored half lies on the real one.
+pub fn App.real(a: App, h: Hit) -> (V3, V3) {
+    if !h.other { return (h.p, h.n) }
+    let k: u64 = std.num.clamp(a.m.objs[h.obj].mirror, 1, 3).to_u64() - 1
+    (h.p.with(k, 2.0 * a.m.objs[h.obj].pivot.at(k) - h.p.at(k)), h.n.with(k, -h.n.at(k)))
+}
+pub fn App.stroke_on(mut a: App, i: u64) {
+    if a.grip.hit.len() == 0 { return }
+    for k in 0..a.u.trail.len() {
+        let to: V2 = a.u.trail[k]
+        let from: V2 = a.grip.from
+        // Long jumps are walked, so that a quick stroke follows the shape.
+        let steps: u64 = std.num.min((to.sub(from).len() / 12.0).to_u64() + 1, 64)
+        for j in 1..=steps {
+            let at: V2 = from.lerp(to, j.to_f32() / steps.to_f32())
+            let last: Option<Hit> = if a.grip.hit.len() > 0 { .Some(a.grip.hit[0]) } else { .None }
+            if a.pick(i, at) is .Some(h) {
+                if a.m.objs[h.obj].locked { a.grip.hit = []; continue }
+                let (p, n): (V3, V3) = a.real(h)
+                if last is .Some(q) && q.obj == h.obj && q.other == h.other && q.t > 0.0 { let (p0, n0): (V3, V3) = a.real(q); a.s.line_dabs(a.m, h.obj, p0, n0, p, n) } else { a.s.dab(a.m, h.obj, p, n) }
+                a.grip.hit = [h]
+                a.near_hit = [h]
+            } else if a.grip.hit.len() > 0 { a.grip.hit[0].t = 0.0 }
+        }
+        a.grip.from = to
+    }
+}
+pub fn App.stroke_off(mut a: App) {
+    let p: Patch = a.s.stroke_end()
+    if p.none() {
+        if a.held.len() > 0 { let h: Head = a.held.pop() catch { _ => return }; a.s.swap_head(mut h); a.s.touch_all(); a.fix() }
+        return
+    }
+    let st: Step = Step { name: "Paint", patch: [p] }
+    if a.held.len() > 0 { let h: Head = a.held.pop() catch { _ => return }; st.head.push(h) }
+    a.new_layers = true
+    a.did(st)
+}
+/// The dot of the texture at a hit.
+pub fn App.dot_of(a: App, h: Hit) -> Option<u64> {
+    let (p, _): (V3, V3) = a.real(h)
+    let (x, y): (u64, u64) = a.s.chart.of(h.obj, h.face)
+    for t in x..y {
+        let q: Tri = a.s.chart.tris[t]
+        let (e1, e2, r): (V3, V3, V3) = (q.p[1].sub(q.p[0]), q.p[2].sub(q.p[0]), p.sub(q.p[0]))
+        let (d00, d01, d11, d20, d21): (f32, f32, f32, f32, f32) = (e1.dot(e1), e1.dot(e2), e2.dot(e2), r.dot(e1), r.dot(e2))
+        let den: f32 = d00 * d11 - d01 * d01
+        if std.f32.abs(den) < 1e-18 { continue }
+        let v: f32 = (d11 * d20 - d01 * d21) / den
+        let w: f32 = (d00 * d21 - d01 * d20) / den
+        if v < -0.01 || w < -0.01 || v + w > 1.01 { continue }
+        let uv: V2 = q.uv[0].add(q.uv[1].sub(q.uv[0]).scale(v)).add(q.uv[2].sub(q.uv[0]).scale(w))
+        return .Some(a.dot_at(uv))
+    }
+    .None
+}
+pub fn App.dot_at(a: App, uv: V2) -> u64 { let s: f32 = a.s.side.to_f32(); let k: f32 = s - 1.0; let x: u64 = std.f32.clamp(uv.x * s, 0.0, k).to_u64(); let y: u64 = std.f32.clamp(uv.y * s, 0.0, k).to_u64(); y * a.s.side.to_u64() + x }
+/// Picks up what is there.
+pub fn App.take(mut a: App, k: u64) {
+    let on: u32 = a.brush.stuff.on
+    let st: Stuff = a.s.look_at(k)
+    st.on = on
+    // Only what the brush puts down is taken over.
+    let b: Stuff = a.brush.stuff
+    if on & 1 != 0 || a.mode == TEXTURE { b.color = st.color; a.u.used_color(st.color) }
+    if on & 2 != 0 { b.rough = st.rough }
+    if on & 4 != 0 { b.metal = st.metal }
+    if on & 8 != 0 { b.spec = st.spec }
+    if on & 16 != 0 { b.bump = st.bump }
+    if on & 32 != 0 { b.nx = st.nx; b.ny = st.ny }
+    if on & 64 != 0 { b.glow = st.glow }
+    if on & 256 != 0 { b.clear = st.clear }
+    a.brush.stuff = b
+    if a.mode == TEXTURE { a.pen = PEN_PENCIL } else { a.pen = 0 }
+}
+pub fn App.pour(mut a: App, obj: u64, face: u64, k: u64) {
+    let l: u64 = a.canvas()
+    let what: u8 = a.bucket.to_u8()
+    let side: u64 = a.s.side.to_u64()
+    let b: Brush = a.brush_now()
+    b.erase = false
+    let p: Patch = a.s.bucket(l, b, what, a.m, obj, face, (k % side).to_u32(), (k / side).to_u32())
+    if p.none() { if a.held.len() > 0 { let h: Head = a.held.pop() catch { _ => return }; a.s.swap_head(mut h); a.s.touch_all(); a.fix() }; return }
+    let st: Step = Step { name: "Fill", patch: [p] }
+    if a.held.len() > 0 { let h: Head = a.held.pop() catch { _ => return }; st.head.push(h) }
+    a.new_layers = true
+    a.did(st)
+}
+/// The delete key: takes the paint off the faces that are picked, on the layer at hand.
+pub fn App.erase_picked(mut a: App) {
+    if a.kind != FACES || !a.any_picked() { return }
+    let .Some(l) = a.s.find(a.layer) else { return }
+    let b: Brush = a.brush_now()
+    b.erase = true
+    b.flow = 1.0
+    b.stuff.on = 511
+    let p: Patch = a.s.bucket(l, b, 5, a.m, 0, 0, 0, 0)
+    if !p.none() { a.new_layers = true; a.did(Step { name: "Erase", patch: [p] }) }
+}
+pub fn App.brush_lines(mut a: App, i: u64) {
+    if a.mode == TEXTURE && a.pen == PEN_PLACES || a.brush.only || (pen_pours(a.mode, a.pen) && a.bucket == 5) {
+        for n in 0..a.m.objs.len() { for f in 0..a.m.objs[n].f.len() { if a.m.objs[n].f[f].sel { let z: u64 = a.m.objs[n].f[f].c.len(); for j in 0..z { let (p, q): (V3, V3) = (a.m.objs[n].pos(a.m.objs[n].f[f].c[j].v), a.m.objs[n].pos(a.m.objs[n].f[f].c[(j + 1) % z].v)); a.line(p, q, 2.0, 1.0, 0xff8a28ff) } } } }
+    }
+    if a.near_hit.len() == 0 || a.port != i || (a.grip.what != 0 && a.grip.what != DO_STROKE) || a.dots <= 0.0 { return }
+    if a.mode == TEXTURE && a.pen == PEN_PLACES || pen_picks(a.mode, a.pen) || pen_pours(a.mode, a.pen) { return }
+    let h: Hit = a.near_hit[0]
+    let r: f32 = std.f32.max(a.brush.size * 0.5 / a.dots, a.ports[i].grain(h.p) * 2.0)
+    let x: V3 = h.n.side()
+    let y: V3 = h.n.cross(x)
+    let up: V3 = h.p.along(h.n, r * 0.02)
+    let square: bool = a.brush_now().tip == 1
+    let n: u64 = if square { 4 } else { 40 }
+    for k in 0..n {
+        let (t, u): (f32, f32) = ((k.to_f32() + (if square { 0.5 } else { 0.0 })) / n.to_f32() * std.f32.TAU, ((k + 1).to_f32() + (if square { 0.5 } else { 0.0 })) / n.to_f32() * std.f32.TAU)
+        let w: f32 = if square { r * 1.414 } else { r }
+        let (p, q): (V3, V3) = (up.along(x, std.f32.cos(t) * w).along(y, std.f32.sin(t) * w), up.along(x, std.f32.cos(u) * w).along(y, std.f32.sin(u) * w))
+        a.line(p, q, 3.0, 2.0, 0x00000070)
+        a.line(p, q, 1.5, 2.0, 0xffffffe0)
+    }
+}
+
+// ---------- On the flat texture ----------
+
+pub fn App.flat_spot(a: App, uv: V2) -> V2 { let k: f32 = a.flat.zoom * a.s.side.to_f32(); v2(a.flat.r.x + a.flat.r.w * 0.5 + (uv.x - a.flat.at.x) * k, a.flat.r.y + a.flat.r.h * 0.5 + (uv.y - a.flat.at.y) * k) }
+pub fn App.flat_uv(a: App, p: V2) -> V2 { let k: f32 = std.f32.max(a.flat.zoom * a.s.side.to_f32(), 1e-6); v2((p.x - a.flat.r.x - a.flat.r.w * 0.5) / k + a.flat.at.x, (p.y - a.flat.r.y - a.flat.r.h * 0.5) / k + a.flat.at.y) }
+/// The face at a place on the texture.
+pub fn App.flat_face(a: App, uv: V2) -> Option<(u64, u64)> {
+    if uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0 { return .None }
+    let k: u64 = a.dot_at(uv)
+    if k >= a.s.chart.face.len() || a.s.chart.face[k] == 0 { return .None }
+    let t: Tri = a.s.chart.tris[a.s.chart.face[k].to_u64() - 1]
+    .Some((t.obj.to_u64(), t.face.to_u64()))
+}
+pub fn App.flat_view(mut a: App, r: Rect) {
+    a.flat.r = r
+    let side: f32 = a.s.side.to_f32()
+    if a.flat.zoom <= 0.0 { a.flat.zoom = std.f32.max(std.f32.min(r.w, r.h) * 0.92 / side, 0.05) }
+    a.u.fill(r, a.u.t.screen)
+    a.u.clip_to(r)
+    a.u.at(rect(r.x + 8.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_HOME, "Whole texture", kind: 3) { a.flat.zoom = std.f32.min(r.w, r.h) * 0.92 / side; a.flat.at = v2(0.5, 0.5) }
+    a.u.at(rect(r.x + 38.0, r.y + 8.0, 28.0, 28.0)); if a.u.icon_button(ICON_MIRROR, "Swap texture and model", kind: 3, keys: "N") { a.swapped = !a.swapped }
+    let act: Act = a.u.area("flat", r)
+    let at: V2 = a.u.pointer.pos
+    if act.over && a.u.pointer.wheel.y != 0.0 {
+        let was: V2 = a.flat_uv(at)
+        a.flat.zoom = std.f32.clamp(a.flat.zoom * std.f32.exp(-std.f32.clamp(a.u.pointer.wheel.y, -400.0, 400.0) * 0.0015), 0.05, 200.0)
+        a.flat.at = a.flat.at.add(was.sub(a.flat_uv(at)))
+    }
+    let (p0, p1): (V2, V2) = (a.flat_spot(v2(0.0, 0.0)), a.flat_spot(v2(1.0, 1.0)))
+    let box: Rect = rect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y)
+    let (id, ch): (u32, u32) = match a.show { 2 => (3, 0), 3 => (4, 2), 4 => (4, 3), 5 => (5, 4), 6 => (7, 1), 7 => (4, 1), 8 => (6, 0), _ => (2, 0) }
+    a.u.image(box, id, channel: ch, check: true, smooth: a.flat.zoom < 1.0, opaque: a.stand.k.alpha == 0)
+    a.u.polyline([p0, v2(p1.x, p0.y), p1, v2(p0.x, p1.y)], 1.0, 0xffffff60, true)
+    if a.flat.zoom >= 12.0 {
+        let (u0, u1): (V2, V2) = (a.flat_uv(v2(r.x, r.y)), a.flat_uv(v2(r.x + r.w, r.y + r.h)))
+        let (x0, x1): (i32, i32) = (std.f32.clamp(u0.x * side, 0.0, side).to_i32(), std.f32.clamp(u1.x * side + 1.0, 0.0, side).to_i32())
+        let (y0, y1): (i32, i32) = (std.f32.clamp(u0.y * side, 0.0, side).to_i32(), std.f32.clamp(u1.y * side + 1.0, 0.0, side).to_i32())
+        for x in x0..x1 { let q: V2 = a.flat_spot(v2(x.to_f32() / side, 0.0)); a.u.line(v2(q.x, std.f32.max(p0.y, r.y)), v2(q.x, std.f32.min(p1.y, r.y + r.h)), 1.0, 0x00000030) }
+        for y in y0..y1 { let q: V2 = a.flat_spot(v2(0.0, y.to_f32() / side)); a.u.line(v2(std.f32.max(p0.x, r.x), q.y), v2(std.f32.min(p1.x, r.x + r.w), q.y), 1.0, 0x00000030) }
+    }
+    a.flat_lines(r)
+    a.flat_mouse(act, at)
+    a.u.unclip()
+}
+pub fn App.flat_lines(mut a: App, r: Rect) {
+    let n: u64 = 0
+    let strong: bool = a.pen == PEN_PLACES
+    for pass in 0..2u64 { for o in 0..a.m.objs.len() {
+        if a.m.objs[o].hidden { continue }
+        for f in 0..a.m.objs[o].f.len() {
+            let on: bool = strong && a.m.objs[o].f[f].sel
+            if on != (pass == 1) || !a.m.objs[o].f[f].mapped { continue }
+            let p: Vec<V2> = []
+            let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1e9, 1e9, -1e9, -1e9)
+            for c in a.m.objs[o].f[f].c { let q: V2 = a.flat_spot(c.uv); p.push(q); x0 = std.f32.min(x0, q.x); y0 = std.f32.min(y0, q.y); x1 = std.f32.max(x1, q.x); y1 = std.f32.max(y1, q.y) }
+            if x1 < r.x || y1 < r.y || x0 > r.x + r.w || y0 > r.y + r.h { continue }
+            n += p.len()
+            if n > 12000 { return }
+            if on { a.u.polyline(p, 2.0, 0xff8a28ff, true) } else { a.u.polyline(p, 2.5, if strong { 0x00000060 } else { 0x00000028 }, true); a.u.polyline(p, 1.0, if strong { 0xffffffd0 } else { 0xffffff70 }, true) }
+        }
+    } }
+}
+pub fn App.flat_mouse(mut a: App, act: Act, at: V2) {
+    let side: f32 = a.s.side.to_f32()
+    let uv: V2 = a.flat_uv(at)
+    let mods: u32 = a.u.pointer.mods
+    if a.pen == PEN_WORDS && act.over && !act.held { a.words_ahead(uv.scale(side)) }
+    if act.begin && a.grip.what == 0 {
+        let b: u32 = a.u.pointer.pressed
+        if b == 2 || b == 4 || a.u.holding(KEY_SPACE) { a.grip = Grip { what: DO_PAN, port: 9, from: at } }
+        else if a.pen == PEN_PLACES {
+            let add: bool = mods & (MOD_SHIFT | MOD_CTRL) != 0
+            if a.flat_face(uv) is .Some(q) {
+                let had: bool = a.m.objs[q.0].f[q.1].sel
+                if a.u.pointer.double { if !add { a.pick_none() }; for f in a.m.island_faces(q.0, q.1) { a.m.objs[q.0].f[f].sel = true } }
+                else if add { a.m.objs[q.0].f[q.1].sel = !had }
+                else if !had { a.pick_none(); a.m.objs[q.0].f[q.1].sel = true }
+                a.active = q.0
+                a.grip = Grip { what: DO_PLACES, port: 9, from: at, shape: [a.m.clone()] }
+            } else { a.grip = Grip { what: DO_BOX, port: 9, from: at } }
+        }
+        else if a.pen == PEN_PICK || mods & MOD_CTRL != 0 { a.take(a.dot_at(uv)) }
+        else if a.pen == PEN_FILL { let (o, f): (u64, u64) = a.flat_face(uv) ?? (std.u64.MAX, 0); if o != std.u64.MAX || a.bucket >= 3 { let k: u64 = a.dot_at(uv); a.pour(if o == std.u64.MAX { 0 } else { o }, f, k) } }
+        else {
+            let l: u64 = a.canvas()
+            a.s.stroke_begin(l, a.brush_now(), a.m)
+            a.grip = Grip { what: DO_DRAW, port: 9, from: at, at: v3(uv.x * side, uv.y * side, 0.0) }
+            if a.pen == PEN_PENCIL || a.pen == PEN_ERASER { a.s.dot_dab(uv.x * side, uv.y * side) }
+        }
+    }
+    if a.grip.what != 0 && a.grip.port == 9 {
+        if at.sub(a.grip.from).len() > 3.0 { a.grip.moved = true }
+        if act.held {
+            if a.grip.what == DO_PAN { a.flat.at = a.flat.at.sub(a.u.pointer.delta.scale(1.0 / std.f32.max(a.flat.zoom * side, 1e-6))); a.u.cursor = CURSOR_MOVE }
+            else if a.grip.what == DO_PLACES && a.grip.moved && a.grip.shape.len() > 0 {
+                let d: V2 = at.sub(a.grip.from).scale(1.0 / (a.flat.zoom * side))
+                if mods & MOD_CTRL == 0 { d = v2(std.f32.round(d.x * side) / side, std.f32.round(d.y * side) / side) }
+                a.m = a.grip.shape[0].clone()
+                for o in mut a.m.objs { o.uv_move(d) }
+                a.new_shape = true
+            }
+            else if a.grip.what == DO_DRAW && (a.pen == PEN_PENCIL || a.pen == PEN_ERASER) { for q in a.u.trail.clone() { let k: V2 = a.flat_uv(q).scale(side); let g: V3 = a.grip.at; a.s.dot_line(g.x, g.y, k.x, k.y); a.grip.at = v3(k.x, k.y, 0.0) } }
+            else if a.grip.what == DO_DRAW { a.draw_ahead(uv.scale(side)) }
+            else if a.grip.what == DO_BOX && a.grip.moved {
+                let p: V2 = a.grip.from
+                a.u.polyline([p, v2(at.x, p.y), at, v2(p.x, at.y)], 1.0, 0xffffffb0, true)
+            }
+        }
+        if act.end || (a.u.pointer.released != 0 && !act.held) {
+            let what: u8 = a.grip.what
+            if what == DO_DRAW {
+                let g: V3 = a.grip.at
+                let k: V2 = uv.scale(side)
+                if a.pen == PEN_WORDS { let (x, y): (i64, i64) = a.words_at(k); a.s.dot_words(x, y, a.words, a.words_size.to_u32(), a.words_turn.to_u32()) } else if a.pen == PEN_LINE { a.s.dot_line(g.x, g.y, k.x, k.y) } else if a.pen == PEN_RECT { a.s.dot_rect(g.x, g.y, k.x, k.y, a.filled) } else if a.pen == PEN_ELLIPSE { a.s.dot_ellipse(g.x, g.y, k.x, k.y, a.filled) }
+                a.stroke_off()
+            } else if what == DO_PLACES {
+                a.places_off()
+            } else if what == DO_BOX {
+                if mods & (MOD_SHIFT | MOD_CTRL) == 0 { a.pick_none() }
+                if a.grip.moved {
+                    let (p, q): (V2, V2) = (a.flat_uv(a.grip.from), uv)
+                    let (x0, x1): (f32, f32) = (std.f32.min(p.x, q.x), std.f32.max(p.x, q.x))
+                    let (y0, y1): (f32, f32) = (std.f32.min(p.y, q.y), std.f32.max(p.y, q.y))
+                    for o in mut a.m.objs { if o.hidden || o.locked { continue }; for f in mut o.f { let s: V2 = V2 {}; for c in f.c { s = s.add(c.uv) }; s = s.scale(1.0 / std.num.max(f.c.len(), 1).to_f32()); if s.x > x0 && s.x < x1 && s.y > y0 && s.y < y1 && f.mapped { f.sel = true } } }
+                }
+            }
+            a.grip = Grip {}
+        }
+    } else if act.over && a.pen != PEN_PLACES {
+        a.u.cursor = CURSOR_CROSS
+        if a.pen != PEN_PICK && a.pen != PEN_FILL {
+            // The dots that would be painted.
+            let n: f32 = std.f32.max(std.f32.round(a.brush.size), 1.0)
+            let k: V2 = uv.scale(side)
+            let c: V2 = if n.to_u32() % 2 == 1 { v2(std.f32.floor(k.x) + 0.5, std.f32.floor(k.y) + 0.5) } else { v2(std.f32.round(k.x), std.f32.round(k.y)) }
+            let (p, q): (V2, V2) = (a.flat_spot(v2(c.x - n * 0.5, c.y - n * 0.5).scale(1.0 / side)), a.flat_spot(v2(c.x + n * 0.5, c.y + n * 0.5).scale(1.0 / side)))
+            if a.brush_now().tip == 1 { a.u.polyline([p, v2(q.x, p.y), q, v2(p.x, q.y)], 2.5, 0x00000090, true); a.u.polyline([p, v2(q.x, p.y), q, v2(p.x, q.y)], 1.0, 0xffffffff, true) }
+            else { let m: V2 = p.lerp(q, 0.5); a.u.circle(m, (q.x - p.x) * 0.5, 2.5, 0x00000090); a.u.circle(m, (q.x - p.x) * 0.5, 1.0, 0xffffffff) }
+        }
+    }
+}
+/// Ends moving faces on the texture.
+pub fn App.places_off(mut a: App) {
+    let was: Model = a.grip.shape.pop() catch { _ => return }
+    if a.grip.moved { a.auto_places = false; a.did(Step { name: "Move on texture", shape: [was] }); a.s.fit(a.m); a.new_shape = true }
+}
+/// The top left dot of the text when its middle is at `k`.
+pub fn App.words_at(a: App, k: V2) -> (i64, i64) {
+    let (w, h, _): (u32, u32, Vec<bool>) = words_dots(a.words, a.words_turn.to_u32())
+    let s: f32 = std.f32.round(a.words_size)
+    ((k.x - w.to_f32() * s * 0.5).round().to_i64(), (k.y - h.to_f32() * s * 0.5).round().to_i64())
+}
+/// The text where it would land.
+pub fn App.words_ahead(mut a: App, k: V2) {
+    let (x, y): (i64, i64) = a.words_at(k)
+    let (w, h, on): (u32, u32, Vec<bool>) = words_dots(a.words, a.words_turn.to_u32())
+    let (s, side): (f32, f32) = (std.f32.round(a.words_size), a.s.side.to_f32())
+    let z: f32 = s * a.flat.zoom
+    for j in 0..h { for i in 0..w { if on[(j * w + i).to_u64()] { let p: V2 = a.flat_spot(v2((x.to_f32() + i.to_f32() * s) / side, (y.to_f32() + j.to_f32() * s) / side)); a.u.fill(rect(p.x, p.y, z, z), solid(a.brush.stuff.color)) } } }
+}
+/// The line, rectangle or ellipse that is being drawn.
+pub fn App.draw_ahead(mut a: App, k: V2) {
+    let s: f32 = 1.0 / a.s.side.to_f32()
+    let g: V3 = a.grip.at
+    let (p, q): (V2, V2) = (a.flat_spot(v2(g.x, g.y).scale(s)), a.flat_spot(k.scale(s)))
+    let w: f32 = std.f32.max(a.brush.size * a.flat.zoom, 1.5)
+    let c: u32 = solid(a.brush.stuff.color)
+    if a.pen == PEN_LINE { a.u.line(p, q, w, c) }
+    else if a.pen == PEN_WORDS { a.words_ahead(k) }
+    else if a.pen == PEN_RECT { if a.filled { a.u.fill(rect(std.f32.min(p.x, q.x), std.f32.min(p.y, q.y), std.f32.abs(q.x - p.x), std.f32.abs(q.y - p.y)), c) } else { a.u.polyline([p, v2(q.x, p.y), q, v2(p.x, q.y)], w, c, true) } }
+    else {
+        let (m, x, y): (V2, f32, f32) = (p.lerp(q, 0.5), (q.x - p.x) * 0.5, (q.y - p.y) * 0.5)
+        let e: Vec<V2> = []
+        for i in 0..48u64 { let (n, o): (f32, f32) = std.f32.sin_cos(i.to_f32() / 48.0 * std.f32.TAU); e.push(v2(m.x + o * x, m.y + n * y)) }
+        if a.filled { a.u.polygon(e, c) } else { a.u.polyline(e, w, c, true) }
+    }
+}
+/// Changes the places of the picked faces: 0 move, 1 turn, 2 flip sideways, 3 flip up and down, 4 smaller, 5 larger, 6 each face fills all, 7 seen from the camera, 8 on whole dots.
+pub fn App.places_step(mut a: App, name: str, what: u8, d: V2) {
+    let was: Model = a.m.clone()
+    let side: u32 = a.s.side
+    let (r, u, f): (V3, V3, V3) = a.ports[0].cam.basis()
+    let any: bool = false
+    for o in mut a.m.objs {
+        let n: V2 = V2 {}
+        let k: f32 = 0.0
+        let (lo, hi): (V3, V3) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
+        for q in 0..o.f.len() { if o.f[q].sel { for j in 0..o.f[q].c.len() { let c: Corner = o.f[q].c[j]; n = n.add(c.uv); k += 1.0; let p: V3 = o.pos(c.v); let s: V3 = v3(p.dot(r), -p.dot(u), 0.0); lo = lo.min(s); hi = hi.max(s) } } }
+        if k == 0.0 { continue }
+        any = true
+        n = n.scale(1.0 / k)
+        match what {
+            0 => o.uv_move(d), 1 => o.uv_turn(1, side), 2 => o.uv_flip(true), 3 => o.uv_flip(false), 4 => o.uv_scale(v2(0.5, 0.5), n), 5 => o.uv_scale(v2(2.0, 2.0), n), 6 => o.fit(),
+            7 => { let w: f32 = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 1e-6); o.project(r, u.scale(-1.0), r.scale(lo.x).add(u.scale(-lo.y)), 1.0 / w) }
+            _ => o.uv_snap(side),
+        }
+    }
+    if !any { return }
+    a.auto_places = false
+    a.did(Step { name: name.clone(), shape: [was] })
+    a.s.fit(a.m)
+    a.dots = a.m.density(side)
+    a.new_shape = true
+}
+
+// ---------- Panels ----------
+
+pub fn App.texture_panel(mut a: App) {
+    if a.pen == PEN_PLACES { a.places_panel() }
+    else {
+        if a.u.heading("Color") {
+            let pal: Vec<[u8; 3]> = a.colors()
+            if a.u.color_picker("color", mut a.brush.stuff.color, pal).live { a.brush.stuff.on |= 1 }
+            let k: u64 = a.palette
+            if a.u.dropdown("Palette", a.palette_items(false), mut k) { a.palette = k }
+        }
+        if a.pen == PEN_WORDS {
+            if a.u.heading("Text") {
+                let s: str = a.words.clone()
+                if a.u.text_field("", mut s, Field { live: true }) { a.words = s }
+                let _ = a.u.slider("Size", mut a.words_size, lo: 1.0, hi: 16.0, step: 1.0, reset: 1.0)
+                let _ = a.u.segments("Turn", ["0", "90", "180", "270"], mut a.words_turn)
+                a.symmetry()
+            }
+        } else if a.u.heading("Pencil") {
+            let _ = a.u.slider("Size", mut a.brush.size, lo: 1.0, hi: 64.0, step: 1.0, reset: 1.0, curve: 2.5, unit: " dots")
+            let k: u64 = if a.brush.tip == 1 { 1 } else { 0 }
+            if a.u.segments("Tip", ["Round", "Square"], mut k) { a.brush.tip = k.to_u8() }
+            if a.pen == PEN_RECT || a.pen == PEN_ELLIPSE { let _ = a.u.toggle("Filled", mut a.filled) }
+            if a.pen == PEN_FILL { let _ = a.u.choice("Fill", BUCKETS, mut a.bucket) }
+            a.symmetry()
+        }
+    }
+    a.layers_panel()
+    if a.u.heading("Texture") {
+        let sizes: [str; 7] = ["32", "64", "128", "256", "512", "1024", "2048"]
+        let k: u64 = 0
+        for i in 0..7u64 { if a.s.side == (32u32 << i.to_u32()) { k = i } }
+        if a.u.choice("Size", sizes, mut k) { a.resize(32u32 << std.num.min(k, 6).to_u32()) }
+        let on: bool = a.auto_places
+        if a.u.toggle("Lay out by itself", mut on) { a.auto_places = on; if on { a.old_places = true } }
+        if a.u.button("Lay out again", icon: ICON_RESET) { a.repack(true); a.auto_places = true }
+        a.u.label("${ui_number(a.dots, 0, "")} dots per meter", color: a.u.t.dim, size: 12.0)
+    }
+}
+const BUCKETS: [str; 6] = ["Face", "Joined faces", "Object", "Same color", "Everything", "Selected faces"]
+pub fn App.places_panel(mut a: App) {
+    if !a.u.heading("Places") { return }
+    let names: [str; 9] = ["Turn", "Flip sideways", "Flip over", "Half size", "Double size", "Fill texture", "From the view", "Whole dots", "Joined faces"]
+    let icons: [u32; 9] = [ICON_ROTATE, ICON_MIRROR, ICON_FLIP, ICON_MINUS, ICON_PLUS, ICON_FILL, ICON_CAMERA, ICON_GRID, ICON_LINK]
+    let any: bool = a.kind == FACES && a.any_picked()
+    let i: u64 = 0
+    while i < 9 {
+        a.u.split(2, 26.0)
+        for k in i..i + 2 {
+            if k >= 9 { a.u.place.clear(); break }
+            if a.u.button(names[k], icon: icons[k], off: !any) {
+                if k == 8 { let all: Vec<(u64, u64)> = []; for o in 0..a.m.objs.len() { for f in 0..a.m.objs[o].f.len() { if a.m.objs[o].f[f].sel { for q in a.m.island_faces(o, f) { all.push((o, q)) } } } }; for q in all { a.m.objs[q.0].f[q.1].sel = true } }
+                else { a.places_step(names[k], k.to_u8() + 1, V2 {}) }
+            }
+        }
+        i += 2
+    }
+    if any { a.detail_row() }
+}
+pub fn App.symmetry(mut a: App) {
+    let k: u64 = a.brush.mirror.to_u64()
+    if a.u.choice("Symmetry", ["None", "X", "Y", "Z"], mut k) { a.brush.mirror = k.to_u8() }
+    let _ = a.u.toggle("Only selected faces", mut a.brush.only)
+}
+/// The colors of the palette at hand.
+pub fn App.colors(a: App) -> Vec<[u8; 3]> {
+    let n: u64 = palette_count() - 2
+    let p: Palette = if a.palette < n { palette_at(a.palette + 2) } else if a.palette - n < a.s.own.len() { let k: u64 = a.palette - n; Palette { name: "", c: a.s.own[k].c.clone() } } else { palette_at(3) }
+    if p.c.len() > 96 { p.c.truncate(96) }
+    p.c
+}
+/// `all`: with "None" first and the two computed ones, for the pixelizer.
+pub fn App.palette_items(a: App, all: bool) -> Vec<Item> {
+    let v: Vec<Item> = []
+    if all { v.push(Item { name: "None" }) }
+    let n: u64 = palette_count()
+    for i in (if all { 0u64 } else { 2 })..n + a.s.own.len() {
+        let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 8.0)
+        v.push(Item { name: if i < n { palette_name(i) } else { a.s.own[i - n].name.clone() }, image: if i < 128 { 23 } else { 0 }, u0: x, v0: y, u1: x + 1.0 / 16.0, v1: y + 0.125, line: i == n })
+    }
+    v
+}
+
+pub fn App.paint_panel(mut a: App) {
+    if a.u.heading("Material") {
+        a.ready_button("brush", 0)
+        let pal: Vec<[u8; 3]> = a.colors()
+        let _ = stuff_rows(mut a.u, mut a.brush.stuff, pal)
+    }
+    if a.u.heading("Brush") {
+        if a.pen == PEN_POUR { let _ = a.u.choice("Fill", BUCKETS, mut a.bucket) }
+        let _ = a.u.slider("Size", mut a.brush.size, lo: 1.0, hi: 256.0, step: 1.0, reset: 12.0, curve: 2.5, unit: " dots")
+        let _ = a.u.slider("Hardness", mut a.brush.hard, reset: 1.0, mul: 100.0, unit: "%")
+        let _ = a.u.slider("Strength", mut a.brush.flow, reset: 1.0, mul: 100.0, unit: "%")
+        let _ = a.u.slider("Spacing", mut a.brush.gap, lo: 0.02, hi: 2.0, reset: 0.15, mul: 100.0, unit: "%", curve: 2.0)
+        let _ = a.u.slider("Scatter", mut a.brush.jitter, reset: 0.0, mul: 100.0, unit: "%")
+        if a.pen == 5 || a.pen == 1 { let t: f32 = a.brush.turn * 180.0 / std.f32.PI; if a.u.slider("Turn", mut t, lo: -180.0, hi: 180.0, reset: 0.0, step: 1.0, unit: "°").live { a.brush.turn = t * std.f32.PI / 180.0 } }
+        if a.pen == 5 { let k: u32 = a.brush.picture; if a.picture_choice("Stamp", mut k, FOR_STAMP) { a.brush.picture = k } }
+        a.symmetry()
+    }
+    a.layers_panel()
+}
+/// Which of the project's pictures, or a new one.
+pub fn App.picture_choice(mut a: App, name: str, mut id: u32, about: u32) -> bool {
+    let v: Vec<Item> = []
+    let at: u64 = a.s.pictures.len()
+    for i in 0..a.s.pictures.len() { if a.s.pictures[i].id == id { at = i }; let (x, y): (f32, f32) = ((i % 8).to_f32() / 8.0, (i / 8).to_f32() / 8.0); v.push(Item { name: a.s.pictures[i].name.clone(), image: if i < 64 { 24 } else { 0 }, u0: x, v0: y, u1: x + 0.125, v1: y + 0.125 }) }
+    v.push(Item { name: "Add picture…", icon: ICON_PLUS, line: true })
+    if a.u.dropdown(name, v, mut at) { if at >= a.s.pictures.len() { a.errands.push(Errand { kind: 2, about, name: PICTURES.clone() }); return false }; id = a.s.pictures[at].id; return true }
+    false
+}
+/// Opens the ready-made materials. `to`: 0 the brush, 1 and 2 the fill's materials, 3 a new fill.
+pub fn App.ready_button(mut a: App, id: str, to: u8) {
+    let name: str = "ready $id"
+    if a.u.button(["Materials…", "Materials…", "Materials…", "Material…"][std.num.min(to.to_u64(), 3)], icon: ICON_SPHERE) { a.u.open_popup(name, a.u.last_place()) }
+    if a.u.popup(name, 446.0, 520.0, true) is .Some(r) {
+        a.u.column(r, name: name.clone(), pad: 10.0)
+        let t: Vec<Tile> = []
+        for i in 0..stuff_count() { t.push(ready_tile(i)) }
+        if a.u.tiles("tiles", t, NO_TILE, 78.0) is .Some(i) {
+            let k: Ready = stuff_at(i)
+            if to == 0 { a.brush.stuff = k.a; a.u.used_color(k.a.color) }
+            else if to == 3 { a.add_layer(k.layer()) }
+            else if a.s.find(a.layer) is .Some(l) {
+                let was: Head = a.s.head()
+                if to == 1 { let q: Layer = a.s.layers[l].settings(); q.a = k.a; q.b = k.b; q.pattern = k.pattern; q.scale = k.scale; q.relief = k.relief; q.balance = k.balance; q.crisp = k.crisp; put_settings(mut a.s.layers[l], move q) } else { a.s.layers[l].b = k.a }
+                a.did_layers("Material", was)
+            }
+            a.u.close_popup(name)
+        }
+        let _ = a.u.end_column()
+        a.u.end_popup(name)
+    }
+}
+const NO_TILE: u64 = 0xffffffff
+fn ready_tile(i: u64) -> Tile { let (x, y): (f32, f32) = ((i % 8).to_f32() / 8.0, (i / 8).to_f32() / 8.0); Tile { name: stuff_at(i).name, image: 20, u0: x, v0: y, u1: x + 0.125, v1: y + 0.125 } }
+
+/// One row for each map: whether it is put down, and what.
+fn stuff_rows(mut u: Ui, mut s: Stuff, pal: [[u8; 3]]) -> Change {
+    let c: Change = Change {}
+    let names: [str; 9] = ["Color", "Roughness", "Metal", "Specular", "Height", "Normal", "Glow", "Shade", "Opacity"]
+    for k in [COLOR, ROUGH, METAL, SPEC, BUMP, NORMAL, GLOW, CLEAR, SHADE] {
+        let bit: u32 = 1u32 << k.to_u32()
+        let on: bool = s.on & bit != 0
+        let r: Rect = u.row(if k == NORMAL && on { 84.0 } else { 24.0 })
+        u.push_id(k)
+        u.at(rect(r.x, r.y, 20.0, 24.0))
+        if u.checkbox("", mut on) { s.on ^= bit; c = c.or(DONE) }
+        u.at(rect(r.x + 24.0, r.y, r.w - 24.0, r.h))
+        let was: Change = c
+        match k {
+            0 => { c = c.or(u.swatch(names[k], mut s.color, pal)) }
+            6 => { c = c.or(u.swatch(names[k], mut s.glow, pal)) }
+            5 => {
+                if on {
+                    let d: V3 = v3((s.nx.to_f32() - 128.0) / 127.0, (s.ny.to_f32() - 128.0) / 127.0, 0.0)
+                    d.z = std.f32.sqrt(std.f32.max(1.0 - d.x * d.x - d.y * d.y, 0.0))
+                    u.text(rect(r.x + 24.0, r.y, 80.0, 24.0), names[k])
+                    u.at(rect(r.x + r.w - 84.0, r.y, 84.0, 84.0))
+                    let e: Change = u.direction("normal", mut d, 82.0)
+                    if e.live { s.nx = (d.x * 127.0 + 128.5).to_u8(); s.ny = (d.y * 127.0 + 128.5).to_u8() }
+                    c = c.or(e)
+                } else { let _ = u.text(rect(r.x + 24.0, r.y, 80.0, 24.0), names[k], color: u.t.dim); u.place.clear() }
+            }
+            4 => { let v: f32 = (s.bump.to_f32() - 128.0) / 127.0; let e: Change = u.slider(names[k], mut v, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"); if e.live { s.bump = (std.f32.clamp(v, -1.0, 1.0) * 127.0 + 128.5).to_u8() }; c = c.or(e) }
+            _ => {
+                let b: u8 = match k { 1 => s.rough, 2 => s.metal, 3 => s.spec, 7 => s.shade, _ => s.clear }
+                let v: f32 = b.to_f32() / 255.0
+                let e: Change = u.slider(names[k], mut v, reset: match k { 1 => 0.7, 2 => 0.0, _ => 1.0 })
+                if e.live { let q: u8 = (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8(); match k { 1 => { s.rough = q }, 2 => { s.metal = q }, 3 => { s.spec = q }, 7 => { s.shade = q }, _ => { s.clear = q } } }
+                c = c.or(e)
+            }
+        }
+        // Changing a value turns its map on.
+        if c.live && !was.live && !on { s.on |= bit }
+        u.pop_id()
+    }
+    c
+}
+
+// ---------- Layers ----------
+
+/// Everything but the paint.
+fn put_settings(mut l: Layer, move q: Layer) {
+    q.planes = std.mem.take(mut l.planes)
+    q.mask = std.mem.replace(mut l.mask, Plane {})
+    l = q
+}
+pub fn App.add_layer(mut a: App, move l: Layer) {
+    let was: Head = a.s.head()
+    let at: u64 = a.above()
+    l.name = a.layer_name(l.name)
+    let some: bool = a.on_faces() && l.kind != PIXELIZE && l.kind != PAINT
+    let i: u64 = a.s.add(l, at)
+    a.layer = a.s.layers[i].id
+    a.on_mask = false
+    a.did_layers("Add layer", was)
+    if some { a.settle(); let p: Patch = a.mask_faces(i); let n: u64 = a.undo.len(); if !p.none() && n > 0 { a.undo[n - 1].patch.push(p) }; a.s.touch_all() }
+}
+/// Faces are picked and can be seen to be: what is added goes only there.
+pub fn App.on_faces(a: App) -> bool { a.kind == FACES && (a.mode == MODEL || (a.mode == TEXTURE && a.pen == PEN_PLACES) || (a.mode == PAINTING && a.brush.only)) && a.any_picked() }
+/// Hides a layer everywhere but on the picked faces.
+pub fn App.mask_faces(mut a: App, i: u64) -> Patch { a.s.bucket(i, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, a.m, 0, 0, 0, 0) }
+/// For each object whether a layer's mask shows it there. Without a mask on none.
+pub fn App.mask_on(a: App, i: u64) -> Vec<bool> {
+    let r: Vec<bool> = Vec.filled(a.m.objs.len(), false)
+    let m: view Vec<u8> = a.s.layers[i].mask.px
+    if m.len() != a.s.chart.face.len() { return r }
+    for d in 0..m.len() { if m[d] > 127 && a.s.chart.face[d] != 0 { let o: u64 = a.s.chart.tris[a.s.chart.face[d].to_u64() - 1].obj.to_u64(); if o < r.len() { r[o] = true } } }
+    r
+}
+/// Points a picture that goes straight through at the faces that are picked, and makes it as wide as they are.
+pub fn App.aim(a: App, mut p: Place) -> bool {
+    if a.kind != FACES { return false }
+    for o in a.m.objs {
+        if o.hidden || o.selected_verts(FACES).len() == 0 { continue }
+        let n: V3 = V3 {}
+        for f in 0..o.f.len() { if o.f[f].sel { n = n.add(o.area2(f)) } }
+        let (x, y, z): (f32, f32, f32) = (std.f32.abs(n.x), std.f32.abs(n.y), std.f32.abs(n.z))
+        p.axis = if y > x && y > z { 1 } else if x > z { 0 } else { 2 }
+        p.flip = n.at(p.axis.to_u64()) < 0.0
+        let k: V3 = axis(p.axis.to_u64())
+        let u: V3 = if p.axis == 1 { v3(0.0, 0.0, -1.0) } else { v3(0.0, 1.0, 0.0) }
+        let r: V3 = u.cross(k)
+        let (l, h): (V3, V3) = o.bounds()
+        let mid: V3 = l.lerp(h, 0.5)
+        let (lo, hi): (V2, V2) = (v2(1e30, 1e30), v2(-1e30, -1e30))
+        for v in o.selected_verts(FACES) { let q: V3 = o.pos(v).sub(mid); lo = v2(std.f32.min(lo.x, q.dot(r)), std.f32.min(lo.y, q.dot(u))); hi = v2(std.f32.max(hi.x, q.dot(r)), std.f32.max(hi.y, q.dot(u))) }
+        p.at = lo.lerp(hi, 0.5)
+        p.size = std.f32.max(hi.x - lo.x, 0.01)
+        return true
+    }
+    false
+}
+/// A photo on the faces that are picked, or on everything.
+pub fn App.add_picture(mut a: App, move p: Picture) {
+    let was: Head = a.s.head()
+    let some: bool = a.on_faces()
+    p.id = 1
+    for q in a.s.pictures { p.id = std.num.max(p.id, q.id + 1) }
+    let id: u32 = p.id
+    let (lo, hi): (V3, V3) = a.bounds(some)
+    let size: f32 = std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z))
+    let l: Layer = Layer { name: a.layer_name(p.name), kind: PICTURE, picture: id, a: Stuff { on: 1 }, place: Place { size: std.f32.max(size, 0.01), mode: if some { 3 } else { 0 } }, tune: Tune { size: 0, colors: 32, dither: 2, sharp: 0.25 } }
+    if l.place.mode == 3 { l.place.size = 1.0 }
+    a.s.pictures.push(p)
+    let at: u64 = a.above()
+    let i: u64 = a.s.add(l, at)
+    a.layer = a.s.layers[i].id
+    a.on_mask = false
+    a.settle()
+    let st: Step = Step { name: "Add picture" }
+    if some {
+        let q: Patch = a.mask_faces(i)
+        if !q.none() { st.patch.push(q) }
+    }
+    st.head.push(was)
+    a.did(st)
+    a.s.touch_all()
+    a.new_layers = true
+    a.thumbs = std.num.min(a.thumbs, THUMB_PICTURES)
+    if a.mode == MODEL || a.mode == PREVIEW { a.go(TEXTURE) }
+}
+
+pub fn App.layers_panel(mut a: App) {
+    if !a.u.heading("Layers") { return }
+    let n: u64 = a.s.layers.len()
+    if n > 0 {
+        let rows: Vec<ListRow> = []
+        for k in 0..n {
+            let i: u64 = n - 1 - k
+            let l: view Layer = a.s.layers[i]
+            let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 16.0)
+            rows.push(ListRow { name: l.name.clone(), image: if i < 256 && l.kind != PIXELIZE { 21 } else { 0 }, icon: [ICON_PAINT_LAYER, ICON_FILL_LAYER, ICON_PICTURE_LAYER, ICON_PIXEL_LAYER][std.num.min(l.kind.to_u64(), 3)], shown: l.on, sel: l.id == a.layer, extra: if l.mask.px.len() > 0 || l.auto.kind > 0 { ICON_MASK } else { 0 }, extra_on: a.on_mask && l.id == a.layer, u0: x, v0: y, u1: x + 1.0 / 16.0, v1: y + 1.0 / 16.0 })
+        }
+        let e: ListEvent = a.u.list("layers", rows, tall: 32.0)
+        if e.what != .None && e.i < n {
+            let i: u64 = n - 1 - e.i
+            match e.what {
+                .Select => { if a.layer != a.s.layers[i].id { a.on_mask = false }; a.layer = a.s.layers[i].id }
+                .Eye => { let was: Head = a.s.head(); a.s.layers[i].on = !a.s.layers[i].on; a.did_layers("Show layer", was) }
+                .Extra => { let same: bool = a.layer == a.s.layers[i].id; a.layer = a.s.layers[i].id; a.on_mask = !(same && a.on_mask) }
+                .Rename => { if e.name.trim().len() > 0 { let was: Head = a.s.head(); a.s.layers[i].name = e.name.trim(); a.did_layers("Rename layer", was) } }
+                .Move => { let was: Head = a.s.head(); let l: Layer = a.s.layers.remove(i) catch { _ => return }; a.s.layers.insert(n - 1 - std.num.min(e.to, n - 1), l) catch { _ => () }; a.did_layers("Move layer", was) }
+                _ => {}
+            }
+        }
+    }
+    a.u.split(3, 26.0)
+    if a.u.button("Paint", icon: ICON_PAINT_LAYER, tip: "Add paint layer") { a.add_layer(Layer { name: "Paint", kind: PAINT }) }
+    if a.u.button("Material", icon: ICON_FILL_LAYER, tip: "Add material layer") { a.u.open_popup("ready new", a.u.last_place()) }
+    if a.u.button("Picture", icon: ICON_PICTURE_LAYER, tip: "Add picture layer") { a.errands.push(Errand { kind: 2, about: FOR_PICTURE, name: PICTURES.clone() }) }
+    a.u.split(3, 26.0)
+    if a.u.button("Wear", icon: ICON_SPRAY, tip: "Add wear layer") { a.u.open_context("wear") }
+    if a.u.button("Pixelize", icon: ICON_PIXEL_LAYER, tip: "Add pixelize layer") { a.add_layer(Layer { name: "Pixelize", kind: PIXELIZE, tune: Tune { palette: 1, dither: 2, spread: 0.5 } }) }
+    let at: Option<u64> = a.s.find(a.layer)
+    let both: Rect = a.u.last_place()
+    let left: Rect = rect(both.x + both.w + 4.0, both.y, both.w, both.h)
+    a.u.at(left.split(2, 0, 4.0)); if a.u.icon_button(ICON_DUPLICATE, "Duplicate layer", off: at is .None) { if at is .Some(i) { let was: Head = a.s.head(); let k: u64 = a.s.double(i); a.layer = a.s.layers[k].id; a.s.layers[k].name = a.layer_name(a.s.layers[k].name); a.did_layers("Duplicate layer", was) } }
+    a.u.at(left.split(2, 1, 4.0)); if a.u.icon_button(ICON_DELETE, "Delete layer", off: at is .None) { a.delete_layer() }
+    let wear: Vec<Item> = []
+    for i in 0..wear_count() { wear.push(Item { name: wear_at(i).name }) }
+    if a.u.context_menu("wear", wear) is .Some(i) { a.add_layer(wear_at(i)) }
+    a.new_fill()
+    if a.s.find(a.layer) is .Some(i) { a.layer_panel(i) }
+}
+pub fn App.delete_layer(mut a: App) {
+    let .Some(i) = a.s.find(a.layer) else { return }
+    let was: Head = a.s.head()
+    a.s.remove(i, mut was)
+    a.on_mask = false
+    if a.s.layers.len() > 0 { a.layer = a.s.layers[std.num.min(i, a.s.layers.len() - 1)].id }
+    a.did_layers("Delete layer", was)
+}
+/// The materials that a new fill can be made of.
+pub fn App.new_fill(mut a: App) {
+    if a.u.popup("ready new", 446.0, 520.0, true) is .Some(r) {
+        a.u.column(r, name: "new fill", pad: 10.0)
+        let t: Vec<Tile> = []
+        for i in 0..stuff_count() { t.push(ready_tile(i)) }
+        if a.u.tiles("tiles", t, NO_TILE, 78.0) is .Some(i) { a.add_layer(stuff_at(i).layer()); a.u.close_popup("ready new") }
+        let _ = a.u.end_column()
+        a.u.end_popup("ready new")
+    }
+}
+pub fn App.layer_panel(mut a: App, i: u64) {
+    let l: Layer = a.s.layers[i].settings()
+    let c: Change = Change {}
+    let pal: Vec<[u8; 3]> = a.colors()
+    let wants: u8 = 0
+    let only: u64 = 0
+    if a.u.heading_as("Layer", l.name) {
+        let k: u64 = l.blend.to_u64()
+        if l.kind != PIXELIZE { if a.u.choice("Blend", blend_names(), mut k) { l.blend = k.to_u8(); c = c.or(DONE) } }
+        c = c.or(a.u.slider("Opacity", mut l.opacity, reset: 1.0, mul: 100.0, unit: "%"))
+    }
+    if a.u.heading("Mask", l.auto.kind > 0 || a.s.layers[i].mask.px.len() > 0) {
+        let has: bool = a.s.layers[i].mask.px.len() > 0
+        a.u.split(3, 26.0)
+        if a.u.button("Paint", icon: ICON_MASK, on: a.on_mask) { a.on_mask = !a.on_mask }
+        if a.u.button("Faces", icon: ICON_FACE, tip: "Show only on the selected faces", off: a.kind != FACES || !a.any_picked()) { wants = 7 }
+        if a.u.button("Objects", icon: ICON_OBJECT, tip: "Choose the objects it shows on", off: a.m.objs.len() == 0) { a.u.open_context("mask objects") }
+        let list: Vec<Item> = []
+        let seen: Vec<bool> = if a.u.context_open("mask objects") { a.mask_on(i) } else { Vec.filled(a.m.objs.len(), false) }
+        for o in 0..a.m.objs.len() { list.push(Item { name: a.m.objs[o].name.clone(), on: seen[o], off: a.m.objs[o].hidden || a.m.objs[o].locked }) }
+        if a.u.context_menu("mask objects", list) is .Some(o) { wants = 8; only = o }
+        a.u.split(4, 26.0)
+        if a.u.button("None", tip: "Remove mask", off: !has) { wants = 3 }
+        if a.u.button("Hide", tip: "Hide everything") { wants = 4 }
+        if a.u.button("Show", tip: "Show everything") { wants = 5 }
+        if a.u.button("Invert", off: !has) { wants = 6 }
+        let k: u64 = l.auto.kind.to_u64()
+        if a.u.choice("By itself", auto_names(), mut k) { l.auto.kind = k.to_u8(); c = c.or(DONE) }
+        if l.auto.kind > 0 {
+            c = c.or(a.u.slider("Amount", mut l.auto.amount, reset: 0.5, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Soft", mut l.auto.soft, reset: 0.1, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Broken up", mut l.auto.rough, reset: 0.4, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Grain", mut l.auto.scale, lo: 0.02, hi: 4.0, reset: 0.5, curve: 3.0, unit: " m"))
+            let q: u64 = l.auto.pattern.to_u64()
+            if a.u.choice("Shape", pattern_names(), mut q) { l.auto.pattern = q.to_u8(); c = c.or(DONE) }
+            a.u.split(2)
+            c = c.or(when(a.u.checkbox("Turned over", mut l.auto.flip)))
+            if a.u.button("Another one", icon: ICON_DICE) { l.auto.seed = l.auto.seed.wrapping_add(1); c = c.or(DONE) }
+        }
+    }
+    if l.kind == FILL {
+        if a.u.heading("Fill") {
+            a.ready_button("fill", 1)
+            a.u.push_id(1)
+            c = c.or(stuff_rows(mut a.u, mut l.a, pal))
+            a.u.pop_id()
+        }
+        if a.u.heading("Pattern") {
+            let k: u64 = l.pattern.to_u64()
+            if a.u.choice("Pattern", pattern_names(), mut k) { l.pattern = k.to_u8(); c = c.or(DONE) }
+            if l.pattern > 0 {
+                c = c.or(a.u.slider("Repeat", mut l.scale, lo: 0.02, hi: 8.0, reset: 1.0, curve: 3.0, unit: " m"))
+                c = c.or(a.u.slider("Balance", mut l.balance, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
+                c = c.or(a.u.slider("Hard edge", mut l.crisp, reset: 0.0, mul: 100.0, unit: "%"))
+                c = c.or(a.u.slider("Relief", mut l.relief, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
+                if a.u.button("Another one", icon: ICON_DICE) { l.seed = l.seed.wrapping_add(1); c = c.or(DONE) }
+            }
+        }
+        if l.pattern > 0 && a.u.heading("Second material", false) { a.ready_button("second", 2); a.u.push_id(2); c = c.or(stuff_rows(mut a.u, mut l.b, pal)); a.u.pop_id() }
+    }
+    if l.kind == PICTURE {
+        if a.u.heading("Picture") {
+            let id: u32 = l.picture
+            if a.picture_choice("Picture", mut id, FOR_PICTURE) { l.picture = id; c = c.or(DONE) }
+            if a.u.button("Cut out…", icon: ICON_RECTANGLE, tip: "Cut one side out of the photo") { a.start_cut(l.picture) }
+            let k: u64 = l.place.mode.to_u64()
+            if a.u.choice("Placement", place_names(), mut k) { l.place.mode = k.to_u8(); if k != 1 { l.place.at = V2 {} }; if k >= 2 { l.place.size = 1.0 } else if k == 1 && a.aim(mut l.place) { } else if l.place.size == 1.0 { let (lo, hi): (V3, V3) = a.bounds(false); l.place.size = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 0.01) }; if k == 4 { wants = 1 }; c = c.or(DONE) }
+            if l.place.mode == 4 { if a.u.button("Use this view", icon: ICON_CAMERA) { wants = 1; c = c.or(DONE) } }
+            if l.place.mode == 1 { let x: u64 = l.place.axis.to_u64(); if a.u.segments("Along", ["X", "Y", "Z"], mut x) { l.place.axis = x.to_u8(); c = c.or(DONE) } }
+            c = c.or(a.u.slider("Scale", mut l.place.size, lo: 0.02, hi: if l.place.mode < 2 { 16.0 } else { 4.0 }, reset: 1.0, curve: 3.0, unit: if l.place.mode < 2 { " m" } else { "" }))
+            a.u.split(2)
+            c = c.or(a.u.number("X", mut l.place.at.x, drag: 0.005, digits: 3))
+            c = c.or(a.u.number("Y", mut l.place.at.y, drag: 0.005, digits: 3))
+            let t: f32 = l.place.turn * 180.0 / std.f32.PI
+            let e: Change = a.u.slider("Turn", mut t, lo: -180.0, hi: 180.0, step: 1.0, reset: 0.0, unit: "°")
+            if e.live { l.place.turn = t * std.f32.PI / 180.0 }
+            c = c.or(e)
+            c = c.or(when(a.u.checkbox("Mirrored", mut l.place.flip)))
+            c = c.or(when(a.u.checkbox("Repeats", mut l.place.tile)))
+        }
+        if a.u.heading("Pixelizer") { c = c.or(a.tune_rows(mut l.tune, false)) }
+        if a.u.heading("Maps from the picture") {
+            c = c.or(a.u.slider("Height", mut l.bumpy, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Roughness", mut l.roughly, lo: 0.0, hi: 1.0, reset: 0.0, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Glow", mut l.shine, reset: 0.0, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Even out light", mut l.even, reset: 0.0, mul: 100.0, unit: "%"))
+        }
+        if a.u.heading("Other maps", false) { a.u.push_id(3); c = c.or(stuff_rows(mut a.u, mut l.a, pal)); a.u.pop_id() }
+    }
+    if l.kind == PIXELIZE && a.u.heading("Pixelizer") { c = c.or(a.tune_rows(mut l.tune, true)); if a.u.button("Colors from the texture", icon: ICON_PALETTE) { wants = 2 } }
+    if wants == 1 { let p: Port = a.ports[0]; let s: Stage = a.stage; l.place.cam = p.cam.matrix(s, p.r.w / std.f32.max(p.r.h, 1.0)); l.place.eye = p.cam.eye() }
+    if i >= a.s.layers.len() || a.s.layers[i].id != l.id { return }
+    if wants == 2 {
+        let was: Head = a.s.head()
+        let pic: Picture = a.s.below(i)
+        let q: Palette = pick_colors(pic, 32)
+        q.name = "Texture colors"
+        a.s.own.push(q)
+        l.tune.palette = (palette_count() + a.s.own.len()).to_u32()
+        put_settings(mut a.s.layers[i], move l)
+        a.did_layers("Pick colors", was)
+        a.thumbs = std.num.min(a.thumbs, THUMB_PALETTES)
+        return
+    }
+    if wants >= 3 {
+        let st: Step = Step { name: "Mask" }
+        let had: bool = wants == 8 && a.mask_on(i)[only]
+        // The first object that is chosen hides the layer everywhere else, others join it or leave.
+        if wants != 8 || a.s.layers[i].mask.px.len() == 0 {
+            let p: Patch = a.s.mask_all(i, if wants >= 7 { 1 } else { wants - 3 })
+            if !p.none() { st.patch.push(p) }
+        }
+        if wants == 8 {
+            let q: Patch = a.s.bucket(i, Brush { on_mask: true, erase: had, stuff: Stuff { on: 511 } }, 2, a.m, only, 0, 0, 0)
+            if !q.none() { st.patch.push(q) }
+        }
+        if wants == 7 { let q: Patch = a.mask_faces(i); if !q.none() { st.patch.push(q) } }
+        if st.patch.len() > 0 { a.did(st) }
+        a.s.touch_all()
+        a.new_layers = true
+        return
+    }
+    a.hold_layers(c)
+    if c.live { put_settings(mut a.s.layers[i], move l) }
+    a.done_layers(c, "Layer")
+}
+/// The pixelizer's controls. `live`: works on the finished texture, so without the ones that need the whole picture.
+pub fn App.tune_rows(mut a: App, mut t: Tune, live: bool) -> Change {
+    let c: Change = Change {}
+    if live {
+        let k: u64 = match t.size { 2 => 1, 4 => 2, 8 => 3, 16 => 4, _ => 0 }
+        if a.u.choice("Dot size", ["1", "2", "4", "8", "16"], mut k) { t.size = [0u32, 2, 4, 8, 16][std.num.min(k, 4)]; c = c.or(DONE) }
+    } else {
+        let sizes: [u32; 9] = [0, 16, 32, 48, 64, 96, 128, 256, 512]
+        let k: u64 = 0
+        for i in 0..9u64 { if sizes[i] == t.size { k = i } }
+        if a.u.choice("Size", ["Like the texture", "16", "32", "48", "64", "96", "128", "256", "512"], mut k) { t.size = sizes[std.num.min(k, 8)]; c = c.or(DONE) }
+    }
+    let p: u64 = t.palette.to_u64()
+    if a.u.dropdown("Palette", a.palette_items(true), mut p) { t.palette = p.to_u32(); c = c.or(DONE) }
+    if t.palette == 0 {
+        let n: f32 = t.colors.to_f32()
+        let e: Change = a.u.slider("Colors", mut n, lo: 0.0, hi: 128.0, step: 1.0, reset: 32.0, curve: 2.0)
+        if e.live { t.colors = if n < 2.0 { 0 } else { n.to_u32() } }
+        c = c.or(e)
+    }
+    if t.palette > 0 || t.colors > 0 {
+        c = c.or(a.u.slider("Strength", mut t.strength, reset: 1.0, mul: 100.0, unit: "%"))
+        let d: u64 = t.dither.to_u64()
+        if a.u.choice("Dither", ["None", "Fine squares", "Squares", "Wide squares", "Lines", "Checks", "Noise", "Spread"], mut d) { t.dither = d.to_u8(); c = c.or(DONE) }
+        if t.dither > 0 { c = c.or(a.u.slider("Dither amount", mut t.spread, reset: 0.5, mul: 100.0, unit: "%")) }
+    }
+    c = c.or(a.u.slider("Exposure", mut t.exposure, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
+    c = c.or(a.u.slider("Brightness", mut t.bright, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
+    c = c.or(a.u.slider("Contrast", mut t.contrast, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
+    c = c.or(a.u.slider("Saturation", mut t.saturation, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
+    c = c.or(a.u.slider("Hue", mut t.hue, lo: -0.5, hi: 0.5, reset: 0.0, mul: 360.0, unit: "°"))
+    c = c.or(a.u.slider("Tint", mut t.tinted, lo: -1.0, hi: 1.0, reset: 0.0, mul: 100.0))
+    if t.tinted != 0.0 { c = c.or(a.u.swatch("Tint color", mut t.tint)) }
+    if !live {
+        c = c.or(a.u.slider("Sharpen", mut t.sharp, reset: 0.0, mul: 100.0))
+        c = c.or(a.u.slider("Blur", mut t.blur, reset: 0.0, mul: 100.0))
+        c = c.or(when(a.u.checkbox("Seamless", mut t.seamless)))
+    }
+    c
+}

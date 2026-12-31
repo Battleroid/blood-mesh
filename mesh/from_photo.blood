@@ -1,0 +1,105 @@
+namespace mesh
+// Guesses about a surface from a photo of it, and making the photo itself work as a texture.
+
+/// How bright each dot looks, 0..1, and the same without light and shade wider than `far` of the picture. Clear dots are level.
+priv fn photo_detail(src: Picture, far: f32) -> (Vec<f32>, Vec<f32>) {
+    let w: u64 = src.w.to_u64()
+    let h: u64 = src.h.to_u64()
+    let long: f32 = std.num.max(w, h).to_f32()
+    let l: Vec<f32> = Vec.with_capacity(w * h)
+    // Brightness and how solid, so clear dots don't darken what is next to them.
+    let v: Vec<f32> = Vec.with_capacity(w * h * 2)
+    for i in 0..w * h {
+        let c: V3 = pix_light([src.px[i * 4], src.px[i * 4 + 1], src.px[i * 4 + 2]])
+        let a: f32 = src.px[i * 4 + 3].to_f32() / 255.0
+        let x: f32 = std.f32.sqrt(c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722)
+        l.push(x)
+        v.push(x * a)
+        v.push(a)
+    }
+    let near: Vec<f32> = v.clone()
+    pix_blur(mut v, w, h, 2, long * far, false)
+    // Grain in a big photo is not shape.
+    pix_blur(mut near, w, h, 2, long / 700.0, false)
+    let d: Vec<f32> = Vec.with_capacity(w * h)
+    for i in 0..w * h {
+        let a: f32 = near[i * 2 + 1]
+        if !(a > 0.004 && v[i * 2 + 1] > 0.0001) { d.push(0.0); continue }
+        // As a share of the light there, so shaded parts count as much.
+        let low: f32 = v[i * 2] / v[i * 2 + 1]
+        d.push((near[i * 2] / a - low) / (low + 0.12) * pix_fit(a * 2.0, 0.0, 1.0))
+    }
+    // Once more for what the first time left along the edges.
+    let left: Vec<f32> = d.clone()
+    pix_blur(mut left, w, h, 1, long * far, false)
+    for i in 0..w * h { d[i] -= left[i] }
+    (l, d)
+}
+/// Stretches it to fill about -1..1 without cutting the ends off. A nearly even picture stays nearly even.
+priv fn photo_stretch(mut d: Vec<f32>) {
+    let s: f32 = 0.0
+    for x in d { s += x * x }
+    let k: f32 = std.f32.min(0.75 / std.f32.max(std.f32.sqrt(s / std.num.max(d.len(), 1).to_f32()), 1e-6), 6.0)
+    for i in 0..d.len() { let x: f32 = d[i] * k; d[i] = x / std.f32.sqrt(1.0 + x * x) }
+}
+priv fn photo_byte(x: f32) -> u8 { (pix_fit(x, 0.0, 255.0) + 0.5).to_u8() }
+
+/// Height guessed from brightness, one byte a dot: 128 is level, dark is deep. Wide shadows are left out. Empty for a broken picture.
+pub fn photo_height(src: Picture) -> Vec<u8> {
+    if !pix_whole(src) { return [] }
+    let (_, d): (Vec<f32>, Vec<f32>) = photo_detail(src, 0.09)
+    photo_stretch(mut d)
+    let o: Vec<u8> = Vec.with_capacity(d.len())
+    for x in d { o.push(photo_byte(128.0 + x * 127.0)) }
+    o
+}
+/// Roughness guessed from a photo, one byte a dot, 150 on average. Dark gaps are rougher, bright spots without color are smoother.
+pub fn photo_rough(src: Picture) -> Vec<u8> {
+    if !pix_whole(src) { return [] }
+    let (l, d): (Vec<f32>, Vec<f32>) = photo_detail(src, 0.09)
+    photo_stretch(mut d)
+    let r: Vec<f32> = Vec.with_capacity(d.len())
+    let sum: f32 = 0.0
+    let n: f32 = 0.0
+    for i in 0..d.len() {
+        let hi: u8 = std.num.max(src.px[i * 4], std.num.max(src.px[i * 4 + 1], src.px[i * 4 + 2]))
+        let lo: u8 = std.num.min(src.px[i * 4], std.num.min(src.px[i * 4 + 1], src.px[i * 4 + 2]))
+        let color: f32 = (hi - lo).to_f32() / std.num.max(hi, 1).to_f32()
+        let shine: f32 = std.f32.smoothstep(0.5, 0.95, l[i]) * pix_fit(1.0 - color * 1.6, 0.0, 1.0) * std.f32.smoothstep(0.1, 0.8, d[i])
+        let x: f32 = -d[i] * (if d[i] < 0.0 { 55.0 } else { 26.0 }) - shine * 95.0 + color * 12.0
+        r.push(x)
+        if src.px[i * 4 + 3] > 0 { sum += x; n += 1.0 }
+    }
+    let mean: f32 = sum / std.f32.max(n, 1.0)
+    let o: Vec<u8> = Vec.with_capacity(r.len())
+    for i in 0..r.len() { o.push(if src.px[i * 4 + 3] > 0 { photo_byte(150.0 + r[i] - mean) } else { 150 }) }
+    o
+}
+
+/// Evens out wide light and shade, so the photo can go on any side of a shape. `amount` 0..1.
+pub fn flatten_light(src: Picture, amount: f32) -> Picture {
+    let o: Picture = Picture { id: src.id, name: src.name.clone(), w: src.w, h: src.h, px: [] }
+    let k: f32 = pix_fit(amount, 0.0, 1.0)
+    if !pix_whole(src) || k == 0.0 { o.px = src.px.clone(); return o }
+    let b: PixBuf = pix_reduce(src, src.w.to_u64(), src.h.to_u64())
+    let low: Vec<f32> = pix_soft_light(b, std.num.max(src.w, src.h).to_f32() * 0.11, false)
+    // Everything goes to the middle brightness, by eye rather than by light.
+    let mean: f32 = 0.0
+    for x in low { mean += std.f32.sqrt(x) }
+    mean /= low.len().to_f32()
+    for i in 0..low.len() {
+        let g: f32 = std.f32.pow(pix_fit(mean * mean / low[i], 0.1, 10.0), k)
+        for c in i * 4..i * 4 + 3 { b.v[c] = std.f32.min(b.v[c] * g, b.v[i * 4 + 3]) }
+    }
+    o.px = pix_out(b)
+    o
+}
+/// Makes the photo tile. `width`: how much of each side fades into the opposite one, 0..0.25.
+pub fn make_seamless(src: Picture, width: f32) -> Picture {
+    let o: Picture = Picture { id: src.id, name: src.name.clone(), w: src.w, h: src.h, px: [] }
+    if !pix_whole(src) { o.px = src.px.clone(); return o }
+    let b: PixBuf = pix_reduce(src, src.w.to_u64(), src.h.to_u64())
+    pix_seam(mut b, width)
+    o.px = pix_out(b)
+    o
+}

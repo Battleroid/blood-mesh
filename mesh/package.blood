@@ -1,0 +1,9 @@
+Package {
+    name: "mesh"
+    deps: [
+        Dep { name: "image", source: .Blood, caps: [] },
+        Dep { name: "text.font", source: .Blood, caps: [] },
+        Dep { name: "zip", source: .Blood, caps: [] },
+    ]
+    ffi: Ffi { symbols: ["bm_*"] }
+}

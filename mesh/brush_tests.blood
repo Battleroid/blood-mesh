@@ -1,0 +1,309 @@
+namespace mesh
+
+priv fn brush_t_paint(side: u32) -> (Model, Surface) { let (m, s): (Model, Surface) = surf_t_box(side); let _ = s.add(Layer {}, 0); (move m, move s) }
+priv fn brush_t_count(s: Surface, map: u64) -> u64 { let n: u64 = 0; let w: u64 = PARTS[map]; let p: [u8] = s.layers[0].planes[map].px; for i in 0..p.len() / w { if p[i * w + w - 1] != 0 { n += 1 } }; n }
+
+test "a stroke crosses the borders between faces" {
+    let (m, s): (Model, Surface) = brush_t_paint(128)
+    s.stroke_begin(0, Brush { size: 20.0 }, m)
+    s.dab(m, 0, v3(0.5, 1.0, 0.5), v3(1.0, 1.0, 1.0))
+    let _ = s.stroke_end()
+    let fine: f32 = s.geo.flat[0].fine
+    let faces: [bool; 6] = [false; 6]
+    for i in 0..16384u64 {
+        let on: bool = s.layers[0].planes[0].px[i * 4 + 3] != 0
+        if s.chart.face[i] == 0 { assert !on; continue }
+        let d: f32 = s.chart.point(i).dist(v3(0.5, 1.0, 0.5)) * fine
+        if on { faces[s.chart.tris[s.chart.face[i].to_u64() - 1].face.to_u64()] = true }
+        if d < 8.5 { assert on } else if d > 11.0 { assert !on }
+    }
+    let n: u64 = 0
+    for f in faces { if f { n += 1 } }
+    assert n == 3
+}
+test "one dot is one dot, two are two by two" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    let i: u64 = surf_t_dot(s) + 64 + 1
+    let (x, y): (u64, u64) = (i % 64, i / 64)
+    for (size, tip, want) in [(1.0f32, 0u8, 1u64), (1.0, 1, 1), (2.0, 0, 4), (2.0, 1, 4), (3.0, 0, 9), (3.0, 1, 9), (4.0, 0, 12), (4.0, 1, 16)] {
+        s.stroke_begin(0, Brush { size, tip }, m)
+        s.dot_dab(x.to_f32() + 0.3, y.to_f32() + 0.2)
+        assert brush_t_count(s, 0) == want
+        assert s.layers[0].planes[0].px[i * 4 + 3] == 255
+        let p: Patch = s.stroke_end()
+        assert s.swap(mut p) && brush_t_count(s, 0) == 0
+    }
+    // The same on the shape.
+    let p: V3 = s.chart.point(i)
+    let n: V3 = s.chart.normal(i)
+    for (size, want) in [(1.0f32, 1u64), (2.0, 4), (3.0, 9), (4.0, 12)] {
+        s.stroke_begin(0, Brush { size }, m)
+        s.dab(m, 0, p, n)
+        assert brush_t_count(s, 0) == want && s.layers[0].planes[0].px[i * 4 + 3] == 255
+        let u: Patch = s.stroke_end()
+        assert s.swap(mut u)
+    }
+}
+test "lines and shapes are exact" {
+    let m: Model = Model {}
+    m.objs.push(Obj.plane(v3(1.0, 0.0, 1.0)))
+    let _ = m.unwrap(64, 1, true)
+    let s: Surface = surf_t_new(m, 64)
+    let _ = s.add(Layer {}, 0)
+    let b: Brush = Brush { size: 1.0 }
+    for (what, want) in [(0u8, 11u64), (1, 11), (2, 40), (3, 121), (4, 28), (5, 97)] {
+        s.stroke_begin(0, b, m)
+        if what == 0 { s.dot_line(10.5, 12.5, 20.5, 12.5) } else if what == 1 { s.dot_line(20.0, 30.0, 10.0, 25.0) }
+        else if what < 4 { s.dot_rect(10.5, 10.5, 20.5, 20.5, what == 3) } else { s.dot_ellipse(10.5, 10.5, 20.5, 20.5, what == 5) }
+        let n: u64 = brush_t_count(s, 0)
+        assert n == want
+        let p: Patch = s.stroke_end()
+        assert s.swap(mut p)
+    }
+}
+test "dabs over each other don't build up" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    let i: u64 = surf_t_dot(s) + 65
+    let p: V3 = s.chart.point(i)
+    let n: V3 = s.chart.normal(i)
+    s.stroke_begin(0, Brush { stuff: Stuff { on: 1, color: [250, 100, 0] }, size: 9.0, hard: 0.0, flow: 0.5 }, m)
+    s.dab(m, 0, p, n)
+    let once: Vec<u8> = s.layers[0].planes[0].px.clone()
+    for _ in 0..20u64 { s.dab(m, 0, p, n) }
+    assert brush_same(once, s.layers[0].planes[0].px)
+    let _ = s.stroke_end()
+    for k in 0..4096u64 { assert once[k * 4 + 3] <= 128 }
+    assert once[i * 4 + 3] > 120 && once[i * 4] == 250 && once[i * 4 + 1] == 100
+    // A second stroke does.
+    s.stroke_begin(0, Brush { stuff: Stuff { on: 1, color: [250, 100, 0] }, size: 9.0, hard: 1.0, flow: 0.5 }, m)
+    s.dab(m, 0, p, n)
+    let _ = s.stroke_end()
+    assert s.layers[0].planes[0].px[i * 4 + 3] > 180
+}
+test "only the maps of the material change, and erasing takes it away" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    let b: Brush = Brush { stuff: Stuff { on: 2 | 16, rough: 33, bump: 200 }, size: 6.0 }
+    let i: u64 = surf_t_dot(s) + 65
+    s.stroke_begin(0, b, m)
+    s.dab(m, 0, s.chart.point(i), s.chart.normal(i))
+    let _ = s.stroke_end()
+    for map in 0..MAPS { assert (s.layers[0].planes[map].px.len() > 0) == (map == ROUGH || map == BUMP) }
+    assert s.layers[0].planes[ROUGH].px[i * 2] == 33 && s.layers[0].planes[BUMP].px[i * 2] == 200
+    b.erase = true
+    b.stuff.on = 511
+    b.size = 20.0
+    s.stroke_begin(0, b, m)
+    s.dab(m, 0, s.chart.point(i), s.chart.normal(i))
+    let _ = s.stroke_end()
+    assert brush_t_count(s, ROUGH) == 0 && brush_t_count(s, BUMP) == 0 && s.layers[0].planes[0].px.len() == 0
+}
+test "undo and redo give back every byte" {
+    let (m, s): (Model, Surface) = brush_t_paint(128)
+    let states: Vec<Vec<u8>> = [[]]
+    let undo: Vec<Patch> = []
+    for k in 0..8u32 {
+        let b: Brush = Brush { stuff: Stuff { on: 1, color: [(k * 30).to_u8(), 9, 200] }, size: (k * 3 + 1).to_f32(), hard: 0.3, tip: k.to_u8(), flow: 0.8, erase: k == 5 }
+        s.stroke_begin(0, b, m)
+        s.dab(m, 0, v3(0.4, 1.0, 0.4), v3(0.0, 1.0, 0.0))
+        s.line_dabs(m, 0, v3(0.4, 1.0, 0.4), v3(0.0, 1.0, 0.0), v3(0.5, 0.6, 0.1), v3(1.0, 0.0, 0.0))
+        undo.push(s.stroke_end())
+        states.push(s.layers[0].planes[0].px.clone())
+    }
+    for _ in 0..2u64 {
+        for k in 0..8u64 { assert s.swap(mut undo[7 - k]) && brush_same(s.layers[0].planes[0].px, states[7 - k]) }
+        for k in 0..8u64 { assert s.swap(mut undo[k]) && brush_same(s.layers[0].planes[0].px, states[k + 1]) }
+    }
+    // Only squares that changed are kept.
+    assert undo[0].bytes() < 128 * 128 * 4 / 2
+    let far: Patch = Patch { side: 32, layer: 1 }
+    far.parts.push(PatchPart { map: 0, was: true, fill: 0 })
+    assert !s.swap(mut far)
+}
+test "painting on a fill makes a mask" {
+    let (m, s): (Model, Surface) = surf_t_box(64)
+    s.base.color = [0, 0, 0]
+    let _ = s.add(surf_t_fill([200, 200, 200], 1), 0)
+    let i: u64 = surf_t_dot(s) + 65
+    let far: u64 = 0
+    for k in 0..4096u64 { if s.chart.face[k] != 0 && surf_isle(s, k) != surf_isle(s, i) { far = k } }
+    for erase in [false, true] {
+        s.stroke_begin(0, Brush { size: 3.0, erase }, m)
+        s.dot_dab((i % 64).to_f32() + 0.5, (i / 64).to_f32() + 0.5)
+        let p: Patch = s.stroke_end()
+        surf_t_all(mut s)
+        assert (surf_t_color(s, i)[0] == 200) == !erase && (surf_t_color(s, far)[0] == 200) == erase
+        assert s.swap(mut p) && s.layers[0].mask.px.len() == 0
+        surf_t_all(mut s)
+        assert surf_t_color(s, i)[0] == 200 && surf_t_color(s, far)[0] == 200
+        assert s.swap(mut p) && s.layers[0].mask.px.len() == 4096
+        assert s.swap(mut p)
+    }
+    // A stroke that misses changes nothing.
+    s.stroke_begin(0, Brush { size: 3.0 }, m)
+    s.dot_dab(-50.0, 900.0)
+    assert s.stroke_end().none() && s.layers[0].mask.px.len() == 0
+    for what in [1u8, 2, 3, 0] {
+        let had: Vec<u8> = s.layers[0].mask.px.clone()
+        let p: Patch = s.mask_all(0, what)
+        let now: Vec<u8> = s.layers[0].mask.px.clone()
+        assert s.swap(mut p) && brush_same(s.layers[0].mask.px, had)
+        assert s.swap(mut p) && brush_same(s.layers[0].mask.px, now)
+    }
+}
+test "selected faces, hidden and locked objects, and the other side" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    m.objs[0].f[0].sel = true
+    s.stroke_begin(0, Brush { size: 200.0, only: true }, m)
+    s.dab(m, 0, m.objs[0].middle(0), m.objs[0].normal(0))
+    let p: Patch = s.stroke_end()
+    for i in 0..4096u64 { if s.chart.face[i] != 0 { assert (s.layers[0].planes[0].px[i * 4 + 3] == 255) == (s.chart.tris[s.chart.face[i].to_u64() - 1].face == 0) } }
+    let _ = s.swap(mut p)
+    m.objs[0].locked = true
+    s.stroke_begin(0, Brush { size: 200.0 }, m)
+    s.dab(m, 0, m.objs[0].middle(0), m.objs[0].normal(0))
+    assert s.stroke_end().none()
+    m.objs[0].locked = false
+    // Mirrored over x, a dab on one side also lands on the other.
+    s.stroke_begin(0, Brush { size: 5.0, mirror: 1 }, m)
+    s.dab(m, 0, v3(0.5, 0.5, 0.2), v3(1.0, 0.0, 0.0))
+    let _ = s.stroke_end()
+    let sides: [u64; 2] = [0, 0]
+    for i in 0..4096u64 { if s.layers[0].planes[0].px[i * 4 + 3] != 0 { let q: V3 = s.chart.point(i); sides[if q.x > 0.0 { 0 } else { 1 }] += 1; assert q.dist(v3(if q.x > 0.0 { 0.5 } else { -0.5 }, 0.5, 0.2)) * s.geo.flat[0].fine < 4.0 } }
+    assert sides[0] > 10 && sides[1] > 10
+}
+test "faces that share a place are both painted" {
+    let m: Model = surf_t_model()
+    for f in mut m.objs[0].f { f.mapped = true; f.c[0].uv = v2(0.0, 1.0); f.c[1].uv = v2(1.0, 1.0); f.c[2].uv = v2(1.0, 0.0); f.c[3].uv = v2(0.0, 0.0) }
+    let s: Surface = surf_t_new(m, 32)
+    let _ = s.add(Layer {}, 0)
+    for f in 0..6u64 {
+        s.stroke_begin(0, Brush { size: 5.0 }, m)
+        s.dab(m, 0, m.objs[0].middle(f), m.objs[0].normal(f))
+        let p: Patch = s.stroke_end()
+        assert s.layers[0].planes[0].px[(16 * 32 + 16) * 4 + 3] == 255
+        let _ = s.swap(mut p)
+        s.stroke_begin(0, Brush { size: 1.0 }, m)
+        s.dab(m, 0, m.objs[0].middle(f), m.objs[0].normal(f))
+        p = s.stroke_end()
+        assert !p.none()
+        let _ = s.swap(mut p)
+        p = s.bucket(0, Brush {}, 0, m, 0, f, 0, 0)
+        assert brush_t_count(s, 0) == 1024
+        let _ = s.swap(mut p)
+    }
+}
+test "buckets fill what they say" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    surf_t_all(mut s)
+    let all: u64 = 0
+    for f in s.chart.face { if f != 0 { all += 1 } }
+    let one: u64 = 0
+    for f in s.chart.face { if f != 0 && s.chart.tris[f.to_u64() - 1].face == 2 { one += 1 } }
+    let dot: u64 = surf_t_dot(s)
+    m.objs[0].f[2].sel = true
+    for (what, want) in [(0u8, one), (2, all), (4, all), (5, one)] {
+        let p: Patch = s.bucket(0, Brush {}, what, m, 0, 2, 0, 0)
+        assert brush_t_count(s, 0) == want
+        assert s.swap(mut p) && s.layers[0].planes[0].px.len() == 0
+    }
+    // A ring keeps what is inside of it apart.
+    let i: u64 = dot + 64 * 5 + 5
+    let (x, y): (u32, u32) = ((i % 64).to_u32(), (i / 64).to_u32())
+    s.stroke_begin(0, Brush { stuff: Stuff { color: [9, 9, 9] }, size: 1.0 }, m)
+    s.dot_rect(x.to_f32() - 2.0, y.to_f32() - 2.0, x.to_f32() + 2.0, y.to_f32() + 2.0, false)
+    let _ = s.stroke_end()
+    surf_t_all(mut s)
+    let _ = s.bucket(0, Brush { stuff: Stuff { on: 2, rough: 7 } }, 3, m, 0, 0, x, y)
+    assert brush_t_count(s, ROUGH) == 9
+}
+test "stamps bring their own colors, smudge and blur move what is there" {
+    let (m, s): (Model, Surface) = brush_t_paint(64)
+    s.pictures.push(Picture { id: 8, w: 2, h: 1, px: [255, 0, 0, 255, 0, 0, 255, 255] })
+    let i: u64 = surf_t_dot(s) + 64 * 6 + 6
+    let (x, y): (f32, f32) = ((i % 64).to_f32(), (i / 64).to_f32())
+    s.stroke_begin(0, Brush { size: 8.0, tip: 5, picture: 8 }, m)
+    s.dot_dab(x, y)
+    let _ = s.stroke_end()
+    assert brush_t_count(s, 0) == 32
+    let px: Vec<u8> = s.layers[0].planes[0].px.clone()
+    assert px[(i - 1) * 4] == 255 && px[(i - 1) * 4 + 2] == 0 && px[i * 4] == 0 && px[i * 4 + 2] == 255
+    s.stroke_begin(0, Brush { size: 4.0, tip: 7 }, m)
+    s.dot_dab(x, y)
+    let _ = s.stroke_end()
+    let c: u8 = s.layers[0].planes[0].px[i * 4]
+    assert c > 60 && c < 110
+    s.stroke_begin(0, Brush { size: 4.0, tip: 6 }, m)
+    s.dot_line(x, y, x + 8.0, y)
+    let _ = s.stroke_end()
+    assert brush_t_count(s, 0) > 32
+}
+test "a stamp stands upright on every side and bends around edges" {
+    let (m, s): (Model, Surface) = brush_t_paint(128)
+    s.pictures.push(Picture { id: 8, w: 1, h: 2, px: [255, 0, 0, 255, 0, 0, 255, 255] })
+    for f in 0..6u64 {
+        let n: V3 = m.objs[0].normal(f)
+        let c: V3 = m.objs[0].middle(f)
+        s.stroke_begin(0, Brush { size: 24.0, tip: 5, picture: 8 }, m)
+        s.dab(m, 0, c.along(surf_up(n).cross(n), 0.45), n)
+        let p: Patch = s.stroke_end()
+        let both: [u64; 2] = [0, 0]
+        for i in 0..16384u64 {
+            if s.layers[0].planes[0].px[i * 4 + 3] == 0 { continue }
+            let q: V3 = s.chart.point(i).sub(c)
+            if std.f32.abs(n.y) < 0.5 && std.f32.abs(s.chart.normal(i).y) < 0.5 { assert (s.layers[0].planes[0].px[i * 4] == 255) == (q.y > 0.0) }
+            both[if s.chart.normal(i).dot(n) > 0.5 { 0 } else { 1 }] += 1
+        }
+        assert both[0] > 40 && both[1] > 40
+        assert s.swap(mut p)
+    }
+}
+test "nothing traps, whatever is done" {
+    let seed: u32 = 1
+    let k: u32 = 0
+    for round in 0..6u32 {
+        let side: u32 = [32u32, 48, 64, 33, 96, 8][round.to_u64()]
+        let m: Model = surf_t_model()
+        m.objs.push(Obj.cylinder(0.4, 1.3, 7))
+        m.objs[1].mirror = 1
+        if round > 0 { let _ = m.unwrap(side, 2, true) }
+        let s: Surface = surf_t_rich(m, side)
+        let undo: Vec<Patch> = []
+        let heads: Vec<Head> = []
+        let odd: [f32; 8] = [0.0, 1.0, -1.0, std.f32.NAN, std.f32.INFINITY, 1e30, -1e-30, 0.5]
+        for _ in 0..120u64 {
+            k += 1
+            seed = pat_hash(seed, k, 3, 4)
+            let r: [u32; 6] = [0; 6]
+            for i in 0..6u32 { r[i.to_u64()] = pat_hash(seed, i, 1, 2) }
+            let f: [f32; 6] = [0.0; 6]
+            for i in 0..6u64 { f[i] = if r[i] % 9 == 0 { odd[(r[i] / 9 % 8).to_u64()] } else { pat_unit(r[i], 1) * 2.0 - 0.5 } }
+            let b: Brush = Brush { stuff: Stuff { on: r[0] % 512, bump: r[1].to_u8() }, size: f[0] * 20.0, hard: f[1], flow: f[2], tip: (r[3] % 9).to_u8(), picture: r[2] % 7, erase: r[4] % 3 == 0, on_mask: r[5] % 3 == 0, mirror: (r[1] % 5).to_u8(), gap: f[3], turn: f[4], jitter: f[5] }
+            let at: u64 = (r[2] % 8).to_u64()
+            let p: V3 = v3(f[0], f[1], f[2])
+            match r[0] % 14 {
+                0 | 1 | 2 => { s.stroke_begin(at, b, m); s.dab(m, (r[1] % 3).to_u64(), p, v3(f[3], f[4], f[5])); s.line_dabs(m, (r[1] % 3).to_u64(), p, v3(0.0, 1.0, 0.0), v3(f[3], f[4], f[5]), v3(1.0, 0.0, 0.0)) }
+                3 => { s.stroke_begin(at, b, m); s.dot_dab(f[1] * 60.0, f[2] * 60.0); s.dot_line(f[3] * 90.0, f[4] * 90.0, f[5] * 50.0, f[0] * 50.0) }
+                4 => { s.stroke_begin(at, b, m); s.dot_rect(f[1] * 60.0, f[2] * 60.0, f[3] * 40.0, f[4] * 40.0, r[1] % 2 == 0); s.dot_ellipse(f[1] * 60.0, f[2] * 60.0, f[3] * 40.0, f[4] * 40.0, r[1] % 2 == 0) }
+                5 => { undo.push(s.stroke_end()) }
+                6 => { undo.push(s.bucket(at, b, (r[1] % 7).to_u8(), m, (r[3] % 3).to_u64(), (r[4] % 9).to_u64(), r[5] % 70, r[2] % 70)) }
+                7 => { if undo.len() > 0 { let i: u64 = r[1].to_u64() % undo.len(); let _ = s.swap(mut undo[i]) } }
+                8 => { let h: Head = s.head(); s.remove(at, mut h); heads.push(move h) }
+                9 => { if heads.len() > 0 { let i: u64 = r[1].to_u64() % heads.len(); s.swap_head(mut heads[i]) } }
+                10 => { let _ = s.add(Layer { kind: (r[1] % 5).to_u8(), pattern: r[2].to_u8() % 24, scale: f[1], balance: f[2], crisp: f[3], relief: f[4], picture: 5, blend: r[3].to_u8() % 12, opacity: f[5], bumpy: f[0], roughly: f[1], even: f[2], place: Place { mode: (r[4] % 6).to_u8(), size: f[1], at: v2(f[2], f[3]), turn: f[4], axis: r[5].to_u8() % 5, tile: r[1] % 2 == 0, eye: p }, tune: Tune { size: r[2] % 90, palette: r[3] % 60, dither: r[4].to_u8() % 9, hue: f[0], blur: f[5] },
+                    auto: Auto { kind: (r[5] % 10).to_u8(), amount: f[0], soft: f[1], rough: f[2], scale: f[3], pattern: r[1].to_u8() % 24 } }, at) }
+                11 => { let i: u64 = (r[1] % 8).to_u64(); m.objs[0].v[i].p = v3(pix_fit(f[1], -2.0, 2.0), pix_fit(f[2], -2.0, 2.0), pix_fit(f[3], -2.0, 2.0)); if r[2] % 2 == 0 { s.fit(m) } }
+                12 => { let old: Model = m.clone(); let _ = m.unwrap(side, r[1] % 5, true); let q: Kept = s.follow(old, m); if r[2] % 2 == 0 { s.swap_kept(mut q); m = move old; s.fit(m) } }
+                _ => { undo.push(s.mask_all(at, (r[1] % 5).to_u8())); s.shaded = !s.shaded; s.relief = f[1]; s.set_floor(r[2] % 2 == 0) }
+            }
+            while s.layers.len() > 9 { let h: Head = s.head(); s.remove(2, mut h) }
+            let _ = s.bake(500)
+            let _ = s.work(3000)
+            let _ = s.taken()
+            let _ = s.look_at(r[1].to_u64())
+        }
+        let _ = s.stroke_end()
+        let _ = s.resize(side + 13)
+        s.fit(m)
+        assert s.work(std.u32.MAX) || s.work(std.u32.MAX)
+    }
+}

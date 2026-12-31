@@ -1,0 +1,5 @@
+Package {
+    name: "demo"
+    deps: [Dep { name: "mesh" }]
+    ffi: Ffi { symbols: ["demo_*"] }
+}

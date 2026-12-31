@@ -1,0 +1,258 @@
+namespace mesh
+// Which spot of the shape every dot of the texture shows, for painting and baking.
+
+/// One triangle on the texture. `x0`, `y0`, `x1`, `y1`: the rectangle of dots it can reach, ends not included.
+@derive(Copy) pub struct Tri {
+    pub obj: u32
+    pub face: u32
+    pub island: u32
+    pub p: [V3; 3]
+    pub uv: [V2; 3]
+    pub n: V3
+    pub x0: u32 = 0
+    pub y0: u32 = 0
+    pub x1: u32 = 0
+    pub y1: u32 = 0
+}
+/// `face`: for every dot 0, or 1 + the place in `tris` of the triangle that owns it.
+/// `faces[first[obj] + face]`: where the face's triangles start in `tris`, and how many there are. None if it has no place on the texture.
+pub struct Chart { pub side: u32, pub face: Vec<u32> = [], pub tris: Vec<Tri> = [], pub faces: Vec<(u32, u32)> = [], pub first: Vec<u32> = [] }
+
+pub fn Chart.make(m: Model, side: u32) -> Chart {
+    let s: u32 = std.num.clamp(side, 1, 8192)
+    let c: Chart = Chart { side: s, face: Vec.filled(s.to_u64() * s.to_u64(), 0) }
+    let ids: Vec<u32> = []
+    for o in 0..m.objs.len() {
+        c.first.push(c.faces.len().to_u32())
+        for f in 0..m.objs[o].f.len() {
+            let from: u64 = c.tris.len()
+            if m.objs[o].f[f].mapped {
+                ids.clear()
+                m.objs[o].triangles(f, mut ids)
+                let n: V3 = wrap_frame(m.objs[o], f).2
+                for i in 0..ids.len() / 3 {
+                    let k: [Corner; 3] = [m.objs[o].f[f].c[ids[i * 3].to_u64()], m.objs[o].f[f].c[ids[i * 3 + 1].to_u64()], m.objs[o].f[f].c[ids[i * 3 + 2].to_u64()]]
+                    let (x0, x1): (u32, u32) = chart_reach(k[0].uv.x, k[1].uv.x, k[2].uv.x, s)
+                    let (y0, y1): (u32, u32) = chart_reach(k[0].uv.y, k[1].uv.y, k[2].uv.y, s)
+                    c.tris.push(Tri { obj: o.to_u32(), face: f.to_u32(), island: m.objs[o].f[f].island, p: [m.objs[o].pos(k[0].v), m.objs[o].pos(k[1].v), m.objs[o].pos(k[2].v)], uv: [k[0].uv, k[1].uv, k[2].uv], n, x0, y0, x1, y1 })
+                }
+            }
+            c.faces.push((from.to_u32(), (c.tris.len() - from).to_u32()))
+        }
+    }
+    // Triangles over a dot's middle go first, then those that only touch it.
+    for touch in [false, true] { for i in 0..c.tris.len() { chart_fill(mut c, i, touch) } }
+    c
+}
+/// The dots from the lowest to the highest of three places. None if they are all off the texture.
+priv fn chart_reach(a: f32, b: f32, c: f32, side: u32) -> (u32, u32) {
+    let s: f32 = side.to_f32()
+    let lo: f32 = std.f32.min(a, std.f32.min(b, c)) * s
+    let hi: f32 = std.f32.max(a, std.f32.max(b, c)) * s
+    if !(hi >= 0.0 && lo <= s) { return (0, 0) }
+    let from: u32 = std.num.min((lo + 0.001).to_u32(), side - 1)
+    (from, std.num.clamp(std.f32.ceil(hi - 0.001).to_u32(), from + 1, side))
+}
+priv fn chart_fill(mut c: Chart, i: u64, touch: bool) {
+    let t: Tri = c.tris[i]
+    if t.x0 >= t.x1 { return }
+    let s: f64 = c.side.to_f64()
+    let x: [f64; 3] = [t.uv[0].x.to_f64() * s, t.uv[1].x.to_f64() * s, t.uv[2].x.to_f64() * s]
+    let y: [f64; 3] = [t.uv[0].y.to_f64() * s, t.uv[1].y.to_f64() * s, t.uv[2].y.to_f64() * s]
+    let turn: f64 = if (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]) < 0.0 { -1.0 } else { 1.0 }
+    // Each side as `a x + b y + c`, how many dots a point is inside of it.
+    let a: [f64; 3] = [0.0, 0.0, 0.0]
+    let b: [f64; 3] = [0.0, 0.0, 0.0]
+    let k: [f64; 3] = [0.0, 0.0, 0.0]
+    for e in 0..3u64 {
+        let g: u64 = (e + 1) % 3
+        let l: f64 = std.f64.sqrt((x[g] - x[e]) * (x[g] - x[e]) + (y[g] - y[e]) * (y[g] - y[e]))
+        if !(l > 1e-6) { continue }
+        a[e] = -(y[g] - y[e]) / l * turn
+        b[e] = (x[g] - x[e]) / l * turn
+        k[e] = -(a[e] * x[e] + b[e] * y[e]) + (if touch { (std.f64.abs(a[e]) + std.f64.abs(b[e])) / 2.0 - 0.002 } else { 0.001 })
+    }
+    for row in t.y0..t.y1 {
+        let lo: f64 = t.x0.to_f64() + 0.5
+        let hi: f64 = t.x1.to_f64() - 0.5
+        for e in 0..3u64 {
+            let d: f64 = b[e] * (row.to_f64() + 0.5) + k[e]
+            if a[e] > 1e-9 { lo = std.f64.max(lo, -d / a[e]) } else if a[e] < -1e-9 { hi = std.f64.min(hi, -d / a[e]) } else if d < 0.0 { hi = -1.0 }
+        }
+        if !(hi >= lo) { continue }
+        let at: u64 = row.to_u64() * c.side.to_u64()
+        let from: u64 = std.f64.ceil(lo - 0.5).to_u64()
+        let to: u64 = (hi + 0.5).to_u64()
+        let own: u32 = i.to_u32() + 1
+        for j in at + from..at + to { if c.face[j] == 0 { c.face[j] = own } }
+    }
+}
+
+/// Where a face's triangles are in `tris`: from, and up to but not including.
+pub fn Chart.of(c: Chart, obj: u64, face: u64) -> (u64, u64) {
+    if obj >= c.first.len() { return (0, 0) }
+    let at: u64 = c.first[obj].to_u64() + face
+    let end: u64 = if obj + 1 < c.first.len() { c.first[obj + 1].to_u64() } else { c.faces.len() }
+    if at >= end { return (0, 0) }
+    let (from, n): (u32, u32) = c.faces[at]
+    (from.to_u64(), from.to_u64() + n.to_u64())
+}
+/// The middle of dot `i` on the texture.
+pub fn Chart.middle(c: Chart, i: u64) -> V2 {
+    let s: u64 = c.side.to_u64()
+    v2(((i % s).to_f32() + 0.5) / s.to_f32(), ((i / s).to_f32() + 0.5) / s.to_f32())
+}
+/// The place in meters that dot `i` shows. Dots over the edge show the nearest spot of their triangle.
+pub fn Chart.point(c: Chart, i: u64) -> V3 {
+    if i >= c.face.len() || c.face[i] == 0 { return V3 {} }
+    let t: u64 = c.face[i].to_u64() - 1
+    let w: V3 = chart_weights(c.tris[t].uv, c.middle(i))
+    c.tris[t].p[0].scale(w.x).along(c.tris[t].p[1], w.y).along(c.tris[t].p[2], w.z)
+}
+pub fn Chart.normal(c: Chart, i: u64) -> V3 { if i >= c.face.len() || c.face[i] == 0 { V3 {} } else { c.tris[c.face[i].to_u64() - 1].n } }
+/// How much of each corner makes up the point of the triangle nearest to `q`. They add up to 1.
+priv fn chart_weights(t: [V2; 3], q: V2) -> V3 {
+    let a: V2 = t[1].sub(t[0])
+    let b: V2 = t[2].sub(t[0])
+    let d: f32 = a.cross(b)
+    let r: V2 = q.sub(t[0])
+    if d != 0.0 {
+        let y: f32 = r.cross(b) / d
+        let z: f32 = a.cross(r) / d
+        if y >= 0.0 && z >= 0.0 && y + z <= 1.0 { return v3(1.0 - y - z, y, z) }
+    }
+    let best: V3 = v3(1.0, 0.0, 0.0)
+    let near: f32 = 1e30
+    for e in 0..3u64 {
+        let g: u64 = (e + 1) % 3
+        let l: V2 = t[g].sub(t[e])
+        let k: f32 = if l.dot(l) > 0.0 { std.f32.min(std.f32.max(q.sub(t[e]).dot(l) / l.dot(l), 0.0), 1.0) } else { 0.0 }
+        let far: f32 = q.sub(t[e].lerp(t[g], k)).len()
+        if far < near { near = far; best = V3 {}.with(e, 1.0 - k).with(g, k) }
+    }
+    best
+}
+/// The directions on the surface in which u and v grow. v grows downward on the texture.
+pub fn Chart.tangent(t: Tri) -> (V3, V3) {
+    let a: V2 = t.uv[1].sub(t.uv[0])
+    let b: V2 = t.uv[2].sub(t.uv[0])
+    let p: V3 = t.p[1].sub(t.p[0])
+    let q: V3 = t.p[2].sub(t.p[0])
+    let s: f32 = if a.cross(b) < 0.0 { -1.0 } else { 1.0 }
+    let u: V3 = p.scale(b.y * s).sub(q.scale(a.y * s)).unit()
+    let v: V3 = q.scale(a.x * s).sub(p.scale(b.x * s)).unit()
+    let x: V3 = if t.n.len() > 0.5 { t.n.side() } else { v3(1.0, 0.0, 0.0) }
+    (if u.len() > 0.5 { u } else { x }, if v.len() > 0.5 { v } else { x.cross(t.n).unit() })
+}
+
+/// The dot each dot takes its color from: itself if a triangle owns it or no owned dot is within `reach` across and down, otherwise the nearest owned one.
+pub fn Chart.pad(c: Chart, reach: u32) -> Vec<u32> {
+    let s: u64 = c.side.to_u64()
+    let n: u64 = c.face.len()
+    let r: i64 = std.num.min(reach, c.side).to_i64()
+    // How far up or down the nearest owned dot of the column is.
+    let far: i64 = 1 << 20
+    let up: Vec<i32> = Vec.filled(n, far.to_i32())
+    for i in 0..n { if c.face[i] != 0 { up[i] = 0 } else if i >= s && up[i - s].to_i64() < far { up[i] = up[i - s] - 1 } }
+    for k in 1..=n {
+        let i: u64 = n - k
+        if i + s < n && up[i + s].to_i64() != far {
+            let d: i32 = up[i + s] + 1
+            if d > 0 && d.to_i64() < (if up[i] < 0 { -up[i] } else { up[i] }).to_i64() { up[i] = d }
+        }
+    }
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let from: u32 = i.to_u32()
+        if c.face[i] == 0 && r > 0 {
+            let x: i64 = (i % s).to_i64()
+            let best: i64 = far * far
+            for k in 0..=r {
+                if k * k >= best { break }
+                for at in [x - k, x + k] {
+                    if at < 0 || at >= s.to_i64() { continue }
+                    let j: i64 = i.to_i64() - x + at
+                    let d: i64 = up[j.to_u64()].to_i64()
+                    if d <= r && d >= -r && k * k + d * d < best { best = k * k + d * d; from = (j + d * s.to_i64()).to_u32() }
+                }
+            }
+        }
+        out.push(from)
+    }
+    out
+}
+
+/// For moving paint after faces got new places: for every dot of `new`, 1 + the dot of `old` that showed the same spot of the surface, 0 if there is none.
+pub fn Chart.moved(old: Chart, new: Chart) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(new.face.len(), 0)
+    let last: u32 = 0
+    let from: u64 = std.u64.MAX
+    let g: ChartGlide = ChartGlide {}
+    let size: f32 = 0.0
+    for i in 0..new.face.len() {
+        let own: u32 = new.face[i]
+        if own == 0 { continue }
+        if own != last {
+            last = own
+            from = std.u64.MAX
+            let t: u64 = own.to_u64() - 1
+            let (a, b): (u64, u64) = new.of(new.tris[t].obj.to_u64(), new.tris[t].face.to_u64())
+            let (c, d): (u64, u64) = old.of(new.tris[t].obj.to_u64(), new.tris[t].face.to_u64())
+            if b - a == d - c && t >= a {
+                from = c + (t - a)
+                g = ChartGlide.make(new.tris[t].uv, old.tris[from].uv)
+                let e: Tri = old.tris[from]
+                size = (e.p[1].dist(e.p[0]) + e.p[2].dist(e.p[0])) / (std.f32.max(e.uv[1].sub(e.uv[0]).len() + e.uv[2].sub(e.uv[0]).len(), 1e-9) * old.side.to_f32())
+            }
+        }
+        if from == std.u64.MAX { continue }
+        let q: V2 = new.middle(i)
+        let (p, inside): (V2, bool) = g.apply(q)
+        let j: u64 = chart_dot(old, p)
+        let o: u32 = if j < old.face.len() { old.face[j] } else { 0 }
+        if o != 0 && inside { out[i] = j.to_u32() + 1; continue }
+        // Over the edge of the face: the first dot around there that showed a spot less than a dot away, or the closest of them.
+        let uv: [V2; 3] = old.tris[from].uv
+        let w: V3 = chart_weights(new.tris[own.to_u64() - 1].uv, q)
+        let e: V2 = uv[0].scale(w.x).add(uv[1].scale(w.y)).add(uv[2].scale(w.z))
+        let mid: V2 = uv[0].add(uv[1]).add(uv[2]).scale(1.0 / 3.0)
+        let dots: f32 = mid.sub(e).len() * old.side.to_f32()
+        let spot: V3 = new.point(i)
+        let near: f32 = 1e30
+        for pull in [-1.0f32, 0.02, 0.7, 1.4, 2.1, 1e9] {
+            let k: u64 = if pull < 0.0 { j } else { chart_dot(old, e.lerp(mid, if pull < dots { pull / dots } else { 1.0 })) }
+            if k >= old.face.len() || old.face[k] == 0 { continue }
+            let d: f32 = old.point(k).dist(spot)
+            if out[i] == 0 || d < near { near = d; out[i] = k.to_u32() + 1 }
+            if near < size { break }
+        }
+    }
+    out
+}
+/// The dot at a place on the texture, or the highest number if it is off it.
+priv fn chart_dot(c: Chart, p: V2) -> u64 {
+    let s: f32 = c.side.to_f32()
+    if !(p.x >= 0.0 && p.y >= 0.0 && p.x <= 1.0 && p.y <= 1.0) { return std.u64.MAX }
+    let last: u64 = c.side.to_u64() - 1
+    std.num.min((p.y * s).to_u64(), last) * c.side.to_u64() + std.num.min((p.x * s).to_u64(), last)
+}
+/// Carries places from one triangle to another. `flat`: the first has no room inside.
+@derive(Copy) priv struct ChartGlide { o: V2 = V2 {}, a: V2 = V2 {}, b: V2 = V2 {}, d: f64 = 0.0, to: V2 = V2 {}, x: V2 = V2 {}, y: V2 = V2 {}, flat: bool = true }
+priv fn ChartGlide.make(from: [V2; 3], to: [V2; 3]) -> ChartGlide {
+    let a: V2 = from[1].sub(from[0])
+    let b: V2 = from[2].sub(from[0])
+    let d: f64 = a.x.to_f64() * b.y.to_f64() - a.y.to_f64() * b.x.to_f64()
+    // Too thin to tell what is beside it.
+    let l: f32 = std.f32.max(a.len(), std.f32.max(b.len(), b.sub(a).len()))
+    ChartGlide { o: from[0], a, b, d, to: to[0], x: to[1].sub(to[0]), y: to[2].sub(to[0]), flat: !(std.f64.abs(d) > 1e-4 * l.to_f64() * l.to_f64()) }
+}
+priv fn ChartGlide.apply(g: ChartGlide, p: V2) -> (V2, bool) {
+    if g.flat { return (v2(-1.0, -1.0), false) }
+    let x: f64 = (p.x - g.o.x).to_f64()
+    let y: f64 = (p.y - g.o.y).to_f64()
+    let s: f64 = (x * g.b.y.to_f64() - y * g.b.x.to_f64()) / g.d
+    let t: f64 = (g.a.x.to_f64() * y - g.a.y.to_f64() * x) / g.d
+    let u: f64 = g.to.x.to_f64() + g.x.x.to_f64() * s + g.y.x.to_f64() * t
+    let v: f64 = g.to.y.to_f64() + g.x.y.to_f64() * s + g.y.y.to_f64() * t
+    (v2(u.to_f32(), v.to_f32()), s >= -1e-6 && t >= -1e-6 && s + t <= 1.000001)
+}

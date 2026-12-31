@@ -1,0 +1,235 @@
+namespace mesh
+// OBJ files, read and written, and the maps as a zip of pictures.
+
+pub struct ObjFile {}
+
+/// Safe as a file name on every system.
+priv fn objf_name(s: str) -> str {
+    let b: Vec<u8> = []
+    for c in std.bytes.of_str(s) { b.push(if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c >= 128 { c } else { '_' }) }
+    if b.len() == 0 { "model" } else { std.text.from_utf8_lossy(b) }
+}
+/// On one line.
+priv fn objf_line(s: str) -> str { let t: str = s.replace("\n", " ").replace("\r", " ").trim(); if t.is_empty() { "Object" } else { t } }
+priv fn objf_pack(files: [(str, Vec<u8>)]) -> Vec<u8> {
+    let z: zip.Archive = zip.Archive.new()
+    for f in files { if f.1.len() > 0 { let _ = try z.put(f.0, f.1, if f.0.ends_with(".png") { .Stored } else { .Deflated }) } }
+    zip.Archive.to_bytes(z)
+}
+/// A map as a picture, or nothing if it isn't there. `from`: as in `gltf_mix`.
+priv fn objf_png(m: Baked, px: [u8], from: [u64; 4]) -> Vec<u8> {
+    let n: u64 = m.side.to_u64() * m.side.to_u64() * 4
+    if n == 0 || px.len() != n { [] } else { gltf_png(m.side, gltf_mix(px, from)) }
+}
+
+/// Every map as a PNG of its own, and `_orm` with shade, roughness and metal in one.
+pub fn maps_zip(maps: Baked, name: str) -> Vec<u8> {
+    let n: str = objf_name(name)
+    objf_pack([
+        ("${n}_color.png", objf_png(maps, maps.color, [0, 1, 2, 3])),
+        ("${n}_normal.png", objf_png(maps, maps.normal, [0, 1, 2, 4])),
+        ("${n}_roughness.png", objf_png(maps, maps.orm, [1, 1, 1, 4])),
+        ("${n}_metallic.png", objf_png(maps, maps.orm, [2, 2, 2, 4])),
+        ("${n}_specular.png", objf_png(maps, maps.spec, [3, 3, 3, 4])),
+        ("${n}_occlusion.png", objf_png(maps, maps.orm, [0, 0, 0, 4])),
+        ("${n}_glow.png", objf_png(maps, maps.glow, [0, 1, 2, 4])),
+        ("${n}_orm.png", objf_png(maps, maps.orm, [0, 1, 2, 4])),
+    ])
+}
+
+priv fn objf_nums(mut t: str, word: str, xs: [f32]) {
+    t.push(word)
+    for x in xs { t.push(" "); gltf_float(mut t, x) }
+    t.push("\n")
+}
+/// A zip with the shapes (.obj), the material (.mtl) and its pictures.
+pub fn ObjFile.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
+    let name: str = objf_name(how.name)
+    let mat: str = objf_name(how.material)
+    let t: str = "# blood-mesh\nmtllib $name.mtl\n"
+    let v0: u64 = 1
+    let n0: u64 = 1
+    for p in parts {
+        if !p.whole() { continue }
+        t.push("o ${objf_line(p.name)}\n")
+        // Points that were split for their shading are one point here.
+        let at: Map<GltfSpot, u64> = Map.new()
+        let of: Vec<u64> = []
+        for i in 0..p.pos.len() / 3 {
+            let a: V3 = v3(p.pos[i * 3], p.pos[i * 3 + 1], p.pos[i * 3 + 2])
+            if at.lookup(gltf_spot(a)) is .Some(k) { of.push(k) } else {
+                let k: u64 = v0 + at.len()
+                at.insert(gltf_spot(a), k)
+                of.push(k)
+                let w: V3 = a.add(p.pivot).scale(how.scale)
+                objf_nums(mut t, "v", [w.x, w.y, w.z])
+            }
+        }
+        for i in 0..of.len() { objf_nums(mut t, "vt", [p.uv[i * 2], 1.0 - p.uv[i * 2 + 1]]) }
+        for i in 0..of.len() { objf_nums(mut t, "vn", [p.nor[i * 3], p.nor[i * 3 + 1], p.nor[i * 3 + 2]]) }
+        t.push("usemtl $mat\n")
+        for i in 0..p.idx.len() {
+            let k: u64 = p.idx[i].to_u64()
+            t.push(if i % 3 == 0 { "f " } else { " " })
+            t.push("${of[k]}/${n0 + k}/${n0 + k}")
+            if i % 3 == 2 { t.push("\n") }
+        }
+        v0 += at.len()
+        n0 += of.len()
+    }
+    let k: GltfKeep = gltf_keep(maps, how)
+    let files: Vec<(str, Vec<u8>)> = [("$name.obj", std.bytes.of_str(t))]
+    let m: str = "# blood-mesh\nnewmtl $mat\nillum 2\nKa 0 0 0\nKd 1 1 1\nd 1\nNi 1.5\nNs 250\n"
+    let s: f32 = (k.strength ?? 255).to_f32() / 255.0
+    objf_nums(mut m, "Ks", [s, s, s])
+    // With a picture the number is 1, since some programs multiply them.
+    objf_nums(mut m, "Pr", [(k.rough ?? 255).to_f32() / 255.0])
+    objf_nums(mut m, "Pm", [(k.metal ?? if k.orm { 255 } else { 0 }).to_f32() / 255.0])
+    let g: f32 = if k.glow { how.glow } else { 0.0 }
+    objf_nums(mut m, "Ke", [g, g, g])
+    if k.color {
+        files.push(("${name}_color.png", objf_png(maps, maps.color, [0, 1, 2, if how.alpha == 0 { 4 } else { 3 }])))
+        m.push("map_Kd ${name}_color.png\n")
+        if how.alpha > 0 {
+            // The same number in every channel, since programs differ in which one they read.
+            files.push(("${name}_alpha.png", objf_png(maps, maps.color, [3, 3, 3, 3])))
+            m.push("map_d ${name}_alpha.png\n")
+        }
+    }
+    if k.normal { files.push(("${name}_normal.png", objf_png(maps, maps.normal, [0, 1, 2, 4]))); m.push("map_Bump ${name}_normal.png\nnorm ${name}_normal.png\n") }
+    if k.orm && k.rough.is_none() { files.push(("${name}_roughness.png", objf_png(maps, maps.orm, [1, 1, 1, 4]))); m.push("map_Pr ${name}_roughness.png\n") }
+    if k.orm && k.metal.is_none() { files.push(("${name}_metallic.png", objf_png(maps, maps.orm, [2, 2, 2, 4]))); m.push("map_Pm ${name}_metallic.png\n") }
+    if k.shade { files.push(("${name}_occlusion.png", objf_png(maps, maps.orm, [0, 0, 0, 4]))) }
+    if k.glow { files.push(("${name}_glow.png", objf_png(maps, maps.glow, [0, 1, 2, 4]))); m.push("map_Ke ${name}_glow.png\n") }
+    if k.spec { files.push(("${name}_specular.png", objf_png(maps, maps.spec, [3, 3, 3, 4]))); m.push("map_Ks ${name}_specular.png\n") }
+    files.push(("$name.mtl", std.bytes.of_str(m)))
+    objf_pack(files)
+}
+
+/// The next word of a line, empty at its end.
+priv fn objf_word(l: [u8], mut at: u64) -> [u8] from { l } {
+    while at < l.len() && l[at] <= 32 { at += 1 }
+    let from: u64 = at
+    while at < l.len() && l[at] > 32 { at += 1 }
+    l[from..at]
+}
+priv fn objf_rest(l: [u8], at: u64) -> str { std.text.from_utf8_lossy(std.bytes.trim_ascii(l[at..])) }
+priv fn objf_real(w: [u8], line: u64) -> f32 fails { FileError } {
+    let x: f32 = std.num.parse_f32_bytes(w) catch { std.Malformed { .. } => { fail gltf_no("Line $line is damaged: a number can't be read") } }
+    if !(std.f32.abs(x) < GLTF_FAR) { fail gltf_no("Line $line is damaged: a number is too large") }
+    x
+}
+/// One number of a face corner, as a place in a list that is `n` long so far. They count from 1, or back from the end.
+priv fn objf_place(w: [u8], n: u64, line: u64) -> u64 fails { FileError } {
+    let i: i64 = std.num.parse_i64_bytes(w) catch { _ => { fail gltf_no("Line $line is damaged: a face can't be read") } }
+    if i > 0 && i < 0x7fffffff { return i.to_u64() - 1 }
+    if i < 0 && i > -0x7fffffff && (0 - i).to_u64() <= n { return n - (0 - i).to_u64() }
+    fail gltf_no("Line $line is damaged: a face uses a point that is not there")
+}
+priv const OBJF_NONE: u64 = 0xffffffffffff
+/// A corner: point, texture place and direction. The last two may be `OBJF_NONE`.
+@derive(Copy) priv struct ObjfCorner { v: u64, t: u64 = OBJF_NONE, n: u64 = OBJF_NONE }
+priv struct ObjfGroup { name: str, c: Vec<ObjfCorner> = [], n: Vec<u32> = [], look: Vec<u32> = [], round: bool = false }
+
+/// The shapes of an OBJ. Material names are kept, their pictures are in other files and are not read.
+pub fn ObjFile.read(text: [u8]) -> Loaded fails { FileError } {
+    let all: Vec<u8> = text.to_vec()
+    // A line that ends in a backslash goes on in the next.
+    for i in 1..all.len() { if all[i] == '\n' { let k: u64 = if all[i - 1] == '\r' && i > 1 { i - 2 } else { i - 1 }; if all[k] == '\\' { all[k] = ' '; all[i] = ' ' } } }
+    let v: Vec<V3> = []
+    let vt: Vec<V2> = []
+    let vn: Vec<V3> = []
+    let groups: Vec<ObjfGroup> = [ObjfGroup { name: "" }]
+    let g: u64 = 0
+    let look: Option<u32> = .None
+    let out: Loaded = Loaded {}
+    let names: Map<str, u32> = Map.new()
+    let round: bool = false
+    let faces: u64 = 0
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < all.len() {
+        let end: u64 = std.bytes.find_byte(all, at, all.len(), '\n')
+        let l: [u8] = all.view_of()[at..end]
+        at = end + 1
+        line += 1
+        let p: u64 = 0
+        let key: [u8] = objf_word(l, mut p)
+        if key == b"v" || key == b"vn" {
+            let a: V3 = V3 {}
+            for k in 0..3u64 { a = a.with(k, objf_real(objf_word(l, mut p), line)?) }
+            if key == b"v" { v.push(a) } else { vn.push(a) }
+        } else if key == b"vt" {
+            let x: f32 = objf_real(objf_word(l, mut p), line)?
+            let w: [u8] = objf_word(l, mut p)
+            vt.push(v2(x, 1.0 - if w.len() == 0 { 0.0 } else { objf_real(w, line)? }))
+        } else if key == b"o" || key == b"g" {
+            let name: str = objf_rest(l, p)
+            // A name that comes back means the same group goes on. An object is always a new one.
+            let old: Option<u64> = .None
+            if key == b"g" { for i in 0..groups.len() { if groups[i].n.len() > 0 && groups[i].name == name { old = .Some(i) } } }
+            if old is .Some(i) { g = i }
+            else if groups[g].n.len() > 0 { groups.push(ObjfGroup { name }); g = groups.len() - 1 }
+            else if !name.is_empty() && (name != "default" || groups[g].name.is_empty()) { groups[g].name = name }
+        } else if key == b"s" {
+            let w: [u8] = objf_word(l, mut p)
+            round = w != b"off" && w != b"0" && w.len() > 0
+        } else if key == b"usemtl" {
+            let name: str = objf_rest(l, p)
+            if names.lookup(name) is .Some(i) { look = .Some(i) } else {
+                let i: u32 = out.looks.len().to_u32()
+                out.looks.push(Look { name: if name.is_empty() { "Material" } else { name.clone() } })
+                names.insert(name, i)
+                look = .Some(i)
+            }
+        } else if key == b"f" {
+            if look.is_none() { look = .Some(out.looks.len().to_u32()); out.looks.push(Look {}) }
+            let n: u32 = 0
+            loop {
+                let w: [u8] = objf_word(l, mut p)
+                if w.len() == 0 || w[0] == '#' { break }
+                let a: u64 = std.bytes.find_byte(w, 0, w.len(), '/')
+                let c: ObjfCorner = ObjfCorner { v: objf_place(w[0..a], v.len(), line)? }
+                if a < w.len() {
+                    let b: u64 = std.bytes.find_byte(w, a + 1, w.len(), '/')
+                    if b > a + 1 { c.t = objf_place(w[a + 1..b], vt.len(), line)? }
+                    if b + 1 < w.len() { c.n = objf_place(w[b + 1..], vn.len(), line)? }
+                }
+                groups[g].c.push(c)
+                n += 1
+            }
+            if n < 3 { fail gltf_no("Line $line is damaged: a face has fewer than three corners") }
+            if n > 1000 { fail gltf_no("Line $line has a face with more than 1000 corners") }
+            groups[g].n.push(n)
+            groups[g].look.push(look ?? 0)
+            if round { groups[g].round = true }
+            faces += 1
+            if faces > MOST_FACES { fail gltf_no("It has more than $MOST_FACES faces, which is too detailed to edit here") }
+        } else if key == b"mtllib" { gltf_note(mut out.notes, "The material file is separate, so colors and pictures were left out") }
+    }
+    for q in groups {
+        let s: GltfSoup = GltfSoup { n: q.n.clone(), look: q.look.clone() }
+        let bent: bool = q.round && vn.len() == 0
+        let from: u64 = 0
+        for k in q.n {
+            let mapped: bool = true
+            let first: u64 = s.p.len()
+            for c in q.c[from..from + k.to_u64()] {
+                if c.v >= v.len() || (c.t != OBJF_NONE && c.t >= vt.len()) || (c.n != OBJF_NONE && c.n >= vn.len()) { fail gltf_no("The file is damaged: a face uses a point that is not there") }
+                s.p.push(v[c.v])
+                if c.t == OBJF_NONE { mapped = false }
+                s.uv.push(if c.t == OBJF_NONE { V2 {} } else { vt[c.t] })
+            }
+            s.mapped.push(mapped)
+            let flat: V3 = V3 {}
+            for i in first..s.p.len() { flat = flat.add(s.p[i].cross(s.p[if i + 1 < s.p.len() { i + 1 } else { first }])) }
+            flat = flat.unit()
+            let last: V3 = V3 {}
+            for c in q.c[from..from + k.to_u64()] { if c.n != OBJF_NONE { let d: V3 = vn[c.n].unit(); if gltf_round(d, flat, last) { bent = true }; last = d } }
+            from += k.to_u64()
+        }
+        gltf_add(mut out, s, q.name, V3 {}, bent)
+    }
+    if out.model.objs.len() == 0 { fail gltf_no("There are no faces in it") }
+    out
+}

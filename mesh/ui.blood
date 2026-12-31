@@ -1,0 +1,785 @@
+namespace mesh
+// The interface kit: input, layout, and what is drawn. It is run anew each frame: the program asks for each button where it wants one, and is told whether it was pressed.
+// Places are in CSS pixels. Colors are 0xRRGGBBAA. Widgets are in `ui_widgets`, colors and directions in `ui_picker`.
+
+// What `Ui.event` takes: kind, then a, b, c and key.
+/// x, y, how hard (0 to 1); key: modifiers.
+pub const EV_MOVE: u32 = 1
+/// x, y, button (0 left, 1 middle, 2 right); key: modifiers.
+pub const EV_DOWN: u32 = 2
+pub const EV_UP: u32 = 3
+/// Right and down, in pixels; key: modifiers.
+pub const EV_WHEEL: u32 = 4
+/// Modifiers, 1 if it repeats by itself; key: which.
+pub const EV_KEY: u32 = 5
+pub const EV_KEY_UP: u32 = 6
+/// key: the character. What is pasted comes the same way.
+pub const EV_CHAR: u32 = 7
+/// The pointer left. The window lost the keyboard.
+pub const EV_LEAVE: u32 = 8
+pub const EV_BLUR: u32 = 9
+
+/// Ctrl is also the Mac's Command.
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 2
+pub const MOD_ALT: u32 = 4
+/// In place of modifiers: whichever.
+pub const MOD_ANY: u32 = 8
+
+// Keys: capital letters, digits and signs by their ASCII number, and these.
+pub const KEY_BACK: u32 = 8
+pub const KEY_TAB: u32 = 9
+pub const KEY_ENTER: u32 = 13
+pub const KEY_ESC: u32 = 27
+pub const KEY_SPACE: u32 = 32
+pub const KEY_LEFT: u32 = 256
+pub const KEY_RIGHT: u32 = 257
+pub const KEY_UP: u32 = 258
+pub const KEY_DOWN: u32 = 259
+pub const KEY_HOME: u32 = 260
+pub const KEY_END: u32 = 261
+pub const KEY_PAGE_UP: u32 = 262
+pub const KEY_PAGE_DOWN: u32 = 263
+pub const KEY_DELETE: u32 = 264
+pub const KEY_SHIFT: u32 = 265
+pub const KEY_CTRL: u32 = 266
+pub const KEY_ALT: u32 = 267
+pub const KEY_F1: u32 = 290
+
+pub const CURSOR_ARROW: u32 = 0
+pub const CURSOR_HAND: u32 = 1
+pub const CURSOR_TEXT: u32 = 2
+pub const CURSOR_EW: u32 = 3
+pub const CURSOR_NS: u32 = 4
+pub const CURSOR_CROSS: u32 = 5
+pub const CURSOR_GRAB: u32 = 6
+pub const CURSOR_GRABBING: u32 = 7
+pub const CURSOR_MOVE: u32 = 8
+pub const CURSOR_NO: u32 = 9
+pub const CURSOR_NONE: u32 = 10
+
+/// Every color of the interface. `..._edge`: the line around it. `..._low`: its lower end. `lit`: a row that is picked. `picked`: text that is. `plate`: controls that lie on the dark view.
+@derive(Copy) pub struct Theme {
+    pub gap: u32
+    pub panel: u32
+    pub panel_low: u32
+    pub panel_edge: u32
+    pub shine: u32
+    pub rule: u32
+    pub well: u32
+    pub well_low: u32
+    pub well_edge: u32
+    pub knob: u32
+    pub knob_low: u32
+    pub knob_edge: u32
+    pub knob_over: u32
+    pub over: u32
+    pub down: u32
+    pub text: u32
+    pub dim: u32
+    pub off: u32
+    pub accent: u32
+    pub accent_low: u32
+    pub accent_edge: u32
+    pub accent_over: u32
+    pub on_accent: u32
+    pub fill: u32
+    pub mark: u32
+    pub picked: u32
+    pub lit: u32
+    pub ring: u32
+    pub pop: u32
+    pub pop_edge: u32
+    pub tip: u32
+    pub on_tip: u32
+    pub shade: u32
+    pub screen: u32
+    pub on_screen: u32
+    pub plate: u32
+    pub plate_over: u32
+}
+pub const THEME_DAY: Theme = Theme {
+    gap: 0x8d9095ff, panel: 0xc9cbceff, panel_low: 0xbfc2c5ff, panel_edge: 0x85888dff, shine: 0xe0e2e4ff, rule: 0xa4a7acff,
+    well: 0xa9acb1ff, well_low: 0xb2b5b9ff, well_edge: 0x84878cff,
+    knob: 0xd9dbddff, knob_low: 0xc6c9ccff, knob_edge: 0x8b8e93ff, knob_over: 0xe6e7e9ff, over: 0x1c1e2114, down: 0x1c1e2129,
+    text: 0x1c1e21ff, dim: 0x43474cff, off: 0x85898eff,
+    accent: 0xb51a32ff, accent_low: 0x9c1127ff, accent_edge: 0x6f0b1aff, accent_over: 0xc3233dff, on_accent: 0xffffffff, fill: 0xe9ebed73, mark: 0xa8152bff, picked: 0xa8152b40, lit: 0xe9ebed8c, ring: 0xa8152bff,
+    pop: 0xdcdee0ff, pop_edge: 0x74777cff, tip: 0x24272aff, on_tip: 0xf0f1f2ff, shade: 0x1416187a, screen: 0x15171aff, on_screen: 0xe8eaecff, plate: 0x34383dd9, plate_over: 0x4a4f55f2,
+}
+pub const THEME_NIGHT: Theme = Theme {
+    gap: 0x1a1c1eff, panel: 0x32353aff, panel_low: 0x2c2f33ff, panel_edge: 0x151719ff, shine: 0x43474cff, rule: 0x1f2225ff,
+    well: 0x1e2023ff, well_low: 0x232629ff, well_edge: 0x141618ff,
+    knob: 0x474b50ff, knob_low: 0x3c4045ff, knob_edge: 0x1b1d20ff, knob_over: 0x53585eff, over: 0xffffff12, down: 0xffffff24,
+    text: 0xe8eaecff, dim: 0xa9aeb4ff, off: 0x6d7278ff,
+    accent: 0xc5273fff, accent_low: 0xab1a30ff, accent_edge: 0x5a0a16ff, accent_over: 0xd6354eff, on_accent: 0xffffffff, fill: 0x51575ea6, mark: 0xe0445bff, picked: 0xd0304866, lit: 0x5a606799, ring: 0xf0647aff,
+    pop: 0x3b3f44ff, pop_edge: 0x101113ff, tip: 0xe4e6e8ff, on_tip: 0x1c1e21ff, shade: 0x0a0b0c99, screen: 0x111315ff, on_screen: 0xe8eaecff, plate: 0x30343ad9, plate_over: 0x474c52f2,
+}
+
+/// The same color with its alpha times `a`.
+pub fn faded(c: u32, a: f32) -> u32 { (c & 0xffffff00) | ((c & 255).to_f32() * std.f32.min(std.f32.max(a, 0.0), 1.0) + 0.5).to_u32() }
+pub fn solid(c: [u8; 3]) -> u32 { (c[0].to_u32() << 24) | (c[1].to_u32() << 16) | (c[2].to_u32() << 8) | 255 }
+
+@derive(Copy) pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+/// Takes a strip off one side and gives it back, no more than there is.
+pub fn Rect.cut_left(mut r: Rect, s: f32) -> Rect { let k: f32 = ui_part(s, r.w); let o: Rect = rect(r.x, r.y, k, r.h); r.x += k; r.w -= k; o }
+pub fn Rect.cut_right(mut r: Rect, s: f32) -> Rect { let k: f32 = ui_part(s, r.w); r.w -= k; rect(r.x + r.w, r.y, k, r.h) }
+pub fn Rect.cut_top(mut r: Rect, s: f32) -> Rect { let k: f32 = ui_part(s, r.h); let o: Rect = rect(r.x, r.y, r.w, k); r.y += k; r.h -= k; o }
+pub fn Rect.cut_bottom(mut r: Rect, s: f32) -> Rect { let k: f32 = ui_part(s, r.h); r.h -= k; rect(r.x, r.y + r.h, r.w, k) }
+pub fn Rect.inset(r: Rect, d: f32) -> Rect { r.inset2(d, d) }
+pub fn Rect.inset2(r: Rect, x: f32, y: f32) -> Rect { rect(r.x + x, r.y + y, std.f32.max(r.w - 2.0 * x, 0.0), std.f32.max(r.h - 2.0 * y, 0.0)) }
+pub fn Rect.has(r: Rect, p: V2) -> bool { p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h }
+/// Part `i` of `n` equal ones, side by side.
+pub fn Rect.split(r: Rect, n: u64, i: u64, gap: f32) -> Rect { let k: f32 = std.num.max(n, 1).to_f32(); let w: f32 = std.f32.max((r.w - gap * (k - 1.0)) / k, 0.0); rect(r.x + i.to_f32() * (w + gap), r.y, w, r.h) }
+/// A piece this big in the middle.
+pub fn Rect.middle(r: Rect, w: f32, h: f32) -> Rect { rect(r.x + (r.w - w) * 0.5, r.y + (r.h - h) * 0.5, w, h) }
+pub fn Rect.center(r: Rect) -> V2 { v2(r.x + r.w * 0.5, r.y + r.h * 0.5) }
+pub fn Rect.and(a: Rect, b: Rect) -> Rect {
+    let x: f32 = std.f32.max(a.x, b.x)
+    let y: f32 = std.f32.max(a.y, b.y)
+    rect(x, y, std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - x, 0.0), std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - y, 0.0))
+}
+fn ui_part(s: f32, all: f32) -> f32 { std.f32.max(std.f32.min(s, all), 0.0) }
+fn ui_clamp(x: f32, lo: f32, hi: f32) -> f32 { if x > lo { if x < hi { x } else { std.f32.max(lo, hi) } } else { lo } }
+
+/// `buttons`, `pressed`, `released`: 1 left, 2 middle, 4 right. The last two only in the frame where it happens. `double`: this press is the second of two quick ones.
+@derive(Copy) pub struct Pointer {
+    pub pos: V2 = V2 { x: -1e6, y: -1e6 }
+    pub delta: V2 = V2 {}
+    pub buttons: u32 = 0
+    pub pressed: u32 = 0
+    pub released: u32 = 0
+    pub double: bool = false
+    pub mods: u32 = 0
+    pub wheel: V2 = V2 {}
+}
+@derive(Copy) struct UiEv { kind: u32, a: f32, b: f32, c: f32, key: u32 }
+/// `code`: a key, or a character if `char`.
+@derive(Copy) struct UiKey { code: u32, mods: u32, char: bool, used: bool = false }
+/// Something open above the rest. `at`: where it hangs. `place`: what it covered when last drawn.
+@derive(Copy) struct UiPop { id: u64, level: u64, at: Rect, seen: bool = true, fresh: bool = true }
+@derive(Copy) struct UiBlock { r: Rect, level: u64, whole: bool }
+/// What is remembered about one thing on screen: scrolled how far, on the way to where, how tall its content is; or whether a section is open.
+@derive(Copy) struct UiMem { at: f32 = 0.0, to: f32 = 0.0, tall: f32 = 0.0 }
+@derive(Copy) struct UiCol { id: u64, r: Rect, x: f32, y: f32, w: f32, gap: f32, section: u64 }
+struct UiSave { level: u64, clip: Rect, clips: Vec<Rect>, place: Vec<Rect>, cols: Vec<UiCol>, section: u64, d: Vec<f32> }
+/// The text being typed in. `at`: the caret, `from`: the other end of what is selected.
+struct UiEdit { id: u64 = 0, c: Vec<u32> = [], at: u64 = 0, from: u64 = 0, shift: f32 = 0.0, since: f64 = 0.0, seen: bool = false }
+
+/// `cursor`: what the pointer should look like. `copy`: text for the clipboard, if not empty. `ask_paste`: wants the clipboard's text.
+/// `trail`, `force`: where the pointer was since the last frame, in order, and how hard it pressed. In the frame of a press it holds only that place.
+/// The program may read all of these. The rest belongs to the kit.
+pub struct Ui {
+    pub letters: Font = Font {}
+    pub t: Theme = THEME_DAY
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub dpr: f32 = 1.0
+    pub now: f64 = 0.0
+    pub dt: f64 = 0.0
+    pub pointer: Pointer = Pointer {}
+    pub trail: Vec<V2> = []
+    pub force: Vec<f32> = []
+    pub held: Vec<u32> = []
+    pub cursor: u32 = 0
+    pub copy: str = ""
+    pub ask_paste: bool = false
+    pub out: Vec<f32> = []
+    pub recent: Vec<[u8; 3]> = []
+    pub again: bool = false
+    q: Vec<UiEv> = []
+    keys: Vec<UiKey> = []
+    push: f32 = 1.0
+    last_down: V2 = V2 { x: -1e6, y: -1e6 }
+    last_time: f64 = -1e9
+    icons: Vec<Vec<IconStroke>> = []
+    // Whose turn it is: held by the pointer, under it, reached by the keyboard.
+    active: u64 = 0
+    active_seen: bool = false
+    hot: u64 = 0
+    last: u64 = 0
+    last_r: Rect = Rect {}
+    /// For tests: every text on the screen with its place, `x y w h text` a line, while `trace` is on.
+    pub trace: bool = false
+    pub said: str = ""
+    focus: u64 = 0
+    ring: bool = false
+    stops: Vec<(u64, u64)> = []
+    reveal: u64 = 0
+    show: Option<Rect> = .None
+    step_in: u32 = 0
+    // What a drag began with.
+    grab: V2 = V2 {}
+    base: f32 = 0.0
+    moved: bool = false
+    edit: UiEdit = UiEdit {}
+    typed: str = ""
+    // Levels: 0 the program, more for what is above it, the last for tips.
+    level: u64 = 0
+    over: u64 = 0
+    d: Vec<f32> = []
+    levels: Vec<Vec<f32>> = []
+    saves: Vec<UiSave> = []
+    pops: Vec<UiPop> = []
+    blocks: Vec<UiBlock> = []
+    blocks_was: Vec<UiBlock> = []
+    owned: Vec<Rect> = []
+    owned_was: Vec<Rect> = []
+    clip: Rect = Rect {}
+    clips: Vec<Rect> = []
+    place: Vec<Rect> = []
+    cols: Vec<UiCol> = []
+    col_n: u64 = 0
+    scope: Vec<u64> = []
+    section: u64 = 0
+    mem: Map<u64, UiMem> = Map.new()
+    pick: u64 = 0
+    find: str = ""
+    find_at: f64 = -1e9
+    bar_id: u64 = 0
+    bar_seen: bool = false
+    drag_to: u64 = 0
+    tip_id: u64 = 0
+    tip_at: f64 = 0.0
+    tip_seen: bool = false
+    tip_warm: f64 = -1e9
+    notes: Vec<(str, f64)> = []
+    hsv: [f32; 3] = [0.0, 0.0, 0.0]
+    hsv_of: [u8; 3] = [0, 0, 0]
+}
+pub const UI_LEVELS: u64 = 10
+/// Numbers in one shape: see `web/ui.wgsl`.
+pub const UI_SHAPE: u64 = 24
+
+pub fn Ui.new() -> Ui {
+    let u: Ui = Ui {}
+    for i in 0..=ICONS { u.icons.push(icon_strokes(i)) }
+    for _ in 0..UI_LEVELS { u.levels.push([]) }
+    u
+}
+pub fn Ui.font(mut u: Ui, medium: [u8], bold: [u8]) { u.letters.load(medium, bold) }
+pub fn Ui.theme(mut u: Ui, night: bool) { u.t = if night { THEME_NIGHT } else { THEME_DAY } }
+
+// ---------- Input ----------
+pub fn Ui.event(mut u: Ui, kind: u32, a: f32, b: f32, c: f32, key: u32) { if u.q.len() < 20000 { u.q.push(UiEv { kind, a, b, c, key }) } }
+
+/// Starts a frame `w` by `h` CSS pixels. `now`: milliseconds.
+/// It takes what happened up to the next press or release; what comes after waits for the next frame, so that a quick click is never missed.
+pub fn Ui.begin(mut u: Ui, w: f32, h: f32, dpr: f32, now: f64) {
+    let r: f32 = if dpr >= 0.25 && dpr <= 8.0 { dpr } else { 1.0 }
+    if u.letters.full || r != u.dpr { u.letters.reset() }
+    u.dpr = r
+    u.w = ui_clamp(w, 0.0, 16384.0); u.h = ui_clamp(h, 0.0, 16384.0)
+    let t: f64 = if now > u.now && now < 1e15 { now } else { u.now }
+    u.dt = std.f64.min(t - u.now, 100.0)
+    u.now = t
+    let p: Pointer = u.pointer
+    let was: V2 = p.pos
+    p.pressed = 0; p.released = 0; p.double = false; p.wheel = V2 {}
+    u.trail.clear(); u.force.clear(); u.keys.clear()
+    u.copy = ""; u.ask_paste = false; u.again = false; u.cursor = CURSOR_ARROW
+    let turned: bool = false
+    let typed: bool = false
+    let n: u64 = 0
+    while n < u.q.len() {
+        let e: UiEv = u.q[n]
+        let bit: u32 = 1u32 << std.num.min(e.c.to_u32(), 2)
+        if e.kind == EV_MOVE {
+            // The press is felt where it was, not where the pointer went next.
+            if turned { break }
+            p.pos = v2(e.a, e.b); p.mods = e.key; u.push = if e.c > 0.0 { e.c } else { 1.0 }
+            u.trail.push(p.pos); u.force.push(u.push)
+        } else if e.kind == EV_DOWN {
+            if turned || typed { break }
+            turned = true
+            p.pos = v2(e.a, e.b); p.mods = e.key
+            u.trail.clear(); u.force.clear(); u.trail.push(p.pos); u.force.push(u.push)
+            p.pressed = bit; p.buttons |= bit
+            if bit == 1 {
+                p.double = u.now - u.last_time < 400.0 && p.pos.sub(u.last_down).len() < 5.0
+                u.last_time = if p.double { -1e9 } else { u.now }
+                u.last_down = p.pos
+            }
+        } else if e.kind == EV_UP {
+            if turned || typed { break }
+            turned = true
+            p.pos = v2(e.a, e.b); p.mods = e.key
+            u.trail.push(p.pos); u.force.push(u.push)
+            if (p.buttons & bit) != 0 { p.released = bit; p.buttons &= ~bit }
+        } else if e.kind == EV_WHEEL { p.wheel = p.wheel.add(v2(e.a, e.b)); p.mods = e.key }
+        else if e.kind == EV_KEY || e.kind == EV_CHAR {
+            if turned { break }
+            typed = true
+            let m: u32 = e.a.to_u32()
+            if e.kind == EV_KEY { p.mods = m; if !u.held.contains(e.key) { u.held.push(e.key) } }
+            u.keys.push(UiKey { code: e.key, mods: m, char: e.kind == EV_CHAR })
+        } else if e.kind == EV_KEY_UP {
+            if typed { break }
+            p.mods = e.a.to_u32()
+            u.held.retain { k => k != e.key }
+        } else if e.kind == EV_LEAVE { if p.buttons == 0 { p.pos = v2(-1e6, -1e6) } }
+        else if e.kind == EV_BLUR { p.buttons = 0; p.mods = 0; u.held.clear(); u.active = 0 }
+        n += 1
+    }
+    u.q.drop_front(n)
+    p.delta = if was.x > -1e5 && p.pos.x > -1e5 { p.pos.sub(was) } else { V2 {} }
+    u.pointer = p
+
+    for i in 0..u.levels.len() { u.levels[i].clear() }
+    u.d.clear()
+    u.saves.clear(); u.level = 0
+    std.mem.swap(mut u.blocks, mut u.blocks_was); u.blocks.clear()
+    std.mem.swap(mut u.owned, mut u.owned_was); u.owned.clear()
+    u.over = 0
+    for b in u.blocks_was { if (b.whole || b.r.has(p.pos)) && b.level > u.over { u.over = b.level } }
+    u.clips.clear(); u.clip = rect(0.0, 0.0, u.w, u.h)
+    u.place.clear(); u.cols.clear(); u.col_n = 0
+    u.said = ""
+    u.scope.clear(); u.section = 0
+    u.hot = 0; u.stops.clear(); u.active_seen = false; u.edit.seen = false; u.bar_seen = false; u.tip_seen = false
+    for i in 0..u.pops.len() { u.pops[i].seen = false }
+}
+
+/// Ends the frame. True if another should follow right away: something moves, or input is still waiting.
+pub fn Ui.end(mut u: Ui) -> bool {
+    while u.saves.len() > 0 { u.sink() }
+    ui_overlays(mut u)
+    if u.edit.id != 0 && !u.edit.seen { u.edit = UiEdit {} }
+    if u.step_in > 0 { u.step_in -= 1 }
+    if u.active != 0 && !u.active_seen { u.active = 0 }
+    if u.pointer.released != 0 && u.pointer.buttons == 0 { u.active = 0 }
+    u.pops.retain { p => p.seen }
+    for i in 0..u.pops.len() { u.pops[i].fresh = false }
+    if !u.bar_seen { u.bar_id = 0 }
+    ui_tab(mut u)
+    std.mem.swap(mut u.levels[0], mut u.d)
+    u.out.clear()
+    for l in u.levels { u.out.append_copy(l) }
+    if u.edit.id != 0 || u.notes.len() > 0 || u.letters.full { u.again = true }
+    u.again || u.q.len() > 0
+}
+/// The frame's shapes, `UI_SHAPE` numbers each.
+pub fn Ui.data(u: Ui) -> [f32] from { u } { u.out.view_of() }
+pub fn Ui.count(u: Ui) -> u64 { u.out.len() / UI_SHAPE }
+/// Whether the letters changed: rows `letters.lo` until `letters.hi` of `letters.px`. `atlas_taken` once they are on their way.
+pub fn Ui.atlas_dirty(u: Ui) -> bool { u.letters.hi > u.letters.lo }
+pub fn Ui.atlas_taken(mut u: Ui) { u.letters.lo = 0; u.letters.hi = 0 }
+
+/// Tab goes to the next widget of the topmost level, shift and Tab to the one before.
+fn ui_tab(mut u: Ui) {
+    let back: bool = false
+    let go: bool = false
+    for i in 0..u.keys.len() { let k: UiKey = u.keys[i]; if !k.used && !k.char && k.code == KEY_TAB && (k.mods & 6) == 0 { go = true; back = (k.mods & 1) != 0; u.keys[i].used = true } }
+    if !go { return }
+    let top: u64 = 0
+    for b in u.blocks { if b.whole { top = std.num.max(top, b.level) } }
+    let ids: Vec<u64> = []
+    let at: Option<u64> = .None
+    for s in u.stops { if s.1 == top { if s.0 == u.focus { at = .Some(ids.len()) }; ids.push(s.0) } }
+    if ids.len() == 0 { return }
+    let n: u64 = ids.len()
+    let next: u64 = match at { .Some(i) => if back { (i + n - 1) % n } else { (i + 1) % n }, .None => if back { n - 1 } else { 0 } }
+    u.focus = ids[next]
+    u.reveal = u.focus
+    u.ring = true
+    u.again = true
+}
+
+/// Whether a key went down in this frame and nothing on screen used it. Ask after the widgets.
+pub fn Ui.key(u: Ui, k: u32, mods: u32 = 0) -> bool {
+    for e in u.keys { if !e.char && !e.used && e.code == k && (mods == MOD_ANY || e.mods == mods) { return true } }
+    false
+}
+/// The same, and nobody after gets it.
+pub fn Ui.use_key(mut u: Ui, k: u32, mods: u32 = 0) -> bool {
+    for i in 0..u.keys.len() { let e: UiKey = u.keys[i]; if !e.char && !e.used && e.code == k && (mods == MOD_ANY || e.mods == mods) { u.keys[i].used = true; return true } }
+    false
+}
+pub fn Ui.holding(u: Ui, k: u32) -> bool { u.held.contains(k) }
+/// Nothing on screen wants the keyboard: no text is being typed and nothing is open above the program.
+pub fn Ui.keys_free(u: Ui) -> bool { u.edit.id == 0 && u.pops.len() == 0 && !ui_covered(u) }
+fn ui_covered(u: Ui) -> bool { for b in u.blocks_was { if b.whole { return true } }; for b in u.blocks { if b.whole { return true } }; false }
+/// The pointer is here, and no widget or anything above has it. What the program draws itself asks this.
+pub fn Ui.free(u: Ui, r: Rect) -> bool {
+    if u.over != 0 || u.active != 0 || u.hot != 0 || !r.has(u.pointer.pos) { return false }
+    for o in u.owned_was { if o.has(u.pointer.pos) { return false } }
+    for o in u.owned { if o.has(u.pointer.pos) { return false } }
+    true
+}
+
+// ---------- Names ----------
+@overflow(wrap) fn ui_mix(a: u64, b: u64) -> u64 { let x: u64 = (a ^ b) * 0x9e3779b97f4a7c15; (x ^ (x >> 29)) * 0xbf58476d1ce4e5b9 }
+@overflow(wrap) fn ui_hash(s: str) -> u64 { let h: u64 = 0xcbf29ce484222325; for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 0x100000001b3 }; h }
+/// The same number each frame for the same name in the same place: a widget's name, the section it is in, and what `push_id` put around it.
+pub fn Ui.id(u: Ui, name: str) -> u64 {
+    let s: u64 = if u.scope.len() > 0 { u.scope[u.scope.len() - 1] } else { 7 }
+    std.num.max(ui_mix(ui_mix(s, u.section), ui_hash(name)), 1)
+}
+/// Sets apart widgets with the same names, as in the rows of a list.
+pub fn Ui.push_id(mut u: Ui, n: u64) { let s: u64 = if u.scope.len() > 0 { u.scope[u.scope.len() - 1] } else { 7 }; u.scope.push(ui_mix(s, n + 1)) }
+pub fn Ui.pop_id(mut u: Ui) { let _ = try u.scope.pop() }
+fn Ui.mem_of(u: Ui, id: u64) -> UiMem { u.mem.lookup(id) ?? UiMem {} }
+
+// ---------- Who gets the pointer ----------
+/// `over`: under the pointer. `held`: pressed here and not let go. `begin`, `end`: that starts, that stops. `click`: let go over it, or done with the keyboard. `focus`: the keyboard is on it, and shows.
+@derive(Copy) pub struct Act { pub over: bool = false, pub held: bool = false, pub begin: bool = false, pub end: bool = false, pub click: bool = false, pub focus: bool = false }
+/// The pointer is here and nothing is above. Where two overlap, the one that asks first has it.
+fn Ui.under(mut u: Ui, id: u64, r: Rect) -> bool {
+    let c: Rect = r.and(u.clip)
+    if u.level == 0 { u.owned.push(c) }
+    let on: bool = u.level == u.over && c.has(u.pointer.pos) && (u.hot == 0 || u.hot == id) && (u.active == 0 || u.active == id)
+    if on { u.hot = id }
+    on
+}
+/// Where the widget before this one is, for opening something beside it.
+pub fn Ui.last_place(u: Ui) -> Rect { u.last_r }
+/// What every widget that can be pressed does. `off`: not now.
+pub fn Ui.act(mut u: Ui, id: u64, r: Rect, off: bool = false) -> Act {
+    let a: Act = Act {}
+    a.over = u.under(id, r)
+    u.last = id
+    u.last_r = r
+    if off { a.over = false; return a }
+    u.stops.push((id, u.level))
+    if u.reveal == id { u.reveal = 0; u.show = .Some(r) }
+    if a.over && (u.pointer.pressed & 1) != 0 { u.active = id; u.focus = id; u.ring = false; u.grab = u.pointer.pos; u.moved = false; a.begin = true }
+    if u.active == id {
+        u.active_seen = true
+        a.held = true
+        if (u.pointer.released & 1) != 0 { a.held = false; a.end = true; a.click = a.over; u.active = 0 }
+    }
+    a.focus = u.focus == id && u.ring && u.edit.id == 0
+    if a.focus && (u.use_key(KEY_ENTER) || u.use_key(KEY_SPACE)) { a.click = true }
+    a
+}
+/// What the program draws itself, like the 3D view: the pointer is its own where nothing else has it, and stays its own from a press there, with any button, until all are let go. `click`: it hardly moved.
+/// Ask after everything that lies on top of it.
+pub fn Ui.area(mut u: Ui, name: str, r: Rect) -> Act {
+    let id: u64 = ui_mix(u.id(name), 17)
+    let a: Act = Act { over: if u.active == id { r.has(u.pointer.pos) } else { u.free(r) } }
+    if a.over && u.active == 0 && u.pointer.pressed != 0 { u.active = id; u.focus = 0; u.ring = false; u.grab = u.pointer.pos; u.moved = false; a.begin = true }
+    if u.active == id {
+        u.active_seen = true
+        a.held = true
+        if u.pointer.pos.sub(u.grab).len() > 3.0 { u.moved = true }
+        if u.pointer.buttons == 0 { a.held = false; a.end = true; a.click = !u.moved; u.active = 0 }
+    }
+    a
+}
+/// Claims a place on the program's own level, so that `free` is false there.
+pub fn Ui.own(mut u: Ui, r: Rect) { if u.level == 0 { u.owned.push(r.and(u.clip)) } }
+
+// ---------- Levels ----------
+/// Everything until `sink` is drawn above the rest and gets the pointer first. `whole`: nothing below gets it, wherever it is.
+fn Ui.rise(mut u: Ui, r: Rect, whole: bool) {
+    let to: u64 = std.num.min(u.level + 1, UI_LEVELS - 2)
+    let s: UiSave = UiSave { level: u.level, clip: u.clip, clips: std.mem.take(mut u.clips), place: std.mem.take(mut u.place), cols: std.mem.take(mut u.cols), section: u.section, d: std.mem.take(mut u.levels[to]) }
+    std.mem.swap(mut s.d, mut u.d)
+    u.saves.push(move s)
+    u.level = to
+    u.clip = rect(0.0, 0.0, u.w, u.h)
+    u.blocks.push(UiBlock { r, level: to, whole })
+}
+fn Ui.sink(mut u: Ui) {
+    let s: UiSave = u.saves.pop() catch { _ => return }
+    std.mem.swap(mut s.d, mut u.d)
+    u.levels[u.level] = std.mem.take(mut s.d)
+    u.level = s.level
+    u.clip = s.clip
+    u.clips = std.mem.take(mut s.clips)
+    u.place = std.mem.take(mut s.place)
+    u.cols = std.mem.take(mut s.cols)
+    u.section = s.section
+}
+/// Only what is inside `r` is drawn and can be pressed, until `unclip`.
+pub fn Ui.clip_to(mut u: Ui, r: Rect) { u.clips.push(u.clip); u.clip = u.clip.and(r) }
+pub fn Ui.unclip(mut u: Ui) { u.clip = u.clips.pop() catch { _ => rect(0.0, 0.0, u.w, u.h) } }
+
+/// Opens what `pop_begin` with this number shows, hanging from `at`.
+fn Ui.pop_open(mut u: Ui, id: u64, at: Rect) {
+    let l: u64 = u.level + 1
+    u.pops.retain { p => p.level < l }
+    u.pops.push(UiPop { id, level: l, at })
+    u.pick = std.u64.MAX; u.find = ""; u.again = true
+    u.mem.insert(id, UiMem {})
+}
+fn Ui.pop_close(mut u: Ui, id: u64) {
+    let l: u64 = std.u64.MAX
+    for p in u.pops { if p.id == id { l = p.level } }
+    u.pops.retain { p => p.level < l }
+    u.again = true
+}
+fn Ui.is_open(u: Ui, id: u64) -> bool { for p in u.pops { if p.id == id { return true } }; false }
+/// If it is open: draws its back, `w` by `h`, beside where it hangs and within the window, and starts it. `side`: to the right, otherwise below or above.
+fn Ui.pop_begin(mut u: Ui, id: u64, w: f32, h: f32, side: bool = false) -> Option<Rect> {
+    let at: Option<Rect> = .None
+    let fresh: bool = false
+    for i in 0..u.pops.len() { if u.pops[i].id == id { u.pops[i].seen = true; at = .Some(u.pops[i].at); fresh = u.pops[i].fresh } }
+    let .Some(a) = at else { return .None }
+    let tall: f32 = std.f32.min(h, u.h - 8.0)
+    let r: Rect = rect(a.x, a.y + a.h + 2.0, w, tall)
+    if side { r = rect(a.x + a.w + 4.0, a.y, w, tall) }
+    else if r.y + r.h > u.h - 4.0 { r.y = if a.y - 2.0 - tall >= 4.0 { a.y - 2.0 - tall } else { u.h - 4.0 - tall } }
+    if side && r.x + w > u.w - 4.0 { r.x = a.x - 4.0 - w }
+    r.x = std.f32.max(std.f32.min(r.x, u.w - 4.0 - w), 4.0)
+    r.y = std.f32.max(std.f32.min(r.y, u.h - 4.0 - tall), 4.0)
+    // A press elsewhere closes it, and does nothing else.
+    let mine: bool = u.over == u.level + 1 || u.over == u.level
+    if !fresh && mine && u.pointer.pressed != 0 && !r.has(u.pointer.pos) { u.pop_close(id); return .None }
+    u.rise(r, true)
+    ui_card(mut u, r)
+    .Some(r)
+}
+/// Ends it. Escape closes it.
+fn Ui.pop_end(mut u: Ui, id: u64) {
+    if u.edit.id == 0 && u.use_key(KEY_ESC) { u.pop_close(id) }
+    u.sink()
+}
+fn ui_card(mut u: Ui, r: Rect) {
+    u.shadow(r, 16.0, 4.0)
+    u.fill(r, u.t.pop, round: 4.0, edge: u.t.pop_edge)
+}
+
+// ---------- Layout ----------
+/// Everything in it goes from the top down, each across its whole width, until `end_column`. Scrolls when it is too tall.
+pub fn Ui.column(mut u: Ui, r: Rect, o: Column = Column {}) {
+    u.col_n += 1
+    let id: u64 = ui_mix(ui_mix(u.level, u.col_n), ui_hash(o.name))
+    let m: UiMem = u.scroll_at(id, r)
+    u.cols.push(UiCol { id, r, x: r.x + o.pad, y: r.y + o.top - m.at, w: std.f32.max(r.w - 2.0 * o.pad, 0.0), gap: o.gap, section: u.section })
+    u.clip_to(r)
+}
+/// `name` sets it apart, if there may be more or fewer columns before it. `pad`: room at the sides. `top`: above and below. `gap`: between rows.
+pub struct Column { pub name: str = "", pub pad: f32 = 12.0, pub top: f32 = 8.0, pub gap: f32 = 4.0 }
+/// How tall what is in it was.
+pub fn Ui.end_column(mut u: Ui) -> f32 {
+    let c: UiCol = u.cols.pop() catch { _ => return 0.0 }
+    let m: UiMem = u.mem_of(c.id)
+    let tall: f32 = c.y + u.snap(m.at) - c.r.y - c.gap + 8.0
+    u.unclip()
+    u.section = c.section
+    u.scroll_end(c.id, c.r, tall)
+    tall
+}
+/// The next place in the column, `h` tall.
+pub fn Ui.row(mut u: Ui, h: f32 = 24.0) -> Rect {
+    let n: u64 = u.cols.len()
+    if n == 0 { return rect(0.0, 0.0, u.w, h) }
+    let c: UiCol = u.cols[n - 1]
+    u.cols[n - 1].y = c.y + h + c.gap
+    rect(c.x, c.y, c.w, h)
+}
+pub fn Ui.gap(mut u: Ui, h: f32) { let n: u64 = u.cols.len(); if n > 0 { u.cols[n - 1].y += h } }
+/// Where the next widget goes, instead of a row of its own.
+pub fn Ui.at(mut u: Ui, r: Rect) { u.place.clear(); u.place.push(r) }
+/// The next `n` widgets share one row.
+pub fn Ui.split(mut u: Ui, n: u64, h: f32 = 24.0, gap: f32 = 4.0) { let r: Rect = u.row(h); u.place.clear(); for i in 0..std.num.min(n, 64) { u.place.push(r.split(n, i, gap)) } }
+fn Ui.next(mut u: Ui, h: f32) -> Rect { if u.place.len() > 0 { u.place.remove(0) catch { _ => Rect {} } } else { u.row(h) } }
+
+/// Where a scrolling place stands, on its way to where it should be.
+fn Ui.scroll_at(mut u: Ui, id: u64, r: Rect) -> UiMem {
+    let m: UiMem = u.mem_of(id)
+    let most: f32 = std.f32.max(m.tall - r.h, 0.0)
+    m.to = ui_clamp(m.to, 0.0, most)
+    let d: f32 = m.to - m.at
+    if std.f32.abs(d) < 0.5 { m.at = m.to } else { m.at += d * (1.0 - std.f32.exp(u.dt.to_f32() * -0.028)); u.again = true }
+    m.at = ui_clamp(m.at, 0.0, most)
+    u.mem.insert(id, m)
+    m.at = u.snap(m.at)
+    m
+}
+/// Takes the wheel, brings what the keyboard went to into view, and draws the bar.
+fn Ui.scroll_end(mut u: Ui, id: u64, r: Rect, tall: f32) {
+    let m: UiMem = u.mem_of(id)
+    let most: f32 = std.f32.max(tall - r.h, 0.0)
+    if m.tall != tall { m.tall = tall; if most > 0.0 { u.again = true } }
+    if u.show is .Some(s) && s.x >= r.x - 1.0 && s.x < r.x + r.w {
+        if s.y < r.y + 8.0 { m.to = m.at + s.y - r.y - 8.0 } else if s.y + s.h > r.y + r.h - 8.0 { m.to = m.at + s.y + s.h - r.y - r.h + 8.0 }
+        u.show = .None
+        u.again = true
+    }
+    if most > 0.0 {
+        if u.level == u.over && u.pointer.wheel.y != 0.0 && r.and(u.clip).has(u.pointer.pos) && u.active == 0 { m.to += u.pointer.wheel.y; u.pointer.wheel = V2 {}; u.again = true }
+        let track: Rect = rect(r.x + r.w - 10.0, r.y + 2.0, 10.0, r.h - 4.0)
+        let size: f32 = std.f32.max(track.h * r.h / tall, 20.0)
+        let room: f32 = std.f32.max(track.h - size, 1.0)
+        let bar: u64 = ui_mix(id, 1)
+        let over: bool = u.under(bar, track)
+        if over && (u.pointer.pressed & 1) != 0 { u.active = bar; u.grab = u.pointer.pos; u.base = m.at }
+        if u.active == bar {
+            u.active_seen = true
+            m.to = u.base + (u.pointer.pos.y - u.grab.y) * most / room
+            m.at = ui_clamp(m.to, 0.0, most)
+            u.again = true
+        }
+        let k: Rect = rect(track.x + 3.0, track.y + room * ui_clamp(m.at / most, 0.0, 1.0), 4.0, size)
+        u.fill(k, if over || u.active == bar { u.t.dim } else { faded(u.t.dim, 0.5) }, round: 2.0)
+    }
+    m.to = ui_clamp(m.to, 0.0, most)
+    u.mem.insert(id, m)
+}
+/// A place whose content is `tall`, scrolled with the wheel. Gives where the content starts; everything until `end_scroll` is clipped to `r`.
+pub fn Ui.scroll(mut u: Ui, name: str, r: Rect, tall: f32) -> Rect {
+    let id: u64 = u.id(name)
+    let m: UiMem = u.scroll_at(id, r)
+    u.clip_to(r)
+    u.cols.push(UiCol { id, r, x: tall, y: 0.0, w: 0.0, gap: 0.0, section: u.section })
+    rect(r.x, r.y - m.at, r.w, tall)
+}
+pub fn Ui.end_scroll(mut u: Ui) { let c: UiCol = u.cols.pop() catch { _ => return }; u.unclip(); u.scroll_end(c.id, c.r, c.x) }
+
+// ---------- Drawing ----------
+/// One shape as it is sent: see `web/ui.wgsl`. Places are in CSS pixels here.
+@derive(Copy) struct UiShape { kind: f32, x: f32, y: f32, w: f32, h: f32, top: u32 = 0, low: u32 = 0, round: f32 = 0.0, wide: f32 = 0.0, soft: f32 = 0.0, a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 0.0, image: u32 = 0, flags: u32 = 0 }
+/// `s` in real pixels, except its clip.
+fn Ui.put(mut u: Ui, s: UiShape) {
+    let k: f32 = u.dpr
+    let c: Rect = u.clip
+    if !(c.w > 0.0 && c.h > 0.0) || u.d.len() > 2000000 { return }
+    u.d.reserve(UI_SHAPE)
+    u.d.push(s.x); u.d.push(s.y); u.d.push(s.w); u.d.push(s.h)
+    u.d.push(std.f32.round(c.x * k)); u.d.push(std.f32.round(c.y * k)); u.d.push(std.f32.round((c.x + c.w) * k)); u.d.push(std.f32.round((c.y + c.h) * k))
+    u.d.push((s.top >> 8).to_f32()); u.d.push((s.top & 255).to_f32() / 255.0); u.d.push((s.low >> 8).to_f32()); u.d.push((s.low & 255).to_f32() / 255.0)
+    u.d.push(s.kind); u.d.push(s.round); u.d.push(s.wide); u.d.push(s.soft)
+    u.d.push(s.a); u.d.push(s.b); u.d.push(s.c); u.d.push(s.d)
+    u.d.push(s.image.to_f32()); u.d.push(s.flags.to_f32()); u.d.push(0.0); u.d.push(0.0)
+}
+/// Whether any of it can be seen, with `m` around it.
+fn Ui.seen(u: Ui, r: Rect, m: f32 = 0.0) -> bool { let c: Rect = u.clip; r.x + r.w + m > c.x && r.y + r.h + m > c.y && r.x - m < c.x + c.w && r.y - m < c.y + c.h }
+/// The thinnest line that is sharp, in CSS pixels.
+pub fn Ui.hair(u: Ui) -> f32 { std.f32.max(std.f32.floor(u.dpr + 0.25), 1.0) / u.dpr }
+/// On whole real pixels.
+pub fn Ui.snap(u: Ui, x: f32) -> f32 { std.f32.round(x * u.dpr) / u.dpr }
+fn ui_real(u: Ui, r: Rect) -> Rect { let x: f32 = std.f32.round(r.x * u.dpr); let y: f32 = std.f32.round(r.y * u.dpr); rect(x, y, std.f32.round((r.x + r.w) * u.dpr) - x, std.f32.round((r.y + r.h) * u.dpr) - y) }
+
+/// `round`: corners. `to`: the color at the bottom, if another. `edge`: a line inside its border. `square`: corners left sharp, 1 top left, 2 top right, 4 bottom right, 8 bottom left. `across`: from left to right.
+pub struct Fill { pub round: f32 = 0.0, pub to: u32 = 0, pub edge: u32 = 0, pub wide: f32 = 0.0, pub square: u32 = 0, pub across: bool = false }
+pub fn Ui.fill(mut u: Ui, r: Rect, c: u32, o: Fill = Fill {}) {
+    if !u.seen(r) { return }
+    let q: Rect = ui_real(u, r)
+    if !(q.w > 0.0 && q.h > 0.0) { return }
+    let wide: f32 = if o.edge == 0 { 0.0 } else { std.f32.max(std.f32.round(o.wide * u.dpr), u.hair() * u.dpr) }
+    u.put(UiShape { kind: 0.0, x: q.x, y: q.y, w: q.w, h: q.h, top: c, low: if o.to == 0 { c } else { o.to }, round: o.round * u.dpr, wide, a: (o.edge >> 8).to_f32(), b: (o.edge & 255).to_f32() / 255.0, flags: (if o.across { 1 } else { 0 }) | (o.square << 4) })
+}
+/// Under something that floats: `soft` wide, `down` lower.
+pub fn Ui.shadow(mut u: Ui, r: Rect, soft: f32, down: f32) {
+    let k: f32 = u.dpr
+    u.put(UiShape { kind: 0.0, x: (r.x + 1.0) * k, y: (r.y + down) * k, w: (r.w - 2.0) * k, h: r.h * k, top: 0x0000006e, low: 0x0000006e, round: 6.0 * k, soft: soft * k })
+}
+/// A sharp line one pixel thin, `at` its left or top.
+pub fn Ui.rule(mut u: Ui, x: f32, y: f32, long: f32, c: u32) { u.fill(rect(x, u.snap(y), long, u.hair()), c) }
+pub fn Ui.rule_down(mut u: Ui, x: f32, y: f32, long: f32, c: u32) { u.fill(rect(u.snap(x), y, u.hair(), long), c) }
+
+pub fn Ui.line(mut u: Ui, a: V2, b: V2, wide: f32, c: u32) { u.dashes(a, b, wide, c, 0.0, 0.0) }
+/// `on` drawn, `off` not, and so on.
+pub fn Ui.dashes(mut u: Ui, a: V2, b: V2, wide: f32, c: u32, on: f32, off: f32) {
+    let k: f32 = u.dpr
+    if !u.seen(rect(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.abs(a.x - b.x), std.f32.abs(a.y - b.y)), wide + 2.0) { return }
+    u.put(UiShape { kind: 3.0, x: a.x * k, y: a.y * k, w: b.x * k, h: b.y * k, top: c, wide: wide * k, a: on * k, b: off * k })
+}
+pub fn Ui.polyline(mut u: Ui, p: [V2], wide: f32, c: u32, closed: bool = false) {
+    if p.len() < 2 { return }
+    for i in 0..p.len() - 1 { u.line(p[i], p[i + 1], wide, c) }
+    if closed { u.line(p[p.len() - 1], p[0], wide, c) }
+}
+/// Four corners, or three if `d` is `c`. `rim`: sides that get smooth edges, one bit each, from `a` to `b` on.
+pub fn Ui.patch(mut u: Ui, a: V2, b: V2, c: V2, d: V2, color: u32, rim: u32 = 15) {
+    let k: f32 = u.dpr
+    let x: f32 = std.f32.min(std.f32.min(a.x, b.x), std.f32.min(c.x, d.x))
+    let y: f32 = std.f32.min(std.f32.min(a.y, b.y), std.f32.min(c.y, d.y))
+    if !u.seen(rect(x, y, std.f32.max(std.f32.max(a.x, b.x), std.f32.max(c.x, d.x)) - x, std.f32.max(std.f32.max(a.y, b.y), std.f32.max(c.y, d.y)) - y), 1.0) { return }
+    u.put(UiShape { kind: 5.0, x: a.x * k, y: a.y * k, w: b.x * k, h: b.y * k, top: color, a: c.x * k, b: c.y * k, c: d.x * k, d: d.y * k, flags: rim })
+}
+/// Filled, for outlines without hollows.
+pub fn Ui.polygon(mut u: Ui, p: [V2], c: u32) { for i in 1..std.num.max(p.len(), 2) - 1 { u.patch(p[0], p[i], p[i + 1], p[i + 1], c, 2 | (if i == 1 { 1 } else { 0 }) | (if i + 2 == p.len() { 8 } else { 0 })) } }
+/// Part of a ring, from and to in radians, clockwise from the right.
+pub fn Ui.arc(mut u: Ui, m: V2, radius: f32, from: f32, to: f32, wide: f32, c: u32) {
+    if !u.seen(rect(m.x - radius, m.y - radius, 2.0 * radius, 2.0 * radius), wide + 1.0) { return }
+    let k: f32 = u.dpr
+    u.put(UiShape { kind: 4.0, x: m.x * k, y: m.y * k, w: radius * k, h: 0.0, top: c, wide: wide * k, a: from, b: to })
+}
+pub fn Ui.circle(mut u: Ui, m: V2, radius: f32, wide: f32, c: u32) { u.arc(m, radius, 0.0, 6.2831855, wide, c) }
+pub fn Ui.disc(mut u: Ui, m: V2, radius: f32, c: u32, edge: u32 = 0) {
+    let r: Rect = rect(m.x - radius, m.y - radius, 2.0 * radius, 2.0 * radius)
+    if !u.seen(r, 1.0) { return }
+    let k: f32 = u.dpr
+    u.put(UiShape { kind: 0.0, x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k, top: c, low: c, round: radius * k, wide: if edge == 0 { 0.0 } else { u.hair() * k }, a: (edge >> 8).to_f32(), b: (edge & 255).to_f32() / 255.0 })
+}
+
+/// Which part of the picture, and how. `smooth`: blurs between dots, otherwise they stay squares. `opaque`: without its alpha. `channel`: 1 to 4 shows only red, green, blue or alpha, as gray. `check`: squares behind it. `tint`: multiplied in.
+pub struct Pic { pub u0: f32 = 0.0, pub v0: f32 = 0.0, pub u1: f32 = 1.0, pub v1: f32 = 1.0, pub smooth: bool = false, pub opaque: bool = false, pub channel: u32 = 0, pub check: bool = false, pub round: f32 = 0.0, pub tint: u32 = 0xffffffff }
+pub fn Ui.image(mut u: Ui, r: Rect, id: u32, o: Pic = Pic {}) {
+    if !u.seen(r) { return }
+    let q: Rect = ui_real(u, r)
+    if o.check { u.checks(r, 6.0) }
+    let flags: u32 = (if o.smooth { 1 } else { 0 }) | (if o.opaque { 2 } else { 0 }) | (if o.channel > 0 { 256 | (((o.channel - 1) & 3) << 2) } else { 0 })
+    if id > 1 { u.put(UiShape { kind: 2.0, x: q.x, y: q.y, w: q.w, h: q.h, top: o.tint, round: o.round * u.dpr, a: o.u0, b: o.v0, c: o.u1, d: o.v1, image: id, flags }) }
+}
+/// Gray squares, which stand for nothing being there.
+pub fn Ui.checks(mut u: Ui, r: Rect, size: f32) {
+    if !u.seen(r) { return }
+    let q: Rect = ui_real(u, r)
+    u.put(UiShape { kind: 6.0, x: q.x, y: q.y, w: q.w, h: q.h, top: 0x9a9da1ff, low: 0x7d8084ff, round: std.f32.max(std.f32.round(size * u.dpr), 1.0) })
+}
+
+/// `align`: 0 left, 1 middle, 2 right. `color`: 0 is the theme's own. `even`: digits all equally wide. It is cut with an ellipsis where it does not fit.
+pub struct Type { pub size: f32 = 13.0, pub bold: bool = false, pub color: u32 = 0, pub align: u32 = 0, pub even: bool = false }
+pub fn Ui.note(mut u: Ui, r: Rect, s: str) { u.said = "${u.said}${r.x} ${r.y} ${r.w} ${r.h} $s\n" }
+/// One line of text in the middle of `r`'s height. Gives its width.
+pub fn Ui.text(mut u: Ui, r: Rect, s: str, o: Type = Type {}) -> f32 {
+    if s.is_empty() || !u.seen(r) { return 0.0 }
+    if u.trace { u.note(r, s) }
+    let w: f32 = u.measure(s, o)
+    let x: f32 = if o.align == 1 { r.x + (r.w - w) * 0.5 } else if o.align == 2 { r.x + r.w - w } else { r.x }
+    let (cap, _): (f32, f32) = u.letters.heights(o.bold)
+    let y: f32 = r.y + r.h * 0.5 + cap * o.size * 0.5
+    let c: u32 = if o.color == 0 { u.t.text } else { o.color }
+    if w > r.w + 0.5 { let cut: str = u.letters.fit(s, o.size, o.bold, r.w); u.letter_row(v2(r.x, y), cut, o.size, o.bold, c, o.even); return r.w }
+    u.letter_row(v2(x, y), s, o.size, o.bold, c, o.even)
+    w
+}
+/// How wide it would be.
+pub fn Ui.measure(u: Ui, s: str, o: Type = Type {}) -> f32 {
+    let w: f32 = 0.0
+    for ch in s.chars() { let c: u32 = ch; w += u.letters.step(c, o.bold, o.even) }
+    w * o.size
+}
+/// Letters from `p` on, the left end of the line they stand on.
+pub fn Ui.letter_row(mut u: Ui, p: V2, s: str, size: f32, bold: bool, c: u32, even: bool = false) {
+    let k: f32 = u.dpr
+    let px: f32 = size * k
+    let pen: f32 = p.x * k + 0.125
+    let base: f32 = std.f32.round(p.y * k)
+    if !(std.f32.abs(pen) < 1e6 && std.f32.abs(base) < 1e6) { return }
+    for ch in s.chars() {
+        let q: u32 = ch
+        let step: f32 = u.letters.step(q, bold, even) * px
+        let at: f32 = if even && q >= 48 && q < 58 { pen + (step - u.letters.step(q, bold, false) * px) * 0.5 } else { pen }
+        let x: f32 = std.f32.floor(at)
+        if u.letters.glyph(q, px, bold, ((at - x) * 4.0).to_u32()) is .Some(g) {
+            let gx: f32 = x + g.dx.to_f32()
+            if gx < (u.clip.x + u.clip.w) * k && gx + g.w.to_f32() > u.clip.x * k { u.put(UiShape { kind: 1.0, x: gx, y: base + g.dy.to_f32(), w: g.w.to_f32(), h: g.h.to_f32(), top: c, a: g.x.to_f32(), b: g.y.to_f32() }) }
+        }
+        pen += step
+    }
+}
+
+/// An icon in the middle of `r`. `color`: 0 is the theme's own.
+pub struct Ink { pub color: u32 = 0, pub size: f32 = 18.0 }
+pub fn Ui.icon(mut u: Ui, r: Rect, i: u32, o: Ink = Ink {}) {
+    if i == 0 || i.to_u64() >= u.icons.len() || !u.seen(r) { return }
+    let k: f32 = o.size / 20.0
+    // Its lines are 1.6 wide: straight ones look sharpest when its corner is on a whole pixel.
+    let q: V2 = v2(u.snap(r.x + (r.w - o.size) * 0.5), u.snap(r.y + (r.h - o.size) * 0.5))
+    let full: u32 = if o.color == 0 { u.t.text } else { o.color }
+    let n: u64 = i.to_u64()
+    for j in 0..u.icons[n].len() {
+        let s: IconStroke = u.icons[n][j]
+        let color: u32 = if s.faint { faded(full, 0.34) } else { full }
+        let a: V2 = q.add(s.a.scale(k))
+        if s.kind == 0 { u.line(a, q.add(s.b.scale(k)), s.w * k, color) }
+        else if s.kind == 1 { u.arc(a, s.b.x * k, s.c.x * 0.017453293, s.c.y * 0.017453293, s.w * k, color) }
+        else if s.kind == 2 { u.disc(a, s.b.x * k, color) }
+        else { u.patch(a, q.add(s.b.scale(k)), q.add(s.c.scale(k)), q.add(s.d.scale(k)), color, s.rim) }
+    }
+}

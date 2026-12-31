@@ -1,0 +1,9 @@
+namespace mesh
+test "every icon has strokes inside its square" {
+    for i in 1..=ICONS {
+        let s: Vec<IconStroke> = icon_strokes(i)
+        assert s.len() > 0 && s.len() < 80
+        for k in s { if k.kind != 1 { assert k.a.x >= 0.0 && k.a.x <= 20.0 && k.a.y >= 0.0 && k.a.y <= 20.0 } }
+    }
+    assert icon_strokes(0).len() == 0 && icon_strokes(ICONS + 1).len() == 0
+}

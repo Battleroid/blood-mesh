@@ -1,0 +1,600 @@
+namespace mesh
+// Lighting setups, and the picture of the surroundings that shiny things mirror.
+//
+// How strong: a white surface that faces a light of strength 1 comes out white. Surroundings of brightness 1 all around do the same.
+// Lamp positions are in model sizes from the model's middle, so a setup fits a coin and a castle alike.
+
+/// A lamp. `at`: where, in model sizes from the middle, x right, y up, z to the front. `power`: on a white surface one model size away.
+/// `size`: how wide it glows, in model sizes. `cone`: degrees around `aim` it shines into, 180 is all around. `follow`: sits at the camera, `at` is then sideways, up and back from it.
+@derive(Copy, Eq) pub struct Lamp {
+    pub on: bool = false
+    pub at: V3 = V3 { x: 0.0, y: 1.5, z: 1.5 }
+    pub color: [u8; 3] = [255, 255, 255]
+    pub power: f32 = 1.0
+    pub size: f32 = 0.15
+    pub aim: V3 = V3 {}
+    pub cone: f32 = 180.0
+    pub follow: bool = false
+}
+/// All the light there is, as saved in a project.
+/// Sun: `sun_turn` 0 in front, 90 to the right, 180 behind; `sun_height` 90 straight above; `sun_soft` how wide it is, all in degrees.
+/// Surroundings: `sky`, `horizon`, `ground` times `sky_power`, a glow around the sun (`haze`), and the bright shapes of a `room` (see `room_names`), or a picture instead of all that. `turn` turns everything around the model.
+/// `picture`: the id of the picture in use, 0 none. `picture_boost`: how much brighter than white the whites of an ordinary photo are.
+/// `curve`: 0 true colors, 1 film, 2 none. `back`: 0 two colors, 1 one color, 2 the surroundings, 3 stars, 4 see-through. `floor`: 0 none, 1 shadows only, 2 lit ground.
+/// `flicker`: how much the lamps waver.
+@derive(Copy, Eq) pub struct Lights {
+    pub sun_on: bool = true
+    pub sun_turn: f32 = 35.0
+    pub sun_height: f32 = 45.0
+    pub sun_color: [u8; 3] = [255, 250, 244]
+    pub sun_power: f32 = 0.6
+    pub sun_soft: f32 = 4.0
+    pub sky: [u8; 3] = [205, 208, 214]
+    pub horizon: [u8; 3] = [222, 222, 222]
+    pub ground: [u8; 3] = [150, 148, 146]
+    pub sky_power: f32 = 0.42
+    pub haze: f32 = 0.0
+    pub room: u8 = 1
+    pub room_power: f32 = 0.85
+    pub lamps: [Lamp; 3] = [Lamp {}, Lamp {}, Lamp {}]
+    pub picture: u32 = 0
+    pub picture_boost: f32 = 2.0
+    pub turn: f32 = 0.0
+    pub exposure: f32 = 0.0
+    pub curve: u8 = 0
+    pub back: u8 = 0
+    pub back_top: [u8; 3] = [112, 115, 120]
+    pub back_low: [u8; 3] = [64, 66, 70]
+    pub back_blur: f32 = 0.4
+    pub floor: u8 = 1
+    pub floor_color: [u8; 3] = [150, 150, 150]
+    pub flicker: f32 = 0.0
+}
+
+/// Where the model is: its middle, its size (half the way from corner to corner of its box) and the height of the ground.
+@derive(Copy) pub struct Stage { pub lo: V3 = V3 { x: -0.5, y: 0.0, z: -0.5 }, pub hi: V3 = V3 { x: 0.5, y: 1.0, z: 0.5 }, pub middle: V3 = V3 { x: 0.0, y: 0.5, z: 0.0 }, pub size: f32 = 0.866, pub floor: f32 = 0.0 }
+priv fn light_ok(x: f32, or: f32) -> f32 { if std.f32.is_finite(x) && std.f32.abs(x) < 1e9 { x } else { or } }
+priv fn light_ok3(a: V3) -> V3 { v3(light_ok(a.x, 0.0), light_ok(a.y, 0.0), light_ok(a.z, 0.0)) }
+/// The ground lies under the lowest point.
+pub fn Stage.of(lo: V3, hi: V3) -> Stage {
+    let a: V3 = light_ok3(lo).min(light_ok3(hi))
+    let b: V3 = light_ok3(lo).max(light_ok3(hi))
+    let size: f32 = std.f32.max(b.sub(a).len() / 2.0, 0.001)
+    Stage { lo: a, hi: b, middle: a.lerp(b, 0.5), size, floor: a.y }
+}
+
+// ---------- Setups ----------
+
+priv const LIGHT_NAMES: [str; 15] = ["Studio", "Soft box", "Daylight", "Overcast", "Golden hour", "Blue hour", "Night street", "Dungeon torch", "Hospital corridor", "Neon alley", "Swimming hall", "Headlamp", "Rim light", "Space", "Flat"]
+pub fn lights_count() -> u64 { LIGHT_NAMES.len() }
+/// "Custom" for any number past the ready-made ones: a setup that was changed by hand.
+pub fn lights_name(i: u64) -> str { if i < LIGHT_NAMES.len() { LIGHT_NAMES[i].clone() } else { "Custom" } }
+pub fn lights_at(i: u64) -> Lights {
+    let off: Lamp = Lamp {}
+    match i {
+        1 => Lights {
+            sun_turn: -48.0, sun_height: 38.0, sun_color: [255, 246, 236], sun_power: 0.55, sun_soft: 16.0,
+            sky: [70, 70, 76], horizon: [64, 62, 64], ground: [44, 42, 42], sky_power: 1.0, room: 2, room_power: 1.35,
+            back_top: [44, 42, 46], back_low: [20, 19, 21], floor: 2, floor_color: [96, 92, 92],
+        }
+        2 => Lights {
+            sun_turn: 40.0, sun_height: 52.0, sun_color: [255, 244, 224], sun_power: 1.35, sun_soft: 1.0,
+            sky: [116, 162, 228], horizon: [206, 222, 238], ground: [176, 168, 146], sky_power: 0.85, haze: 0.5, room: 3, room_power: 0.5,
+            back: 2, back_blur: 0.15, floor: 2, floor_color: [168, 160, 138],
+        }
+        3 => Lights {
+            sun_on: false, sky: [226, 231, 238], horizon: [196, 202, 208], ground: [150, 151, 150], sky_power: 1.1, room: 3, room_power: 0.25,
+            back: 2, back_blur: 0.3, floor: 2, floor_color: [140, 140, 136],
+        }
+        4 => Lights {
+            sun_turn: 62.0, sun_height: 11.0, sun_color: [255, 178, 92], sun_power: 2.1, sun_soft: 1.5,
+            sky: [92, 116, 176], horizon: [250, 190, 132], ground: [140, 106, 88], sky_power: 0.62, haze: 1.7, room: 0,
+            back: 2, back_blur: 0.1, floor: 2, floor_color: [170, 158, 146],
+        }
+        5 => Lights {
+            sun_turn: 205.0, sun_height: 4.0, sun_color: [255, 158, 112], sun_power: 0.4, sun_soft: 8.0,
+            sky: [40, 78, 168], horizon: [128, 142, 206], ground: [62, 70, 104], sky_power: 0.9, haze: 0.42, room: 0,
+            lamps: [Lamp { on: true, at: v3(1.7, 0.5, 1.3), color: [255, 182, 100], power: 1.5, size: 0.25 }, off, off],
+            back: 2, back_blur: 0.1, floor: 2, floor_color: [120, 124, 140],
+        }
+        6 => Lights {
+            sun_turn: -140.0, sun_height: 42.0, sun_color: [120, 158, 255], sun_power: 0.75, sun_soft: 1.0,
+            sky: [14, 20, 42], horizon: [46, 38, 44], ground: [26, 20, 18], sky_power: 1.0, room: 4, room_power: 1.0,
+            lamps: [Lamp { on: true, at: v3(0.75, 2.2, 1.35), color: [255, 192, 104], power: 9.0, size: 0.12, aim: v3(0.1, -0.4, 0.1), cone: 33.0 }, off, off],
+            back: 0, back_top: [9, 12, 24], back_low: [22, 17, 19], floor: 2, floor_color: [92, 91, 94],
+        }
+        7 => Lights {
+            sun_on: false, sky: [14, 13, 20], horizon: [30, 20, 16], ground: [20, 12, 9], sky_power: 1.0, room: 5, room_power: 1.0,
+            lamps: [Lamp { on: true, at: v3(-1.25, 0.75, 1.15), color: [255, 150, 58], power: 3.6, size: 0.16 }, Lamp { on: true, at: v3(1.7, 0.9, -1.5), color: [255, 104, 34], power: 2.2, size: 0.16 }, off],
+            back_top: [6, 5, 7], back_low: [17, 11, 9], floor: 2, floor_color: [118, 108, 100], flicker: 0.5,
+        }
+        8 => Lights {
+            sun_turn: 10.0, sun_height: 84.0, sun_color: [226, 255, 236], sun_power: 0.4, sun_soft: 20.0,
+            sky: [168, 178, 170], horizon: [164, 176, 166], ground: [136, 150, 141], sky_power: 0.7, room: 6, room_power: 1.5,
+            back: 2, back_blur: 0.25, floor: 2, floor_color: [170, 182, 173],
+        }
+        9 => Lights {
+            sun_on: false, sky: [18, 12, 40], horizon: [44, 20, 64], ground: [22, 14, 34], sky_power: 1.0, room: 7, room_power: 1.0,
+            lamps: [Lamp { on: true, at: v3(-1.6, 0.5, 0.9), color: [255, 24, 132], power: 2.3, size: 0.35 }, Lamp { on: true, at: v3(1.6, 0.9, 0.7), color: [22, 206, 255], power: 1.9, size: 0.35 }, Lamp { on: true, at: v3(0.2, 1.9, -1.4), color: [130, 70, 255], power: 1.4, size: 0.3 }],
+            back_top: [13, 7, 26], back_low: [30, 13, 42], floor: 2, floor_color: [104, 98, 118],
+        }
+        10 => Lights {
+            sun_turn: -70.0, sun_height: 40.0, sun_color: [240, 250, 255], sun_power: 0.55, sun_soft: 10.0,
+            sky: [150, 196, 206], horizon: [140, 204, 212], ground: [40, 168, 190], sky_power: 0.62, room: 8, room_power: 1.0,
+            lamps: [Lamp { on: true, at: v3(0.5, -1.1, 1.4), color: [70, 226, 240], power: 0.55, size: 0.5 }, off, off],
+            back: 2, back_blur: 0.25, floor: 1,
+        }
+        11 => Lights {
+            sun_on: false, sky: [24, 26, 32], horizon: [20, 21, 25], ground: [16, 16, 18], sky_power: 1.0, room: 0,
+            lamps: [Lamp { on: true, follow: true, at: v3(0.06, 0.1, 0.0), color: [255, 250, 238], power: 1.15, size: 0.05, cone: 28.0 }, off, off],
+            back: 1, back_top: [8, 9, 11], back_low: [8, 9, 11], floor: 2, floor_color: [110, 110, 114],
+        }
+        12 => Lights {
+            sun_turn: 158.0, sun_height: 34.0, sun_color: [255, 236, 212], sun_power: 2.4, sun_soft: 3.0,
+            sky: [52, 56, 70], horizon: [40, 43, 52], ground: [26, 26, 30], sky_power: 1.0, room: 9, room_power: 1.0,
+            lamps: [Lamp { on: true, at: v3(-1.7, 0.9, -1.2), color: [120, 168, 255], power: 2.4, size: 0.3 }, off, off],
+            back_top: [18, 19, 24], back_low: [8, 8, 11], floor: 2, floor_color: [74, 74, 80],
+        }
+        13 => Lights {
+            sun_turn: -62.0, sun_height: 24.0, sun_color: [255, 252, 246], sun_power: 1.9, sun_soft: 0.3,
+            sky: [4, 5, 8], horizon: [5, 6, 10], ground: [6, 8, 13], sky_power: 1.0, room: 10, room_power: 1.0,
+            back: 3, back_top: [2, 2, 5], back_low: [2, 2, 5], floor: 0,
+        }
+        14 => Lights {
+            sun_on: false, sky: [255, 255, 255], horizon: [255, 255, 255], ground: [255, 255, 255], sky_power: 1.0, room: 0,
+            back: 1, back_top: [92, 94, 98], back_low: [92, 94, 98], floor: 0,
+        }
+        _ => Lights {}
+    }
+}
+
+// ---------- Surroundings ----------
+
+priv const ROOM_NAMES: [str; 11] = ["Nothing", "Studio", "One soft box", "Clouds", "Far windows", "Embers", "Ceiling tubes", "Neon signs", "Tall windows", "Two strips", "A planet"]
+pub fn room_names() -> Vec<str> { let o: Vec<str> = []; for n in ROOM_NAMES { o.push(n.clone()) }; o }
+
+/// A bright rectangle around the model: its middle, half its width and half its height as directions, its light, and how soft its edge is (1: all the way in).
+@derive(Copy) priv struct LightPane { c: V3, x: V3, y: V3, l: V3, soft: f32, n: V3 = V3 {}, k: f32 = 0.0, ix: f32 = 0.0, iy: f32 = 0.0 }
+/// Faces the middle. `wide`, `tall`: half sizes at a distance of 1.
+priv fn light_pane(turn: f32, height: f32, wide: f32, tall: f32, l: V3, soft: f32) -> LightPane {
+    let c: V3 = light_way(turn, height)
+    let x: V3 = if std.f32.abs(c.y) > 0.999 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0).cross(c).unit() }
+    LightPane { c, x: x.scale(wide), y: c.cross(x).scale(tall), l, soft }
+}
+/// The way to a light: `turn` 0 in front (z), 90 right (x).
+pub fn light_way(turn: f32, height: f32) -> V3 {
+    let (s, c): (f32, f32) = std.f32.sin_cos(light_ok(turn, 0.0) * std.f32.PI / 180.0)
+    let (u, r): (f32, f32) = std.f32.sin_cos(light_ok(height, 0.0) * std.f32.PI / 180.0)
+    v3(s * r, u, c * r)
+}
+priv fn light_room(room: u8) -> Vec<LightPane> {
+    let o: Vec<LightPane> = []
+    match room {
+        1 => {
+            // A wide box above, a tall one on each side, and a low card in front.
+            o.push(LightPane { c: v3(0.0, 1.0, 0.15), x: v3(0.75, 0.0, 0.0), y: v3(0.0, 0.0, 0.6), l: v3(2.6, 2.6, 2.65), soft: 0.25 })
+            o.push(light_pane(-62.0, 16.0, 0.36, 0.75, v3(2.3, 2.28, 2.2), 0.2))
+            o.push(light_pane(78.0, 12.0, 0.16, 0.85, v3(2.5, 2.6, 2.75), 0.2))
+            o.push(light_pane(168.0, 24.0, 0.5, 0.14, v3(2.4, 2.4, 2.4), 0.3))
+        }
+        2 => {
+            o.push(light_pane(-48.0, 30.0, 0.62, 0.62, v3(5.2, 5.0, 4.75), 0.14))
+            o.push(light_pane(112.0, 10.0, 0.1, 0.8, v3(0.7, 0.78, 0.95), 0.4))
+        }
+        3 => {
+            for i in 0..9u64 {
+                let k: f32 = i.to_f32()
+                o.push(light_pane(k * 137.5, 14.0 + std.f32.fract(k * 0.618) * 42.0, 0.3 + 0.18 * std.f32.fract(k * 0.37), 0.1 + 0.08 * std.f32.fract(k * 0.71), v3(1.0, 1.0, 1.0), 1.0))
+            }
+        }
+        4 => {
+            // The lamp's own glow, and lit windows across the street.
+            o.push(light_pane(38.0, 62.0, 0.09, 0.09, v3(26.0, 11.0, 2.0), 0.8))
+            for i in 0..14u64 {
+                let k: f32 = i.to_f32()
+                let warm: bool = i % 3 != 1
+                o.push(light_pane(k * 24.0 + 7.0 * std.f32.fract(k * 0.618), 3.0 + std.f32.floor(std.f32.fract(k * 0.41) * 4.0) * 7.0, 0.035, 0.05, if warm { v3(1.5, 0.95, 0.4) } else { v3(0.45, 0.7, 1.2) }, 0.2))
+            }
+        }
+        5 => {
+            o.push(light_pane(-47.0, 24.0, 0.1, 0.17, v3(22.0, 7.5, 1.4), 0.9))
+            o.push(light_pane(131.0, 22.0, 0.08, 0.13, v3(11.0, 3.0, 0.5), 0.9))
+            o.push(light_pane(-47.0, 18.0, 0.7, 0.7, v3(0.24, 0.09, 0.025), 1.0))
+        }
+        6 => {
+            // Tubes along the ceiling, one after the other, and doors on both sides.
+            for i in 0..7u64 {
+                let z: f32 = i.to_f32() * 0.95 - 2.85
+                o.push(LightPane { c: v3(0.0, 1.0, z), x: v3(0.16, 0.0, 0.0), y: v3(0.0, 0.0, 0.34), l: v3(3.6, 4.2, 3.8), soft: 0.12 })
+            }
+            for i in 0..4u64 {
+                let z: f32 = i.to_f32() * 1.5 - 2.2
+                o.push(LightPane { c: v3(if i % 2 == 0 { 1.3 } else { -1.3 }, -0.1, z), x: v3(0.0, 0.0, 0.36), y: v3(0.0, 0.7, 0.0), l: v3(-0.16, -0.13, -0.12), soft: 0.06 })
+            }
+        }
+        7 => {
+            o.push(light_pane(-60.0, 14.0, 0.1, 0.8, v3(7.0, 0.35, 2.6), 0.3))
+            o.push(light_pane(-82.0, 26.0, 0.32, 0.06, v3(5.5, 1.7, 0.2), 0.3))
+            o.push(light_pane(64.0, 22.0, 0.42, 0.08, v3(0.2, 4.4, 6.6), 0.3))
+            o.push(light_pane(86.0, 2.0, 0.07, 0.6, v3(0.25, 5.0, 4.0), 0.3))
+            o.push(light_pane(172.0, 40.0, 0.7, 0.05, v3(2.4, 0.7, 6.8), 0.3))
+        }
+        8 => {
+            for i in 0..5u64 { o.push(LightPane { c: v3(-1.0, 0.62, i.to_f32() * 0.72 - 1.44), x: v3(0.0, 0.0, 0.27), y: v3(0.0, 0.55, 0.0), l: v3(2.3, 2.55, 2.7), soft: 0.08 }) }
+            // Light that comes back up from the water, in broad ripples.
+            for i in 0..5u64 { o.push(LightPane { c: v3(0.0, -1.0, i.to_f32() * 0.6 - 1.2), x: v3(1.6, 0.0, 0.12), y: v3(0.0, 0.0, 0.11), l: v3(0.25, 0.95, 1.05), soft: 0.9 }) }
+        }
+        9 => {
+            o.push(light_pane(132.0, 14.0, 0.14, 0.95, v3(5.0, 4.6, 4.0), 0.25))
+            o.push(light_pane(-126.0, 14.0, 0.14, 0.95, v3(2.6, 3.7, 6.0), 0.25))
+        }
+        10 => {
+            // The same planet as in the stars of web/shade.wgsl.
+            o.push(light_pane(112.0, -28.0, 0.42, 0.42, v3(0.1, 0.2, 0.4), 0.5))
+        }
+        _ => {}
+    }
+    for i in 0..o.len() {
+        let p: LightPane = o[i]
+        p.n = p.x.cross(p.y).unit()
+        p.k = p.c.dot(p.n)
+        p.ix = 1.0 / std.f32.max(p.x.dot(p.x), 1e-9)
+        p.iy = 1.0 / std.f32.max(p.y.dot(p.y), 1e-9)
+        p.soft = 1.0 / std.f32.max(p.soft, 0.02)
+        o[i] = p
+    }
+    o
+}
+@inline priv fn light_fit(x: f32) -> f32 { if x > 0.0 { if x < 1.0 { x } else { 1.0 } } else { 0.0 } }
+@inline priv fn light_ease(x: f32) -> f32 { let t: f32 = light_fit(x); t * t * (3.0 - 2.0 * t) }
+/// sRGB bytes as linear light.
+pub fn light_linear(c: [u8; 3]) -> V3 { v3(PIX_LIN[c[0].to_u64()], PIX_LIN[c[1].to_u64()], PIX_LIN[c[2].to_u64()]) }
+
+/// Everything around the model that isn't a lamp, with `turn` left out.
+priv struct LightSky { sky: V3, horizon: V3, ground: V3, sun: V3, glow: V3, haze: bool, panes: Vec<LightPane> }
+priv fn LightSky.of(l: Lights) -> LightSky {
+    let p: f32 = std.f32.max(light_ok(l.sky_power, 1.0), 0.0)
+    let r: f32 = std.f32.max(light_ok(l.room_power, 1.0), 0.0)
+    let h: f32 = std.f32.max(light_ok(l.haze, 0.0), 0.0)
+    let panes: Vec<LightPane> = if r > 0.0 { light_room(l.room) } else { [] }
+    for i in 0..panes.len() { let q: LightPane = panes[i]; q.l = q.l.scale(r); panes[i] = q }
+    LightSky { sky: light_linear(l.sky).scale(p), horizon: light_linear(l.horizon).scale(p), ground: light_linear(l.ground).scale(p), sun: light_way(l.sun_turn, l.sun_height), glow: light_linear(l.sun_color).scale(h), haze: h > 0.0, panes }
+}
+priv fn LightSky.at(s: LightSky, d: V3) -> V3 {
+    let c: V3 = if d.y > 0.0 { s.horizon.lerp(s.sky, std.f32.sqrt(d.y) * (1.6 - 0.6 * d.y)) } else { s.horizon.lerp(s.ground, light_ease(d.y * -5.0)) }
+    if s.haze {
+        let g: f32 = std.f32.max(d.dot(s.sun), 0.0)
+        let g4: f32 = g * g * g * g
+        let g32: f32 = g4 * g4 * g4 * g4 * g4 * g4 * g4 * g4
+        // Strongest along the horizon, and not below it.
+        let low: f32 = 1.0 - 0.75 * light_fit(std.f32.abs(d.y - s.sun.y * 0.5) * 1.6)
+        let up: f32 = light_ease(d.y * 5.0 + 1.0)
+        c = c.along(s.glow, (g4 * 0.22 * low + g32 * 0.9) * up)
+    }
+    for p in s.panes {
+        let q: f32 = d.dot(p.n)
+        if q * p.k <= 1e-6 { continue }
+        let v: V3 = d.scale(p.k / q).sub(p.c)
+        let a: f32 = 1.0 - std.f32.abs(v.dot(p.x) * p.ix)
+        let b: f32 = 1.0 - std.f32.abs(v.dot(p.y) * p.iy)
+        if a <= 0.0 || b <= 0.0 { continue }
+        c = c.along(p.l, light_ease(a * p.soft) * light_ease(b * p.soft))
+    }
+    v3(std.f32.max(c.x, 0.0), std.f32.max(c.y, 0.0), std.f32.max(c.z, 0.0))
+}
+
+/// A picture of everything around, `w` by `h`, linear light, three numbers a dot. Its middle lies behind the model (-z), its top is up.
+pub struct Sphere { pub w: u32, pub h: u32, pub px: Vec<f32> }
+priv const SPHERE_WIDE: u32 = 512
+priv fn sphere_size(w: u32, h: u32) -> (u32, u32) { let x: u32 = std.num.max(std.num.min(w, SPHERE_WIDE), 1); (x, std.num.max(std.num.min(h, SPHERE_WIDE / 2), 1)) }
+/// Makes a photo small enough to work with. Its whites become `boost` times as bright as white, so that lamps and windows in it shine.
+pub fn Sphere.of(p: Picture, boost: f32) -> Option<Sphere> {
+    let pw: u64 = p.w.to_u64()
+    let ph: u64 = p.h.to_u64()
+    if pw == 0 || ph == 0 || p.px.len() / 4 / pw < ph { return .None }
+    let (w, h): (u32, u32) = sphere_size(p.w, p.h)
+    let o: Vec<f32> = Vec.with_capacity(w.to_u64() * h.to_u64() * 3)
+    let more: f32 = std.f32.max(light_ok(boost, 1.0), 1.0) - 1.0
+    for y in 0..h.to_u64() {
+        let y0: u64 = y * ph / h.to_u64()
+        let y1: u64 = std.num.max((y + 1) * ph / h.to_u64(), y0 + 1)
+        for x in 0..w.to_u64() {
+            let x0: u64 = x * pw / w.to_u64()
+            let x1: u64 = std.num.max((x + 1) * pw / w.to_u64(), x0 + 1)
+            let s: V3 = V3 {}
+            let n: f32 = 0.0
+            for j in y0..y1 {
+                for i in x0..x1 {
+                    let at: u64 = (j * pw + i) * 4
+                    let c: V3 = v3(PIX_LIN[p.px[at].to_u64()], PIX_LIN[p.px[at + 1].to_u64()], PIX_LIN[p.px[at + 2].to_u64()])
+                    let g: f32 = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+                    s = s.along(c, 1.0 + more * light_ease((g - 0.6) * 2.5))
+                    n += 1.0
+                }
+            }
+            o.push(s.x / n); o.push(s.y / n); o.push(s.z / n)
+        }
+    }
+    .Some(Sphere { w, h, px: move o })
+}
+/// Four bytes a dot, one of them a shared scale, as Radiance files do. For saving in a project.
+pub fn Sphere.bytes(s: Sphere) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(s.px.len() / 3 * 4)
+    for i in 0..s.px.len() / 3 {
+        let c: V3 = v3(s.px[i * 3], s.px[i * 3 + 1], s.px[i * 3 + 2])
+        let top: f32 = std.f32.max(c.x, std.f32.max(c.y, c.z))
+        if !(top > 1e-30) { for _ in 0..4u64 { o.push(0) }; continue }
+        // The power of two just above the largest.
+        let e: i32 = ((std.f32.to_bits(top) >> 23) & 255).to_i32() - 126
+        let k: f32 = 256.0 / light_pow2(e)
+        for v in [c.x, c.y, c.z] { o.push(std.num.min((v * k).to_u32_sat(), 255).to_u8()) }
+        o.push(std.num.clamp(e + 128, 1, 255).to_u8())
+    }
+    o
+}
+pub fn Sphere.from_bytes(w: u32, h: u32, b: [u8]) -> Option<Sphere> {
+    let n: u64 = w.to_u64() * h.to_u64()
+    if n == 0 || w > SPHERE_WIDE || h > SPHERE_WIDE || b.len() != n * 4 { return .None }
+    let o: Vec<f32> = Vec.with_capacity(n * 3)
+    for i in 0..n { let k: f32 = light_scale(b[i * 4 + 3]); for c in 0..3u64 { o.push(b[i * 4 + c].to_f32() * k) } }
+    .Some(Sphere { w, h, px: move o })
+}
+priv fn light_pow2(e: i32) -> f32 { std.f32.from_bits((std.num.clamp(e + 127, 1, 254)).to_u32() << 23) }
+@inline priv fn light_scale(e: u8) -> f32 { if e == 0 { 0.0 } else { light_pow2(e.to_i32() - 136) } }
+
+/// Reads a Radiance picture (.hdr), scaled down to 512 dots across. None if it isn't one or is cut short.
+pub fn hdr_read(b: [u8]) -> Option<Sphere> {
+    if b.len() < 12 || b[0] != '#' || b[1] != '?' { return .None }
+    // Lines of text up to an empty one, then the size.
+    let i: u64 = 0
+    let from: u64 = 0
+    let empty: bool = false
+    let size: (u64, u64) = (0, 0)
+    loop () {
+        if i >= b.len() || i > 65536 { return .None }
+        if b[i] != '\n' { i += 1; continue() }
+        if empty { size = (from, i); break }
+        empty = i == from || (i == from + 1 && b[from] == '\r')
+        i += 1
+        from = i
+        continue()
+    }
+    // "-Y height +X width". The other six ways round are not in use.
+    let (a, z): (u64, u64) = size
+    let nums: [u64; 2] = [0, 0]
+    let k: u64 = 0
+    let at: u64 = a
+    if z - a < 8 || b[a] != '-' || b[a + 1] != 'Y' { return .None }
+    let flip: bool = false
+    while at < z {
+        let c: u8 = b[at]
+        if c == '-' && at > a { flip = true }
+        if c >= '0' && c <= '9' {
+            if k > 1 { return .None }
+            while at < z && b[at] >= '0' && b[at] <= '9' { nums[k] = std.num.min(nums[k] * 10 + (b[at] - '0').to_u64(), 1000000); at += 1 }
+            k += 1
+        } else { at += 1 }
+    }
+    let h: u64 = nums[0]
+    let w: u64 = nums[1]
+    if w == 0 || h == 0 || w > 32767 || h > 32767 { return .None }
+    let (ow, oh): (u32, u32) = sphere_size(w.to_u32(), h.to_u32())
+    let sum: Vec<f32> = Vec.filled(ow.to_u64() * oh.to_u64() * 3, 0.0)
+    let count: Vec<f32> = Vec.filled(ow.to_u64() * oh.to_u64(), 0.0)
+    let row: Vec<u8> = Vec.filled(w * 4, 0)
+    at = z + 1
+    for y in 0..h {
+        if !hdr_row(b, mut at, mut row, w) { return .None }
+        let oy: u64 = y * oh.to_u64() / h
+        for x in 0..w {
+            let to: u64 = oy * ow.to_u64() + (if flip { w - 1 - x } else { x }) * ow.to_u64() / w
+            let s: f32 = light_scale(row[x * 4 + 3])
+            for c in 0..3u64 { sum[to * 3 + c] += std.f32.min(row[x * 4 + c].to_f32() * s, 50000.0) }
+            count[to] += 1.0
+        }
+    }
+    for i in 0..count.len() { let n: f32 = std.f32.max(count[i], 1.0); for c in 0..3u64 { sum[i * 3 + c] = sum[i * 3 + c] / n } }
+    .Some(Sphere { w: ow, h: oh, px: move sum })
+}
+/// One line of the picture: packed one channel after the other, or dot by dot with repeats.
+priv fn hdr_row(b: [u8], mut at: u64, mut row: Vec<u8>, w: u64) -> bool {
+    if at + 4 > b.len() { return false }
+    if w >= 8 && b[at] == 2 && b[at + 1] == 2 && b[at + 2].to_u64() * 256 + b[at + 3].to_u64() == w {
+        at += 4
+        for c in 0..4u64 {
+            let x: u64 = 0
+            while x < w {
+                if at + 1 >= b.len() { return false }
+                let n: u64 = b[at].to_u64()
+                at += 1
+                if n > 128 {
+                    let v: u8 = b[at]
+                    at += 1
+                    if x + n - 128 > w { return false }
+                    for _ in 0..n - 128 { row[x * 4 + c] = v; x += 1 }
+                } else {
+                    if n == 0 || x + n > w || at + n > b.len() { return false }
+                    for _ in 0..n { row[x * 4 + c] = b[at]; at += 1; x += 1 }
+                }
+            }
+        }
+        return true
+    }
+    let x: u64 = 0
+    let shift: u64 = 0
+    while x < w {
+        if at + 4 > b.len() { return false }
+        if b[at] == 1 && b[at + 1] == 1 && b[at + 2] == 1 {
+            if x == 0 || shift > 24 { return false }
+            let n: u64 = b[at + 3].to_u64() << shift
+            if x + n > w { return false }
+            for _ in 0..n { for c in 0..4u64 { row[x * 4 + c] = row[x * 4 - 4 + c] }; x += 1 }
+            shift += 8
+        } else {
+            for c in 0..4u64 { row[x * 4 + c] = b[at + c] }
+            x += 1
+            shift = 0
+        }
+        at += 4
+    }
+    true
+}
+
+/// The surroundings, blurred step by step for rougher and rougher surfaces, and last for matt ones.
+/// Level `i` is `max(w >> i, 32)` by half that, four numbers a dot, one after the other. `ENV_ROUGH` says how rough each is; the last level is for matt surfaces.
+pub const ENV_LEVELS: u64 = 8
+pub const ENV_ROUGH: [f32; 7] = [0.0, 0.15, 0.3, 0.45, 0.62, 0.8, 1.0]
+priv fn env_wide(w: u32, i: u64) -> u64 { std.num.max(w.to_u64() >> std.num.min(i, 16), 32) }
+/// What `Lights.env` depends on is the same, so there is no need to build it again.
+pub fn Lights.same_env(a: Lights, b: Lights) -> bool {
+    if a.picture != 0 || b.picture != 0 { return a.picture == b.picture && a.sky_power == b.sky_power && a.picture_boost == b.picture_boost }
+    a.sky == b.sky && a.horizon == b.horizon && a.ground == b.ground && a.sky_power == b.sky_power && a.room == b.room && a.room_power == b.room_power && a.haze == b.haze && (a.haze <= 0.0 || (a.sun_turn == b.sun_turn && a.sun_height == b.sun_height && a.sun_color == b.sun_color))
+}
+/// `wide`: 128 while something is being dragged, 256 for good, 512 for a picture. `picture`: used when given.
+pub fn Lights.env(l: Lights, picture: Option<Sphere>, wide: u32) -> Vec<f32> {
+    let w: u32 = if wide <= 64 { 64 } else if wide <= 128 { 128 } else if wide <= 256 { 256 } else { 512 }
+    let total: u64 = 0
+    for i in 0..ENV_LEVELS { let n: u64 = env_wide(w, i); total += n * n / 2 * 4 }
+    let o: Vec<f32> = Vec.with_capacity(total)
+    // Sharp, as three planes.
+    let base: Vec<f32> = env_sharp(l, picture, w)
+    let steps: Vec<Vec<f32>> = []
+    steps.push(move base)
+    let n: u64 = w.to_u64()
+    while n > 32 { let next: Vec<f32> = env_half(steps[steps.len() - 1], n); steps.push(move next); n /= 2 }
+    env_put(mut o, steps[0], w.to_u64())
+    for i in 1..ENV_LEVELS {
+        let to: u64 = env_wide(w, i)
+        // Wider blurs can start from fewer dots.
+        let k: u64 = 0
+        while (w.to_u64() >> k) > to { k += 1 }
+        let twice: bool = i == 1 && w <= 256 && w > 32
+        let done: Vec<f32> = if i + 1 == ENV_LEVELS { env_blur(steps[k], to, 1, -1.0) } else { env_blur(steps[if twice { k - 1 } else { k }], to, if twice { 2 } else { 1 }, ENV_ROUGH[i] * ENV_ROUGH[i]) }
+        env_put(mut o, done, to)
+    }
+    o
+}
+priv fn env_put(mut o: Vec<f32>, p: Vec<f32>, w: u64) {
+    let n: u64 = w * w / 2
+    for i in 0..n { o.push(p[i]); o.push(p[n + i]); o.push(p[2 * n + i]); o.push(1.0) }
+}
+/// The direction dot `i` of `n` looks in, going around: sine and cosine.
+priv fn env_around(i: u64, n: u64) -> (f32, f32) { std.f32.sin_cos(((i.to_f32() + 0.5) / n.to_f32() - 0.5) * std.f32.TAU) }
+priv fn env_sharp(l: Lights, picture: Option<Sphere>, w: u32) -> Vec<f32> {
+    let n: u64 = w.to_u64()
+    let m: u64 = n * n / 2
+    let o: Vec<f32> = Vec.filled(m * 3, 0.0)
+    if picture is .Some(p) {
+        let pw: u64 = p.w.to_u64()
+        let ph: u64 = p.h.to_u64()
+        let k: f32 = std.f32.max(light_ok(l.sky_power, 1.0), 0.0)
+        if pw > 0 && ph > 0 && p.px.len() / 3 / pw >= ph {
+            for y in 0..n / 2 {
+                let y0: u64 = y * ph / (n / 2)
+                let y1: u64 = std.num.max((y + 1) * ph / (n / 2), y0 + 1)
+                for x in 0..n {
+                    let x0: u64 = x * pw / n
+                    let x1: u64 = std.num.max((x + 1) * pw / n, x0 + 1)
+                    for c in 0..3u64 {
+                        let s: f32 = 0.0
+                        for j in y0..y1 { for i in x0..x1 { s += p.px[(j * pw + i) * 3 + c] } }
+                        o[m * c + y * n + x] = light_ok(s * k / ((y1 - y0) * (x1 - x0)).to_f32(), 0.0)
+                    }
+                }
+            }
+            return o
+        }
+    }
+    let s: LightSky = LightSky.of(l)
+    let turn: Vec<(f32, f32)> = []
+    for x in 0..n { turn.push(env_around(x, n)) }
+    for y in 0..n / 2 {
+        let (r, u): (f32, f32) = std.f32.sin_cos((y.to_f32() + 0.5) / (n / 2).to_f32() * std.f32.PI)
+        for x in 0..n {
+            let (sn, cs): (f32, f32) = turn[x]
+            let c: V3 = s.at(v3(sn * r, u, -cs * r))
+            o[y * n + x] = c.x
+            o[m + y * n + x] = c.y
+            o[2 * m + y * n + x] = c.z
+        }
+    }
+    o
+}
+/// Half as wide, `n` before. Every four dots become one.
+priv fn env_half(p: Vec<f32>, n: u64) -> Vec<f32> {
+    let m: u64 = n * n / 2
+    let o: Vec<f32> = Vec.with_capacity(m / 4 * 3)
+    for c in 0..3u64 { for y in 0..n / 4 { for x in 0..n / 2 { let i: u64 = c * m + y * 2 * n + x * 2; o.push((p[i] + p[i + 1] + p[i + n] + p[i + n + 1]) * 0.25) } } }
+    o
+}
+/// How much a direction adds, by the cosine of the angle to the middle. `a`: the roughness squared, or below 0 for matt surfaces.
+@inline priv fn env_weight(c: f32, a: f32) -> f32 {
+    if c <= 0.0 { return 0.0 }
+    if a < 0.0 { return c }
+    let h: f32 = (1.0 + c) * 0.5
+    let d: f32 = h * (a * a - 1.0) + 1.0
+    c * a * a / (d * d)
+}
+/// Blurs `p`, which is `to * m` wide. How much one dot adds to another depends only on their rows and how far apart they are around, so whole rows are added at once.
+priv fn env_blur(p: Vec<f32>, to: u64, m: u64, a: f32) -> Vec<f32> {
+    let w: u64 = to * m
+    let h: u64 = w / 2
+    let n: u64 = w * h
+    let k: u64 = to * to / 2
+    let o: Vec<f32> = Vec.filled(k * 3, 0.0)
+    // Every row twice in a row, to read past its end. Every second dot first when `m` is 2.
+    let twice: Vec<f32> = Vec.with_capacity(n * 6)
+    for c in 0..3u64 { for y in 0..h { for s in 0..m { for x in 0..2 * to { twice.push(p[c * n + y * w + (x * m + s) % w]) } } } }
+    let around: Vec<f32> = []
+    for x in 0..w { around.push(std.f32.cos((x.to_f32() - (m - 1).to_f32() * 0.5) / w.to_f32() * std.f32.TAU)) }
+    let least: f32 = env_weight(1.0, a) * (if a < 0.0 { 0.0 } else { 0.008 })
+    for y in 0..to / 2 {
+        let (sy, cy): (f32, f32) = std.f32.sin_cos((y.to_f32() + 0.5) / (to / 2).to_f32() * std.f32.PI)
+        let sum: f32 = 0.0
+        for j in 0..h {
+            let (sj, cj): (f32, f32) = std.f32.sin_cos((j.to_f32() + 0.5) / h.to_f32() * std.f32.PI)
+            let up: f32 = cy * cj
+            let out: f32 = sy * sj
+            if env_weight(std.f32.min(up + out, 1.0), a) <= least { continue }
+            for x in 0..w {
+                let g: f32 = env_weight(std.f32.min(up + out * around[x], 1.0), a)
+                if g <= least { continue }
+                let f: f32 = g * sj
+                sum += f
+                for c in 0..3u64 {
+                    let from: u64 = ((c * h + j) * m + x % m) * 2 * to + x / m
+                    env_add(mut o.items.slice_mut((c * to / 2 + y) * to, (c * to / 2 + y + 1) * to), twice.view_of()[from..from + to], f)
+                }
+            }
+        }
+        let s: f32 = if sum > 0.0 { 1.0 / sum } else { 0.0 }
+        for c in 0..3u64 { for x in 0..to { o[c * k + y * to + x] *= s } }
+    }
+    o
+}
+@inline priv fn env_add(mut o: [f32], p: [f32], f: f32) { for i in 0..std.num.min(o.len(), p.len()) { o[i] += p[i] * f } }
+
+// ---------- For the shader ----------
+
+/// The way to the sun, after `turn`.
+pub fn Lights.sun_way(l: Lights) -> V3 { light_way(light_ok(l.sun_turn, 0.0) + light_ok(l.turn, 0.0), l.sun_height) }
+/// Where a lamp stands in the world. Lamps that follow the camera have no place of their own.
+pub fn Lights.lamp_place(l: Lights, i: u64, s: Stage) -> V3 {
+    if i >= 3 { return s.middle }
+    s.middle.along(light_ok3(l.lamps[i].at).turn(v3(0.0, 1.0, 0.0), light_ok(l.turn, 0.0) * std.f32.PI / 180.0), s.size)
+}
+/// Puts a lamp where its marker was dragged to.
+pub fn Lights.lamp_put(mut l: Lights, i: u64, p: V3, s: Stage) {
+    if i >= 3 { return }
+    let q: Lamp = l.lamps[i]
+    q.at = light_ok3(p.sub(s.middle).scale(1.0 / s.size).turn(v3(0.0, 1.0, 0.0), -light_ok(l.turn, 0.0) * std.f32.PI / 180.0))
+    l.lamps[i] = q
+}
+/// How bright a wavering lamp is at `time` seconds: around 1.
+priv fn light_waver(amount: f32, time: f32, i: u64) -> f32 {
+    let a: f32 = light_fit(light_ok(amount, 0.0))
+    if a == 0.0 { return 1.0 }
+    let t: f32 = std.f32.rem_euclid(light_ok(time, 0.0), 3600.0) + i.to_f32() * 17.3
+    let s: f32 = std.f32.sin(t * 9.1) * 0.35 + std.f32.sin(t * 14.7 + 1.3) * 0.3 + std.f32.sin(t * 23.3 + std.f32.sin(t * 3.7) * 2.0) * 0.35
+    1.0 - a * (0.22 + 0.38 * s)
+}

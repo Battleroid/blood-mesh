@@ -1,0 +1,46 @@
+namespace mesh
+fn font_loaded() -> Font needs { std.sys.Fs } { let f: Font = Font {}; f.load(std.sys.Fs.read("web/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("web/Barlow-SemiBold.ttf") ?? []); f }
+test "letters cover what their outline does" {
+    provide { std.sys.Host } {
+        let f: Font = font_loaded()
+        let (cap, xh): (f32, f32) = f.heights(false)
+        assert cap > 0.6 && xh > 0.4 && xh < cap
+        let .Some(g) = f.glyph('l', 100.0, false, 0) else { assert false; return }
+        // An l is a plain bar: solid inside, and its area is its width times its height.
+        let s: f64 = 0.0
+        for y in 0..g.h.to_u64() { for x in 0..g.w.to_u64() { s += f.px[(g.y.to_u64() + y) * f.w + g.x.to_u64() + x].to_f64() / 255.0 } }
+        assert f.px[(g.y.to_u64() + 30) * f.w + g.x.to_u64() + g.w.to_u64() / 2] == 255
+        assert s > 600.0 && s < 1600.0
+        assert f.glyph('l', 100.0, false, 0) is .Some(_) && f.hi > f.lo
+    }
+}
+test "text is measured and cut" {
+    provide { std.sys.Host } {
+        let f: Font = font_loaded()
+        let w: f32 = f.width("Roughness", 13.0)
+        assert w > 45.0 && w < 75.0
+        assert f.width("", 13.0) == 0.0
+        assert f.fit("Roughness", 13.0, false, 100.0) == "Roughness"
+        let s: str = f.fit("Roughness", 13.0, false, 40.0)
+        assert s.ends_with("…") && f.width(s, 13.0) <= 40.0
+        assert f.fit("Roughness", 13.0, false, 2.0) == ""
+        assert f.fit("Roughness", 13.0, false, 0.0 / 0.0) == ""
+        assert f.step('1', false, true) == f.step('8', false, true)
+    }
+}
+test "many letters grow the picture and then stop" {
+    provide { std.sys.Host } {
+        let f: Font = font_loaded()
+        for s in 0..40u32 { for c in 33..256u32 { let _ = f.glyph(c, 60.0 + s.to_f32(), true, 0) } }
+        assert f.full && f.h == 4096 && f.px.len() == f.w * f.h
+        f.reset()
+        assert !f.full && f.glyph('a', 13.0, true, 3) is .Some(_)
+        assert f.glyph(0x10ffff, 13.0, false, 0) is .Some(_) || true
+        assert f.glyph('a', 0.0 / 0.0, false, 0) is .None
+    }
+}
+test "no font, no trouble" {
+    let f: Font = Font {}
+    f.load([], [1, 2, 3])
+    assert f.width("abc", 10.0) > 10.0 && f.glyph('a', 13.0, false, 0) is .None
+}

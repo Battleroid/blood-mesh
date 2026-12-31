@@ -1,0 +1,479 @@
+namespace mesh
+// The program: what is open, what is being done to it, and undo.
+
+pub const MODEL: u64 = 0
+pub const TEXTURE: u64 = 1
+pub const PAINTING: u64 = 2
+pub const PREVIEW: u64 = 3
+
+// What a click takes hold of. The last three are the numbers that modeling steps use.
+pub const OBJECTS: u8 = 0
+pub const FACES: u8 = 1
+pub const EDGES: u8 = 2
+pub const POINTS: u8 = 3
+
+/// One way to look at the shape. `side`: 0 turns freely, otherwise 1 + one of `LOOK_FRONT` and so on.
+@derive(Copy) pub struct Port { pub cam: Camera = Camera {}, pub side: u8 = 0, pub r: Rect = Rect {} }
+/// Where a line of sight meets the shape. `other`: on the mirrored half, `p` and `n` are there too.
+@derive(Copy) pub struct Hit { pub obj: u64, pub face: u64, pub t: f32, pub p: V3, pub n: V3, pub other: bool = false }
+@derive(Copy) pub struct Sight { pub obj: u32, pub face: u32, pub a: V3, pub b: V3, pub c: V3, pub other: bool = false }
+
+/// The light and how the finished model is looked at.
+@derive(Copy) pub struct Stand { pub l: Lights = Lights {}, pub k: Shot = Shot { filter: 2, bloom: 0.2 } }
+
+/// One step back. Every part that is there changes places with what is current, and so becomes the step forward.
+pub struct Step { pub name: str = "", pub shape: Vec<Model> = [], pub head: Vec<Head> = [], pub patch: Vec<Patch> = [], pub kept: Vec<Kept> = [], pub stand: Vec<Stand> = [], pub auto_places: bool = true, pub layer: u32 = 0 }
+
+/// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view, 6 keep `bytes` as how the person likes the window.
+pub struct Errand { pub kind: u32, pub about: u32 = 0, pub name: str = "", pub bytes: Vec<u8> = [] }
+pub struct Upload { pub id: u32, pub w: u32, pub h: u32, pub px: Vec<u8> }
+
+// What a chosen file is for.
+pub const FOR_PROJECT: u32 = 1
+pub const FOR_IMPORT: u32 = 2
+pub const FOR_PICTURE: u32 = 3
+pub const FOR_SKY: u32 = 4
+pub const FOR_PALETTE: u32 = 5
+pub const FOR_STAMP: u32 = 6
+pub const FOR_ANYTHING: u32 = 7
+pub const FOR_RESTORE: u32 = 8
+pub const FOR_HABITS: u32 = 9
+
+/// What the mouse is in the middle of. `what`: see `DO_*`. `shape`: as it was before.
+pub struct Grip {
+    pub what: u8 = 0
+    pub port: u64 = 0
+    pub from: V2 = V2 {}
+    pub at: V3 = V3 {}
+    pub way: V3 = V3 {}
+    pub axis: u8 = 0
+    pub start: f32 = 0.0
+    pub amount: f32 = 0.0
+    pub moved: bool = false
+    pub shape: Vec<Model> = []
+    pub hit: Vec<Hit> = []
+    pub low: V3 = V3 {}
+    pub high: V3 = V3 {}
+    pub said: str = ""
+    /// What a click without a drag picks alone.
+    pub solo: Vec<(u64, u64)> = []
+}
+pub const DO_NOTHING: u8 = 0
+pub const DO_ORBIT: u8 = 1
+pub const DO_PAN: u8 = 2
+pub const DO_BOX: u8 = 3
+pub const DO_MOVE: u8 = 4
+pub const DO_TURN: u8 = 5
+pub const DO_SCALE: u8 = 6
+pub const DO_EXTRUDE: u8 = 7
+pub const DO_INSET: u8 = 8
+pub const DO_BEVEL: u8 = 9
+pub const DO_KNIFE: u8 = 10
+pub const DO_STROKE: u8 = 11
+pub const DO_LAMP: u8 = 12
+pub const DO_PLACES: u8 = 13
+pub const DO_DRAW: u8 = 14
+pub const DO_POINT: u8 = 15
+
+/// The shape that was just added, while its measurements can still be changed.
+@derive(Copy) pub struct Fresh { pub id: u32 = 0, pub kind: u8 = 0, pub size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, pub sides: u32 = 8, pub rings: u32 = 6, pub wall: f32 = 0.12, pub at: V3 = V3 {}, pub across: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub op: u8 = 0, pub a: f32 = 0.0, pub b: f32 = 0.0, pub n: u32 = 1, pub many: [u32; 3] = [1, 1, 1], pub gap: V3 = V3 {} }
+
+/// The flat picture of the texture: the place in its middle, and screen pixels for each dot.
+@derive(Copy) pub struct Flat2 { pub at: V2 = V2 { x: 0.5, y: 0.5 }, pub zoom: f32 = 0.0, pub r: Rect = Rect {} }
+
+pub struct App {
+    pub u: Ui
+    pub m: Model = Model {}
+    pub s: Surface
+    pub stand: Stand = Stand {}
+    pub sky: Vec<Sphere> = []
+    pub how: SaveAs = SaveAs {}
+    pub title: str = "Untitled"
+    pub night: bool = false
+
+    pub mode: u64 = 0
+    pub kind: u8 = OBJECTS
+    pub tool: u64 = 1
+    pub pen: u64 = 0
+    pub active: u64 = 0
+    pub layer: u32 = 0
+    pub on_mask: bool = false
+    pub brush: Brush = Brush { stuff: Stuff { on: 1, color: [196, 64, 48] } }
+    pub filled: bool = false
+    pub words: str = "TEXT"
+    pub words_size: f32 = 1.0
+    pub words_turn: u64 = 0
+    pub bucket: u64 = 0
+    pub show: u8 = 0
+    pub work: u8 = SHOW_CLAY
+    pub wire: bool = false
+    pub grid: u64 = 3
+    pub snap: bool = true
+    pub xray: bool = false
+    pub cuts: f32 = 1.0
+    pub palette: u64 = 3
+    pub auto_places: bool = true
+
+    pub ports: Vec<Port> = []
+    pub four: bool = false
+    pub port: u64 = 0
+    pub over: Vec<u64> = []
+    pub turn: Vec<Turn> = []
+    pub stage: Stage = Stage {}
+    pub flat: Flat2 = Flat2 {}
+    pub apart: f32 = 0.0
+    /// While texturing, the model is on the left and the flat texture on the right.
+    pub swapped: bool = false
+    /// Texture and Paint are lit like Preview, and not by plain studio light.
+    pub same_light: bool = false
+    pub habits: str = ""
+    /// How much of its height the first view is wide, 1 at the most.
+    pub narrow: f32 = 0.0
+    pub side_w: f32 = 288.0
+    pub spin: bool = false
+    pub spun: f32 = 0.0
+
+    pub grip: Grip = Grip {}
+    /// What lies under the mouse: an object with a face, edge or point, and a handle (1 to 3 along an axis, 4 to 6 across it, 7 the middle).
+    pub near: Vec<(u64, u64)> = []
+    pub near_hit: Vec<Hit> = []
+    pub near_axis: u8 = 0
+    pub cut_at: f32 = 0.5
+    pub ahead: Vec<(V3, V3)> = []
+    pub fresh: Fresh = Fresh {}
+    /// Steps of the next bevel, and the point of a cable that is picked.
+    pub rounds: u32 = 1
+    pub wire_at: u64 = 0
+    pub undo: Vec<Step> = []
+    pub redo: Vec<Step> = []
+    pub held: Vec<Head> = []
+    pub held_shape: Vec<Model> = []
+    pub held_stand: Vec<Stand> = []
+    pub asking: u8 = 0
+    pub cut: Cut = Cut {}
+    pub errands: Vec<Errand> = []
+    pub uploads: Vec<Upload> = []
+
+    // What has to be made again before the next picture.
+    pub sight: Vec<Sight> = []
+    pub topo: Vec<Topo> = []
+    pub new_shape: bool = true
+    pub new_tint: bool = true
+    pub old_places: bool = true
+    pub new_sky: u8 = 2
+    pub new_layers: bool = true
+    pub saved: bool = true
+    pub changes: u64 = 0
+    pub kept_at: u64 = 0
+    pub quiet: f64 = 0.0
+    pub dots: f32 = 0.0
+    pub thumbs: u64 = 0
+    pub plate: Vec<u8> = []
+    pub now: f64 = 0.0
+    pub was: f64 = 0.0
+    pub out: Out
+}
+
+pub const GRIDS: [f32; 7] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625]
+pub const GRID_NAMES: [str; 7] = ["1 m", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"]
+pub fn App.step(a: App) -> f32 { GRIDS[std.num.min(a.grid, 6)] }
+
+pub fn App.new() -> App {
+    let a: App = App { u: Ui.new(), s: Surface.new(128), out: Out {} }
+    for side in [0u8, 1 + LOOK_TOP, 1 + LOOK_FRONT, 1 + LOOK_RIGHT] { a.ports.push(Port { side }) }
+    a.start()
+    a
+}
+/// An empty project: one box, ready to be pulled into shape.
+pub fn App.start(mut a: App) {
+    a.m = Model {}
+    a.s = Surface.new(128)
+    a.stand = Stand { l: lights_at(0) }
+    a.sky = []
+    a.how = SaveAs {}
+    a.title = "Untitled"
+    a.undo = []; a.redo = []; a.held = []; a.held_shape = []; a.held_stand = []
+    a.cut = Cut {}
+    a.grip = Grip {}
+    a.fresh = Fresh {}
+    a.mode = MODEL; a.kind = OBJECTS; a.tool = 1; a.layer = 0; a.active = 0
+    a.auto_places = true
+    a.add_shape(0)
+    a.undo = []
+    a.fresh = Fresh {}
+    a.look_home(true)
+    a.ports[0].cam.dist *= 1.5
+    a.renew()
+    a.saved = true
+}
+/// Everything that is derived from the project is made again.
+pub fn App.renew(mut a: App) { a.new_shape = true; a.new_tint = true; a.old_places = true; a.new_sky = 2; a.new_layers = true; a.s.fit(a.m); a.dots = a.m.density(a.s.side) }
+
+// ---------- Undo ----------
+
+pub fn Step.bytes(s: Step) -> u64 {
+    let n: u64 = 64
+    for m in s.shape { for o in m.objs { n += o.v.len() * 16 + o.f.len() * 88 + 200 } }
+    for h in s.head { n += h.bytes() }
+    for p in s.patch { n += p.bytes() }
+    for k in s.kept { n += k.bytes() }
+    n
+}
+/// Remembers how things were before what was just done.
+pub fn App.did(mut a: App, move s: Step) {
+    s.auto_places = a.auto_places
+    a.undo.push(s)
+    a.redo = []
+    a.fresh = Fresh {}
+    let n: u64 = 0
+    for i in 0..a.undo.len() { let k: u64 = a.undo.len() - 1 - i; n += a.undo[k].bytes(); if n > 600_000_000 && k > 0 { a.undo.drop_front(k); break } }
+    if a.undo.len() > 400 { a.undo.drop_front(a.undo.len() - 400) }
+    a.touched()
+}
+pub fn App.touched(mut a: App) { a.saved = false; a.changes += 1; a.quiet = a.now }
+/// Remembers the shape as it was.
+pub fn App.did_shape(mut a: App, name: str, move was: Model) { a.did(Step { name: name.clone(), shape: [was] }); a.shape_changed() }
+pub fn App.shape_changed(mut a: App) { a.new_shape = true; a.new_tint = true; a.old_places = true }
+
+priv fn app_swap(mut a: App, mut s: Step, back: bool) {
+    if back { for i in 0..s.patch.len() { let k: u64 = s.patch.len() - 1 - i; let _ = a.s.swap(mut s.patch[k]) } }
+    for h in mut s.head { a.s.swap_head(mut h) }
+    for k in mut s.kept { a.s.swap_kept(mut k) }
+    if !back { for p in mut s.patch { let _ = a.s.swap(mut p) } }
+    for m in mut s.shape { std.mem.swap(mut a.m, mut m) }
+    for t in mut s.stand { std.mem.swap(mut a.stand, mut t); a.new_sky = 2 }
+    std.mem.swap(mut a.auto_places, mut s.auto_places)
+    if s.shape.len() > 0 || s.kept.len() > 0 { a.shape_changed(); a.old_places = false; a.s.fit(a.m); a.dots = a.m.density(a.s.side) }
+    if s.head.len() > 0 { a.s.touch_all() }
+    a.new_layers = true
+    a.fresh = Fresh {}
+    a.fix()
+}
+pub fn App.go_back(mut a: App) {
+    if a.grip.what != 0 { return }
+    let s: Step = a.undo.pop() catch { _ => return }
+    app_swap(mut a, mut s, true)
+    a.redo.push(s)
+    a.touched()
+}
+pub fn App.go_on(mut a: App) {
+    if a.grip.what != 0 { return }
+    let s: Step = a.redo.pop() catch { _ => return }
+    app_swap(mut a, mut s, false)
+    a.undo.push(s)
+    a.touched()
+}
+/// Keeps what is picked within what is there.
+pub fn App.fix(mut a: App) {
+    if a.active >= a.m.objs.len() { a.active = if a.m.objs.len() > 0 { a.m.objs.len() - 1 } else { 0 } }
+    if a.s.find(a.layer) is .None { a.layer = if a.s.layers.len() > 0 { a.s.layers[a.s.layers.len() - 1].id } else { 0 } }
+}
+
+/// For controls that can be dragged: call with the answer of the control, before the new value is put in place.
+pub fn App.hold_layers(mut a: App, c: Change) { if c.start || (c.live && a.held.len() == 0) { a.held = [a.s.head()] } }
+/// The same, after the value is in place.
+pub fn App.done_layers(mut a: App, c: Change, name: str) {
+    if c.live { a.s.touch_all(); a.new_layers = true }
+    if c.done { let h: Head = a.held.pop() catch { _ => return }; a.did(Step { name: name.clone(), head: [h] }) }
+}
+/// One change to the layers in one go.
+pub fn App.did_layers(mut a: App, name: str, move was: Head) { a.did(Step { name: name.clone(), head: [was] }); a.s.touch_all(); a.new_layers = true; a.fix() }
+
+// ---------- Places on the texture ----------
+
+pub fn App.painted(a: App) -> bool {
+    for l in a.s.layers { if l.mask.px.len() > 0 { return true }; for p in l.planes { if p.px.len() > 0 { return true } } }
+    false
+}
+/// Gives every face a place on the texture, if the shape changed since. Paint moves along.
+pub fn App.settle(mut a: App) {
+    if !a.old_places { return }
+    a.old_places = false
+    let bare: bool = false
+    for o in a.m.objs { for f in o.f { if !f.mapped { bare = true } } }
+    let painted: bool = a.painted()
+    if a.auto_places && !painted { let _ = a.m.unwrap(a.s.side, 2, true); a.s.fit(a.m) }
+    else if bare {
+        if a.m.unwrap(a.s.side, 2, false) <= 0.0 { a.repack(false) } else { a.s.fit(a.m) }
+    }
+    else { a.s.fit(a.m) }
+    a.dots = a.m.density(a.s.side)
+    a.new_shape = true
+}
+/// Lays out the whole texture again and moves the paint to the new places. `step`: as a step of its own, otherwise it belongs to the last one.
+pub fn App.repack(mut a: App, step: bool) {
+    let old: Model = a.m.clone()
+    a.fresh = Fresh {}
+    let _ = a.m.unwrap(a.s.side, 2, true)
+    let k: Kept = a.s.follow(old, a.m)
+    a.dots = a.m.density(a.s.side)
+    a.new_shape = true
+    let n: u64 = a.undo.len()
+    if step || n == 0 || a.undo[n - 1].shape.len() == 0 { a.did(Step { name: "Lay out texture", shape: [old], kept: [k] }); return }
+    if a.undo[n - 1].kept.len() == 0 { a.undo[n - 1].kept.push(k) }
+}
+pub fn App.resize(mut a: App, side: u32) {
+    if side == a.s.side { return }
+    a.settle()
+    let old: Model = a.m.clone()
+    a.flat.zoom *= a.s.side.to_f32() / side.to_f32()
+    let k: Kept = a.s.resize(side)
+    if a.auto_places && !a.painted() { let _ = a.m.unwrap(side, 2, true) }
+    a.s.fit(a.m)
+    a.dots = a.m.density(side)
+    a.new_shape = true
+    a.new_layers = true
+    a.did(Step { name: "Texture size", shape: [old], kept: [k] })
+}
+
+// ---------- A frame ----------
+
+/// Runs the interface once and gets everything ready to be drawn. True if another frame should follow soon.
+pub fn App.frame(mut a: App, w: f32, h: f32, dpr: f32, now: f64) -> bool {
+    a.was = a.now
+    a.now = now
+    let dt: f32 = std.f32.clamp(((now - a.was) / 1000.0).to_f32(), 0.0, 0.1)
+    a.u.theme(a.night)
+    a.u.begin(w, h, dpr, now)
+    a.layout(rect(0.0, 0.0, w, h))
+    a.keys()
+    a.dialogs()
+    let more: bool = a.u.end()
+    if a.mode != MODEL || a.work == SHOW_CHECKS || a.work == SHOW_ALL || a.work == SHOW_COLOR { if a.grip.what == 0 || a.grip.what == DO_ORBIT || a.grip.what == DO_PAN { a.settle() } }
+    if a.turn.len() > 0 { let (c, there): (Camera, bool) = a.turn[0].step(dt); a.ports[0].cam = c; if there { a.turn.clear() } else { more = true } }
+    if a.spin && a.mode == PREVIEW { a.ports[0].cam.yaw += dt * 0.6; more = true }
+    if a.light().flicker > 0.0 && a.lit() { more = true }
+    if !a.s.work(90000) { more = true }
+    if !a.s.bake(12000) { more = true }
+    if a.make_thumbs() { more = true }
+    if a.changes != a.kept_at { more = true; if now - a.quiet > 1200.0 && a.grip.what == 0 { a.kept_at = a.changes; a.errands.push(Errand { kind: 3, bytes: a.project() }) } }
+    if a.grip.what == 0 && a.u.pointer.buttons == 0 { let t: str = a.habit_text(); if t != a.habits { a.habits = t.clone(); a.errands.push(Errand { kind: 6, bytes: std.bytes.of_str(t) }) } }
+    a.build(dpr)
+    more
+}
+/// The light in use: plain studio light for work, unless it should be the preview's.
+pub fn App.light(a: App) -> Lights { if a.mode == PREVIEW || a.same_light { a.stand.l } else { lights_at(0) } }
+/// Shows the finished material in the light.
+pub fn App.lit(a: App) -> bool { a.mode != MODEL || a.work == SHOW_ALL }
+
+pub fn App.layout(mut a: App, whole: Rect) {
+    let all: Rect = whole
+    a.top_bar(all.cut_top(44.0))
+    a.over.clear()
+    if a.mode != PREVIEW { a.tools(all.cut_left(72.0)) } else { a.shows(all.cut_left(148.0)) }
+    let side: Rect = all.cut_right(a.side_w)
+    let bar: Rect = all.cut_right(1.0)
+    if a.mode == TEXTURE {
+        if a.apart <= 0.0 { a.apart = std.f32.round(all.w * 0.5) }
+        let left: Rect = all.cut_left(std.f32.clamp(a.apart, 120.0, std.f32.max(all.w - 120.0, 120.0)))
+        let mid: Rect = all.cut_left(1.0)
+        if a.swapped { a.views(left); a.flat_view(all) } else { a.flat_view(left); a.views(all) }
+        let _ = a.u.splitter("apart", mid, mut a.apart, 120.0, std.f32.max(left.w + all.w - 120.0, 121.0))
+    } else { a.views(all) }
+    let _ = a.u.splitter("side", bar, mut a.side_w, 240.0, 460.0, back: true)
+    a.u.panel(side)
+    a.u.column(side, name: ["model", "texture", "paint", "preview"][std.num.min(a.mode, 3)].clone())
+    if a.mode == MODEL { a.model_panel() } else if a.mode == TEXTURE { a.texture_panel() } else if a.mode == PAINTING { a.paint_panel() } else { a.preview_panel() }
+    let _ = a.u.end_column()
+}
+
+pub fn App.top_bar(mut a: App, r: Rect) {
+    a.u.panel(r)
+    let b: Rect = r.inset2(8.0, 8.0)
+    a.u.at(b.cut_left(44.0))
+    let file: Vec<Item> = [
+        Item { name: "New", icon: ICON_NEW_FILE }, Item { name: "Open…", icon: ICON_OPEN, keys: "Ctrl O" }, Item { name: "Save", icon: ICON_SAVE, keys: "Ctrl S" }, Item { name: "Save as…", keys: "Ctrl Shift S" },
+        Item { name: "Import model…", icon: ICON_IMPORT, line: true }, Item { name: "Add picture…", icon: ICON_PICTURE },
+        Item { name: "Export GLB", icon: ICON_EXPORT, keys: "Ctrl E", line: true }, Item { name: "Export OBJ" }, Item { name: "Export textures" },
+    ]
+    if a.u.menu("File", file) is .Some(i) { a.file_menu(i) }
+    a.u.at(b.cut_left(44.0))
+    let (can, could): (bool, bool) = (a.undo.len() > 0, a.redo.len() > 0)
+    let edit: Vec<Item> = [
+        Item { name: "Undo", icon: ICON_UNDO, keys: "Ctrl Z", off: !can }, Item { name: "Redo", icon: ICON_REDO, keys: "Ctrl Y", off: !could },
+        Item { name: "Select all", keys: "Ctrl A", line: true }, Item { name: "Select nothing", keys: "Esc" }, Item { name: "Duplicate", icon: ICON_DUPLICATE, keys: "Ctrl D" }, Item { name: "Delete", icon: ICON_DELETE, keys: "Del" },
+    ]
+    if a.u.menu("Edit", edit) is .Some(i) { match i { 0 => a.go_back(), 1 => a.go_on(), 2 => a.pick_all(), 3 => a.pick_none(), 4 => a.act(ACT_DUPLICATE), _ => a.act(ACT_DELETE) } }
+    a.u.at(b.cut_left(44.0))
+    let view: Vec<Item> = [
+        Item { name: "Whole model", icon: ICON_HOME, keys: "H" }, Item { name: "Four views", icon: ICON_FOUR_VIEWS, keys: "Q", on: a.four }, Item { name: "No perspective", keys: "P", on: a.ports[0].cam.flat },
+        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Swap texture and model", icon: ICON_MIRROR, keys: "N", on: a.swapped }, Item { name: "Preview's light while painting", icon: ICON_SUN, on: a.same_light }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
+    ]
+    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.swapped = !a.swapped }, 5 => { a.same_light = !a.same_light; a.new_sky = 2 }, 6 => { a.night = !a.night }, _ => { a.asking = 3 } } }
+    let _ = b.cut_left(8.0)
+    a.u.at(b.cut_right(96.0))
+    if a.u.button("Export", icon: ICON_EXPORT, kind: 1, keys: "Ctrl E", tip: "Export GLB") { a.export(0) }
+    let _ = b.cut_right(12.0)
+    a.u.at(b.cut_right(28.0)); if a.u.icon_button(ICON_REDO, "Redo", keys: "Ctrl Y", off: !could) { a.go_on() }
+    let _ = b.cut_right(4.0)
+    a.u.at(b.cut_right(28.0)); if a.u.icon_button(ICON_UNDO, "Undo", keys: "Ctrl Z", off: !can) { a.go_back() }
+    let tabs: Rect = r.middle(std.f32.min(456.0, r.w - 420.0), 32.0)
+    a.u.at(rect(b.x, b.y, std.f32.clamp(tabs.x - b.x - 12.0, 0.0, 220.0), b.h))
+    let t: str = a.title.clone()
+    if a.u.text_field("Name", mut t) { a.title = if t.len() > 0 { t } else { "Untitled" }; a.touched() }
+    a.u.at(tabs)
+    let mode: u64 = a.mode
+    if a.u.mode_tabs(["Model", "Texture", "Paint", "Preview"], [ICON_BOX, ICON_PIXEL_LAYER, ICON_BRUSH, ICON_SPHERE], mut mode) { a.go(mode) }
+}
+pub fn App.go(mut a: App, mode: u64) {
+    if a.mode == mode { return }
+    a.drop_grip()
+    if a.mode == TEXTURE || a.mode == PAINTING { if mode == PAINTING && a.brush.stuff.on == 1 { a.brush.stuff.on = 7 }; if mode == TEXTURE { a.brush.stuff.on = 1; a.brush.tip = if a.brush.tip == 1 { 1 } else { 0 }; a.brush.hard = 1.0; if a.brush.size > 4.0 { a.brush.size = 1.0 } } }
+    if a.mode == MODEL && mode == TEXTURE { a.brush.stuff.on = 1; if a.brush.size > 4.0 { a.brush.size = 1.0 }; a.brush.hard = 1.0 }
+    if mode == PAINTING && a.mode != PAINTING { if a.brush.size < 6.0 { a.brush.size = std.f32.max(a.s.side.to_f32() / 12.0, 4.0) }; if a.mode == MODEL || a.brush.stuff.on == 1 { a.brush.stuff.on = 7 } }
+    if mode == TEXTURE && a.pen > 8 { a.pen = 1 }
+    if a.mode == PREVIEW || mode == PREVIEW || a.mode == MODEL { if !a.stand.l.same_env(lights_at(0)) { a.new_sky = 2 } }
+    a.mode = mode
+    a.pen = if mode == TEXTURE { 1 } else { 0 }
+    a.show = 0
+    a.new_tint = true
+    a.fresh = Fresh {}
+    if mode != MODEL { a.settle(); if a.kind != FACES && mode != PREVIEW { a.set_kind(FACES) } }
+}
+
+pub fn App.dialogs(mut a: App) {
+    a.cut_dialog()
+    if a.asking == 0 { return }
+    let what: u8 = a.asking
+    if what == 3 { a.help(); return }
+    let name: str = if what == 1 { "Start a new project?" } else { "Open another project?" }
+    if a.u.ask(name, "Changes since the last save will be lost.", ["Cancel", if what == 1 { "New" } else { "Open" }]) is .Some(i) {
+        a.asking = 0
+        if i == 1 { if what == 1 { a.start() } else { a.errands.push(Errand { kind: 2, about: FOR_PROJECT, name: ".bmesh" }) } }
+    }
+}
+
+const HELP: [(str, str); 21] = [
+    ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube"),
+    ("Pick more", "Shift and click"), ("Pick a box", "Shift and drag beside the model"), ("Objects, faces, edges, points", "1  2  3  4"), ("Snap to grid", "G"), ("Without snapping", "Hold Ctrl"),
+    ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife", "C  K"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
+    ("Model, texture, paint, preview", "F1  F2  F3  F4"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Swap texture and model", "N"), ("Save, export", "Ctrl S, Ctrl E"),
+]
+pub fn App.help(mut a: App) {
+    let r: Rect = a.u.dialog("Keys and mouse", 520.0, 24.0 * HELP.len().to_f32() + 104.0)
+    for i in 0..HELP.len() { let c: Rect = r.cut_top(24.0); let _ = a.u.text(c, HELP[i].0); let _ = a.u.text(c, HELP[i].1, align: 2, color: a.u.t.dim) }
+    if a.u.dialog_buttons(mut r, ["Close"]) is .Some(_) { a.asking = 0 }
+    a.u.end_dialog()
+}
+pub fn App.keys(mut a: App) {
+    if !a.u.keys_free() { return }
+    // While something is being dragged, only giving up works.
+    if a.grip.what != 0 && a.grip.what != DO_ORBIT && a.grip.what != DO_PAN { if a.u.use_key(KEY_ESC) { a.cancel_grip() }; return }
+    if a.u.use_key(90, MOD_CTRL) { a.go_back() }
+    if a.u.use_key(89, MOD_CTRL) || a.u.use_key(90, MOD_CTRL | MOD_SHIFT) { a.go_on() }
+    if a.u.use_key(83, MOD_CTRL) { a.file_menu(2) }
+    if a.u.use_key(83, MOD_CTRL | MOD_SHIFT) { a.file_menu(3) }
+    if a.u.use_key(79, MOD_CTRL) { a.file_menu(1) }
+    if a.u.use_key(69, MOD_CTRL) { a.export(0) }
+    if a.u.use_key(65, MOD_CTRL) { a.pick_all() }
+    if a.u.use_key(68, MOD_CTRL) { a.act(ACT_DUPLICATE) }
+    if a.u.use_key(KEY_ESC) { a.pick_none() }
+    if a.u.use_key(KEY_DELETE) || a.u.use_key(KEY_BACK) { a.act(ACT_DELETE) }
+    for i in 0..4u64 { if a.u.use_key(KEY_F1 + i.to_u32()) { a.go(i) } }
+    if a.u.use_key(72) { a.look_home(false) }
+    if a.u.use_key(81) { a.four = !a.four }
+    if a.u.use_key(80) { a.ports[0].cam.flat = !a.ports[0].cam.flat }
+    if a.u.use_key(90) { a.wire = !a.wire }
+    if a.u.use_key(78) && a.mode == TEXTURE { a.swapped = !a.swapped }
+    if a.mode == MODEL { a.model_keys() } else if a.mode != PREVIEW { a.paint_keys() }
+}

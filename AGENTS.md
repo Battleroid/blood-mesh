@@ -1,0 +1,45 @@
+# blood-mesh
+
+A low-poly modeling, texturing and painting tool in the browser. All logic and the whole interface are in Blood (`mesh/`), JavaScript (`web/`) only passes input in and draws. `docs/contracts.md` says how the parts fit; read it first.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `blood check` | types, about a second |
+| `blood test [files]` | the tests beside the code, `*_tests.blood` |
+| `node make.mjs` | builds `web/mesh.wasm`. It is committed, so build before you commit |
+| `node serve.mjs` | the tool at http://localhost:8080 |
+
+The scripts in `tests/app` use the program like a person: they press what is on the screen and type into fields. They need the npm package `webgpu`; `TOOLS=folder` says where its `node_modules` is. Each takes under a minute.
+
+| Script | Does |
+|---|---|
+| `phone.mjs [folder]` | models, paints and exports a flip phone |
+| `terminal.mjs`, `photos.mjs` | a detailed terminal; photos on a TV and a wall |
+| `files.mjs` | saves, opens, exports, takes in, and hands in broken files |
+| `fuzz.mjs [seed] [seconds]` | random input, undone and redone |
+| `page.mjs` | the page itself, with a stand-in for the browser |
+| `speed.mjs` | how long a frame takes |
+
+`tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js.
+
+## Rules
+
+- **Nothing may trap.** A trap loses the person's work. Check every index and number that comes from outside.
+- **Every change can be undone.** Go through `App.did` or `did_shape`, one step for each thing a person does.
+- **Easy for a beginner.** Plain words, no help text, a sensible result before any number is typed. A step that takes numbers opens its panel right after it (`step_now` in `app_form.blood`).
+- **Old projects still open.** `surface_file.blood` adds new fields at the end and reads files without them.
+- Small lists of points and text that a file could hold are limited where they are read.
+- Pictures, icons and sample models are our own or CC0, with their source beside them.
+- Comments say what a thing does, in simple words. American spelling.
+
+## Adding things
+
+- **A modeling step:** the work in `form.blood` or `edit.blood` as a method of `Obj` that leaves a closed shape closed, a test with odd selections, an `ACT_` number and a button in `app_model.blood`, and `Fresh.run` in `app_form.blood` if it has numbers.
+- **A material:** `stuffs.blood`. **A light:** `light.blood`. **An icon:** `icons.blood`, drawn with lines in a 20 by 20 square.
+- **A file format:** read it into `Loaded` and give that to `App.take_in`.
+
+## Bob and Sculta
+
+They save scripts (`.pipe`, `.sculta`, `.forma`). The tool doesn't run them; it says how to export a GLB. `gltf_read.blood` brings in parts, names, groups with their pivots, hard and soft edges (`shade_read.blood`), and materials. `import_sheet.blood` puts their pictures side by side on one texture, dot for dot. Pictures that Bob lays on without `unwrap()` are not in its GLB.

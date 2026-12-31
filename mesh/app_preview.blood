@@ -1,0 +1,215 @@
+namespace mesh
+// Looking at the finished model: every map alone or all together, in any light.
+
+const VIEW_ICONS: [u32; 10] = [ICON_SPHERE, ICON_PALETTE, ICON_ROTATE, ICON_SPRAY, ICON_WELD, ICON_STAR, ICON_PYRAMID, ICON_LAYERS, ICON_BULB, ICON_GRID]
+/// What to look at, down the left side.
+pub fn App.shows(mut a: App, r: Rect) {
+    a.u.panel(r)
+    a.u.column(r, name: "shows", pad: 8.0)
+    for i in 0..10u64 {
+        let show: u8 = if i == 9 { SHOW_SHEET } else { i.to_u8() }
+        let c: Rect = a.u.row(30.0)
+        a.u.at(c)
+        if a.u.button(if i == 9 { "All maps" } else { SHOW_NAMES[i] }, icon: VIEW_ICONS[i], left: true, on: a.show == show) { a.show = show }
+    }
+    let _ = a.u.end_column()
+}
+
+/// For controls that can be dragged: call with the answer of the control, before the new value is put in place.
+pub fn App.hold_stand(mut a: App, c: Change) { if c.start || (c.live && a.held_stand.len() == 0) { a.held_stand = [a.stand] } }
+pub fn App.done_stand(mut a: App, c: Change, name: str, old: Lights) {
+    if c.live && !old.same_env(a.stand.l) { a.new_sky = 1 }
+    if c.done { if a.new_sky != 0 || c.live { a.new_sky = 2 }; let s: Stand = a.held_stand.pop() catch { _ => return }; a.did(Step { name: name.clone(), stand: [s] }) }
+}
+/// Which ready-made setup this is, or one past the last.
+pub fn App.setup(a: App) -> u64 {
+    for i in 0..lights_count() { let l: Lights = lights_at(i); l.turn = a.stand.l.turn; l.exposure = a.stand.l.exposure; if l == a.stand.l { return i } }
+    lights_count()
+}
+pub fn App.preview_panel(mut a: App) {
+    let l: Lights = a.stand.l
+    let k: Shot = a.stand.k
+    let c: Change = Change {}
+    if a.u.heading("Light") {
+        let t: Vec<Tile> = []
+        for i in 0..lights_count() { let (x, y): (f32, f32) = ((i % 4).to_f32() / 4.0, (i / 4).to_f32() / 4.0); t.push(Tile { name: lights_name(i), image: 22, u0: x, v0: y, u1: x + 0.25, v1: y + 0.25 }) }
+        if a.u.tiles("setups", t, a.setup(), 62.0) is .Some(i) { let q: Lights = lights_at(i); q.turn = l.turn; l = q; c = c.or(DONE) }
+        c = c.or(a.u.slider("Turn light", mut l.turn, lo: -180.0, hi: 180.0, reset: 0.0, step: 1.0, unit: "°"))
+        c = c.or(a.u.slider("Exposure", mut l.exposure, lo: -4.0, hi: 4.0, reset: 0.0, digits: 1))
+        let q: u64 = l.curve.to_u64()
+        if a.u.segments("Tones", ["True colors", "Film"], mut q) { l.curve = q.to_u8(); c = c.or(DONE) }
+    }
+    if a.u.heading("Style") {
+        let s: u64 = k.style().to_u64()
+        if a.u.segments("Style", [style_name(0), style_name(1), style_name(2)], mut s) { let was: u8 = k.filter; k.styled(s.to_u8()); if s == 0 { k.filter = if was == 0 { 2 } else { was } }; c = c.or(DONE) }
+        let h: u64 = match k.low_height { 0 => 0, 224 => 1, 240 => 2, 320 => 3, _ => 4 }
+        if a.u.choice("Lines", ["Screen's own", "224", "240", "320", "480"], mut h) { k.low_height = [0u32, 224, 240, 320, 480][std.num.min(h, 4)]; c = c.or(DONE) }
+        c = c.or(when(a.u.toggle("Jittering points", mut k.snap)))
+        let warp: bool = k.warp > 0.5
+        if a.u.toggle("Warped textures", mut warp) { k.warp = if warp { 1.0 } else { 0.0 }; c = c.or(DONE) }
+        let few: bool = k.bits > 0
+        if a.u.toggle("15-bit color", mut few) { k.bits = if few { 5 } else { 0 }; c = c.or(DONE) }
+        c = c.or(when(a.u.toggle("Dither", mut k.dither)))
+        c = c.or(when(a.u.toggle("Flat faces", mut k.flat_shade)))
+        c = c.or(when(a.u.toggle("Light at corners only", mut k.corner_light)))
+        let n: f32 = k.steps.to_f32()
+        let e: Change = a.u.slider("Shades", mut n, lo: 0.0, hi: 32.0, step: 1.0, reset: 0.0)
+        if e.live { k.steps = n.to_u8() }
+        c = c.or(e)
+    }
+    if a.u.heading("Export") { let z: Change = a.u.number("Scale", mut a.how.scale, lo: 0.0001, hi: 1000.0, step: 0.1, drag: 0.01, digits: 4); if z.done { a.touched() } }
+    if a.u.heading("Material") {
+        let q: u64 = k.alpha.to_u64()
+        if a.u.choice("Opacity", ["Solid", "Cut out", "See-through"], mut q) { k.alpha = q.to_u8(); c = c.or(DONE) }
+        c = c.or(when(a.u.toggle("Both sides", mut k.two_sided)))
+        let smooth: bool = k.filter == 1
+        if a.u.toggle("Smooth dots", mut smooth) { k.filter = if smooth { 1 } else if k.style() == 0 { 2 } else { 0 }; c = c.or(DONE) }
+        c = c.or(a.u.slider("Glow", mut k.glow, lo: 0.0, hi: 8.0, reset: 1.0, curve: 2.0, digits: 1))
+        let r: f32 = a.s.relief
+        let e: Change = a.u.slider("Relief", mut r, lo: 0.0, hi: 8.0, reset: 1.5, digits: 1)
+        a.hold_layers(e)
+        if e.live { a.s.relief = r }
+        a.done_layers(e, "Relief")
+        let sh: bool = a.s.shaded
+        if a.u.toggle("Shade in corners", mut sh) { let was: Head = a.s.head(); a.s.shaded = sh; a.did_layers("Shade", was) }
+        if sh { let fl: bool = a.s.floor; if a.u.toggle("Shade from ground", mut fl) { let was: Head = a.s.head(); a.s.set_floor(fl); a.did_layers("Shade", was) } }
+    }
+    if a.u.heading("Sun", false) {
+        c = c.or(when(a.u.toggle("On", mut l.sun_on)))
+        c = c.or(a.u.swatch("Color", mut l.sun_color))
+        c = c.or(a.u.slider("Strength", mut l.sun_power, lo: 0.0, hi: 6.0, reset: 1.0, curve: 2.0))
+        c = c.or(a.u.slider("Around", mut l.sun_turn, lo: -180.0, hi: 180.0, step: 1.0, unit: "°"))
+        c = c.or(a.u.slider("Height", mut l.sun_height, lo: -10.0, hi: 90.0, step: 1.0, unit: "°"))
+        c = c.or(a.u.slider("Softness", mut l.sun_soft, lo: 0.0, hi: 30.0, unit: "°", digits: 1))
+        c = c.or(when(a.u.toggle("Shadows", mut k.shadows)))
+    }
+    if a.u.heading("Surroundings", false) {
+        if l.picture == 0 {
+            c = c.or(a.u.swatch("Sky", mut l.sky))
+            c = c.or(a.u.swatch("Horizon", mut l.horizon))
+            c = c.or(a.u.swatch("Ground", mut l.ground))
+            c = c.or(a.u.slider("Glow around sun", mut l.haze, lo: 0.0, hi: 3.0, reset: 0.0))
+            let q: u64 = l.room.to_u64()
+            if a.u.choice("Lights", room_names(), mut q) { l.room = q.to_u8(); c = c.or(DONE) }
+            c = c.or(a.u.slider("Lights strength", mut l.room_power, lo: 0.0, hi: 4.0, reset: 1.0))
+        }
+        c = c.or(a.u.slider("Brightness", mut l.sky_power, lo: 0.0, hi: 4.0, reset: 1.0, curve: 2.0))
+        a.u.split(2, 26.0)
+        if a.u.button("Photo or HDR…", icon: ICON_PICTURE, on: l.picture != 0) { a.errands.push(Errand { kind: 2, about: FOR_SKY, name: ".hdr,$PICTURES" }) }
+        if a.u.button("Remove", off: l.picture == 0) { l.picture = 0; c = c.or(DONE) }
+    }
+    for i in 0..3u64 {
+        a.u.push_id(i)
+        if a.u.heading_as("Lamp", "Lamp ${i + 1}", l.lamps[i].on) {
+            let q: Lamp = l.lamps[i]
+            c = c.or(when(a.u.toggle("On", mut q.on)))
+            if q.on {
+                c = c.or(a.u.swatch("Color", mut q.color))
+                c = c.or(a.u.slider("Strength", mut q.power, lo: 0.0, hi: 20.0, reset: 1.0, curve: 3.0, digits: 2))
+                c = c.or(a.u.slider("Size", mut q.size, lo: 0.0, hi: 1.0, reset: 0.15))
+                c = c.or(a.u.slider("Beam", mut q.cone, lo: 5.0, hi: 180.0, reset: 180.0, step: 1.0, unit: "°"))
+                c = c.or(when(a.u.toggle("Held at camera", mut q.follow)))
+                a.u.split(3)
+                c = c.or(a.u.number("X", mut q.at.x, drag: 0.01))
+                c = c.or(a.u.number("Y", mut q.at.y, drag: 0.01))
+                c = c.or(a.u.number("Z", mut q.at.z, drag: 0.01))
+            }
+            l.lamps[i] = q
+        }
+        a.u.pop_id()
+    }
+    if a.u.heading("Background", false) {
+        let q: u64 = l.back.to_u64()
+        if a.u.choice("Background", ["Two colors", "One color", "Surroundings", "Stars", "See-through"], mut q) { l.back = q.to_u8(); c = c.or(DONE) }
+        if l.back < 2 { c = c.or(a.u.swatch("Color", mut l.back_top)) }
+        if l.back == 0 { c = c.or(a.u.swatch("Lower color", mut l.back_low)) }
+        if l.back == 2 { c = c.or(a.u.slider("Blur", mut l.back_blur, reset: 0.4)) }
+        let f: u64 = l.floor.to_u64()
+        if a.u.choice("Ground", ["None", "Shadow only", "Lit"], mut f) { l.floor = f.to_u8(); c = c.or(DONE) }
+        if l.floor == 2 { c = c.or(a.u.swatch("Ground color", mut l.floor_color)) }
+        c = c.or(a.u.slider("Bloom", mut k.bloom, lo: 0.0, hi: 1.0, reset: 0.2))
+        c = c.or(a.u.slider("Flicker", mut l.flicker, reset: 0.0))
+    }
+    if a.u.heading("Picture") {
+        let _ = a.u.toggle("Turntable", mut a.spin)
+        if a.u.button("Save picture", icon: ICON_CAMERA) { a.errands.push(Errand { kind: 5, name: "${a.title}.png" }) }
+    }
+    a.hold_stand(c)
+    let old: Lights = a.stand.l
+    if c.live { a.stand = Stand { l, k } }
+    a.done_stand(c, "Light", old)
+}
+
+// ---------- Lamps in the view ----------
+
+pub fn App.lamp_press(mut a: App, i: u64, at: V2) -> bool {
+    if a.show != 0 { return false }
+    let best: f32 = 14.0
+    let got: u64 = 9
+    for k in 0..4u64 {
+        let p: V3 = V3 {}
+        if k < 3 { if !a.stand.l.lamps[k].on || a.stand.l.lamps[k].follow { continue }; p = a.stand.l.lamp_place(k, a.stage) } else { if !a.stand.l.sun_on { continue }; p = a.sun_spot() }
+        let (s, z): (V2, f32) = a.ports[i].spot(p)
+        let d: f32 = s.sub(at).len()
+        if z > 0.0 && d < best { best = d; got = k }
+    }
+    if got > 3 { return false }
+    a.held_stand = [a.stand]
+    a.grip = Grip { what: DO_LAMP, port: i, from: at, axis: got.to_u8() }
+    true
+}
+/// Where the sun's marker floats.
+pub fn App.sun_spot(a: App) -> V3 { a.stage.middle.along(a.stand.l.sun_way(), a.stage.size * 1.8) }
+pub fn App.lamp_pull(mut a: App, i: u64, at: V2) {
+    if !a.grip.moved { return }
+    let (o, d): (V3, V3) = a.ports[i].ray(at)
+    let c: Camera = a.ports[i].eyes()
+    let (_, _, f): (V3, V3, V3) = c.basis()
+    if a.grip.axis < 3 {
+        let k: u64 = a.grip.axis.to_u64()
+        let p: V3 = a.stand.l.lamp_place(k, a.stage)
+        let den: f32 = d.dot(f)
+        if std.f32.abs(den) < 1e-5 { return }
+        let s: Stage = a.stage
+        a.stand.l.lamp_put(k, o.along(d, p.sub(o).dot(f) / den), s)
+    } else {
+        // The sun rolls over a ball around the model.
+        let r: f32 = a.stage.size * 1.8
+        let m: V3 = a.stage.middle.sub(o)
+        let b: f32 = m.dot(d)
+        let h: f32 = r * r - (m.dot(m) - b * b)
+        let q: V3 = if h > 0.0 { o.along(d, b - std.f32.sqrt(h)) } else { o.along(d, b) }
+        let w: V3 = q.sub(a.stage.middle).unit()
+        let old: Lights = a.stand.l
+        a.stand.l.sun_height = std.f32.clamp(std.f32.asin(std.f32.clamp(w.y, -1.0, 1.0)) * 180.0 / std.f32.PI, -10.0, 90.0)
+        if std.f32.abs(w.x) + std.f32.abs(w.z) > 0.02 { a.stand.l.sun_turn = ui_wrap_turn(std.f32.atan2(w.x, w.z) * 180.0 / std.f32.PI - a.stand.l.turn) }
+        if !old.same_env(a.stand.l) { a.new_sky = 1 }
+    }
+}
+fn ui_wrap_turn(t: f32) -> f32 { std.f32.rem_euclid(t + 180.0, 360.0) - 180.0 }
+pub fn App.lamp_off(mut a: App) {
+    let s: Stand = a.held_stand.pop() catch { _ => return }
+    if !a.grip.moved { return }
+    a.new_sky = 2
+    a.did(Step { name: "Move light", stand: [s] })
+}
+pub fn App.lamp_lines(mut a: App, i: u64) {
+    if a.show != 0 { return }
+    let hot: bool = a.grip.what == DO_LAMP
+    // Markers show while the mouse is over the view.
+    if !hot && !a.ports[i].r.has(a.u.pointer.pos) { return }
+    for k in 0..3u64 {
+        let l: Lamp = a.stand.l.lamps[k]
+        if !l.on || l.follow { continue }
+        let p: V3 = a.stand.l.lamp_place(k, a.stage)
+        a.line(p, v3(p.x, a.stage.floor, p.z), 1.0, FAINT, 0xffffff50)
+        a.line(p, p, 15.0, DOT + TOP, 0x101114ff)
+        a.line(p, p, 11.0, DOT + TOP, solid(l.color))
+    }
+    if a.stand.l.sun_on {
+        let p: V3 = a.sun_spot()
+        if hot && a.grip.axis == 3 { a.line(p, a.stage.middle, 1.0, FAINT, 0xffffff70) }
+        a.line(p, p, 17.0, SQUARE + TOP, 0x101114ff)
+        a.line(p, p, 12.0, SQUARE + TOP, solid(a.stand.l.sun_color))
+    }
+}

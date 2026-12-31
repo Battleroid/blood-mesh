@@ -1,0 +1,299 @@
+namespace mesh
+// A small window with a column of widgets, pressed and typed at the way a person would.
+struct UiShow { v: f32 = 0.5, n: f32 = 2.0, name: str = "crate", on: bool = false, pick: u64 = 0, at: u64 = 0, rows: Vec<str> = ["a", "b", "c", "d"], c: [u8; 3] = [255, 0, 0], clicks: u64 = 0, below: u64 = 0, starts: u64 = 0, lives: u64 = 0, dones: u64 = 0, moves: u64 = 0, free: bool = false, area: Act = Act {}, held: u64 = 0, menu: Option<u64> = .None, big: u64 = 0, r: Vec<Rect> = [], dialog: bool = false, answer: Option<u64> = .None, x: Vec<f32> = [] }
+const UI_NAMES: [str; 4] = ["Normal", "Multiply", "Screen", "Overlay"]
+fn UiShow.told(mut s: UiShow, c: Change) { if c.start { s.starts += 1 }; if c.live { s.lives += 1 }; if c.done { s.dones += 1 } }
+/// Rows are 24 tall with 4 between them, from y 8 on: button 8, slider 40, number 68, text 96, toggle 124, dropdown 152, a button 180, list 212, swatch.
+fn ui_frame(mut u: Ui, mut s: UiShow, dt: f64 = 16.0) -> bool {
+    let now: f64 = u.now + dt
+    u.begin(400.0, 500.0, 1.0, now)
+    u.column(rect(0.0, 0.0, 200.0, 500.0), name: "c")
+    if u.button("Go") { s.clicks += 1 }
+    s.told(u.slider("Amount", mut s.v, reset: 0.25))
+    s.told(u.number("Count", mut s.n))
+    if u.text_field("Name", mut s.name) { s.moves += 100 }
+    let _ = u.toggle("On", mut s.on)
+    let _ = u.choice("Blend", UI_NAMES, mut s.pick)
+    if u.button("Below") { s.below += 1 }
+    let rows: Vec<ListRow> = []
+    for i in 0..s.rows.len() { rows.push(ListRow { name: s.rows[i].clone(), sel: i == s.at }) }
+    let e: ListEvent = u.list("rows", rows)
+    if e.what == .Select { s.at = e.i }
+    if e.what == .Rename { s.rows[e.i] = e.name.clone() }
+    if e.what == .Move { let n: str = s.rows.remove(e.i) catch { _ => "" }; s.rows.insert(e.to, n) catch { _ => () }; s.moves += 1 }
+    s.told(u.swatch("Color", mut s.c))
+    let tall: f32 = u.row(1.0).y
+    s.x = [tall]
+    let _ = u.end_column()
+    u.at(rect(300.0, 10.0, 60.0, 24.0))
+    let got: Option<u64> = u.menu("File", [Item { name: "New" }, Item { name: "Old", off: true }, Item { name: "Save", line: true }])
+    if got is .Some(_) { s.menu = got }
+    if s.dialog { if u.ask("Sure?", "Really?", ["No", "Yes"]) is .Some(i) { s.answer = .Some(i); s.dialog = false } }
+    s.free = u.free(rect(0.0, 0.0, 400.0, 500.0))
+    s.area = u.area("view", rect(0.0, 0.0, 400.0, 500.0))
+    if s.area.held { s.held += 1 }
+    u.end()
+}
+fn ui_go(mut u: Ui, mut s: UiShow, n: u64) { for _ in 0..n { let _ = ui_frame(mut u, mut s) } }
+fn ui_to(mut u: Ui, x: f32, y: f32) { u.event(EV_MOVE, x, y, 1.0, 0) }
+fn ui_click(mut u: Ui, mut s: UiShow, x: f32, y: f32) { ui_to(mut u, x, y); u.event(EV_DOWN, x, y, 0.0, 0); u.event(EV_UP, x, y, 0.0, 0); ui_go(mut u, mut s, 4) }
+fn ui_write(mut u: Ui, mut s: UiShow, t: str) { for ch in t.chars() { let c: u32 = ch; u.event(EV_CHAR, 0.0, 0.0, 0.0, c) }; ui_go(mut u, mut s, 1) }
+fn ui_press_key(mut u: Ui, mut s: UiShow, k: u32, mods: u32 = 0) { u.event(EV_KEY, mods.to_f32(), 0.0, 0.0, k); u.event(EV_KEY_UP, mods.to_f32(), 0.0, 0.0, k); ui_go(mut u, mut s, 2) }
+fn ui_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.011 }
+
+test "a press and a release between two frames are a click" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_to(mut u, 50.0, 20.0); u.event(EV_DOWN, 50.0, 20.0, 0.0, 0); u.event(EV_UP, 50.0, 20.0, 0.0, 0)
+    assert ui_frame(mut u, mut s)
+    ui_go(mut u, mut s, 1)
+    assert s.clicks == 1
+    // Let go elsewhere, and it is none. A press is felt where it was, even if the pointer flies on.
+    u.event(EV_DOWN, 50.0, 20.0, 0.0, 0); ui_to(mut u, 350.0, 300.0); u.event(EV_UP, 350.0, 300.0, 0.0, 0)
+    ui_go(mut u, mut s, 4)
+    assert s.clicks == 1
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert s.clicks == 2
+}
+test "a drag on a slider starts once, changes, and ends once" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_to(mut u, 60.0, 50.0); u.event(EV_DOWN, 60.0, 50.0, 0.0, 0); ui_go(mut u, mut s, 1)
+    assert s.starts == 0 && s.v == 0.5
+    for i in 1..=6u64 { ui_to(mut u, 60.0 + i.to_f32() * 10.0, 50.0); ui_go(mut u, mut s, 1) }
+    assert s.starts == 1 && s.lives > 2 && s.dones == 0 && s.v > 0.7 && s.v < 0.9
+    u.event(EV_UP, 120.0, 50.0, 0.0, 0); ui_go(mut u, mut s, 2)
+    assert s.starts == 1 && s.dones == 1
+    // A click goes there, a double click back to where it belongs.
+    u.now += 1000.0
+    ui_click(mut u, mut s, 56.0, 50.0)
+    assert ui_near(s.v, 0.25) && s.dones == 2
+    s.v = 0.9
+    u.now += 1000.0
+    ui_click(mut u, mut s, 100.0, 50.0); ui_click(mut u, mut s, 100.0, 50.0)
+    assert s.v == 0.25
+}
+test "numbers are typed, with sums" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_click(mut u, mut s, 100.0, 80.0)
+    assert !u.keys_free()
+    ui_write(mut u, mut s, "1/8")
+    assert s.n == 2.0
+    ui_press_key(mut u, mut s, KEY_ENTER)
+    assert ui_near(s.n, 0.125) && u.keys_free() && s.starts == 1 && s.dones == 1
+    ui_click(mut u, mut s, 100.0, 80.0)
+    ui_write(mut u, mut s, "9"); ui_press_key(mut u, mut s, KEY_ESC)
+    assert ui_near(s.n, 0.125)
+    // Tab goes on to the next field, ready to type.
+    ui_click(mut u, mut s, 100.0, 80.0)
+    ui_write(mut u, mut s, "3 * (1 + 1)"); ui_press_key(mut u, mut s, KEY_TAB)
+    assert s.n == 6.0 && !u.keys_free()
+    ui_write(mut u, mut s, "lid"); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.name == "lid"
+}
+fn ui_sums(s: str, x: f32) -> bool { if reckon(s) is .Some(v) { std.f32.abs(v - x) < 1e-5 } else { false } }
+test "sums" {
+    assert ui_sums("1/8", 0.125) && ui_sums("2*3", 6.0) && ui_sums(" 1 + 2*3 - 4/2 ", 5.0) && ui_sums("(1+2)*3", 9.0) && ui_sums("-2", -2.0) && ui_sums("1,5", 1.5) && ui_sums("50%", 50.0) && ui_sums("90°", 90.0) && ui_sums(".5", 0.5) && ui_sums("2 px * 2", 4.0)
+    for s in ["", " ", "a", "1/0", "*2", "1+", "--", "()", "1 2", "1)2"] { assert reckon(s) is .None }
+    let deep: str = ""
+    for _ in 0..5000u64 { deep.push("(") }
+    assert reckon(deep) is .None
+}
+test "text is edited like anywhere else" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_click(mut u, mut s, 150.0, 108.0)
+    ui_press_key(mut u, mut s, KEY_END); ui_write(mut u, mut s, " é2")
+    ui_press_key(mut u, mut s, KEY_LEFT, MOD_SHIFT); ui_press_key(mut u, mut s, KEY_BACK); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.name == "crate é"
+    ui_click(mut u, mut s, 150.0, 108.0)
+    ui_press_key(mut u, mut s, KEY_LEFT); ui_press_key(mut u, mut s, KEY_DELETE)
+    ui_press_key(mut u, mut s, 'A', MOD_CTRL)
+    u.event(EV_KEY, 2.0, 0.0, 0.0, 'X'); let _ = ui_frame(mut u, mut s)
+    assert u.copy == "rate é"
+    ui_write(mut u, mut s, "box")
+    // Going elsewhere keeps it, and the press there counts as well.
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert s.name == "box" && s.clicks == 1
+}
+test "rows are dragged into another order and renamed" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_to(mut u, 60.0, 228.0); u.event(EV_DOWN, 60.0, 228.0, 0.0, 0)
+    for y in [240.0f32, 270.0, 300.0, 308.0] { ui_to(mut u, 60.0, y); ui_go(mut u, mut s, 1) }
+    ui_go(mut u, mut s, 1)
+    assert s.moves == 0 && s.rows[0] == "a"
+    u.event(EV_UP, 60.0, 308.0, 0.0, 0); ui_go(mut u, mut s, 2)
+    assert s.moves == 1 && s.rows[0] == "b" && s.rows[1] == "c" && s.rows[2] == "a" && s.rows[3] == "d"
+    u.now += 1000.0
+    ui_click(mut u, mut s, 60.0, 228.0); ui_click(mut u, mut s, 60.0, 228.0)
+    ui_write(mut u, mut s, "top"); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.rows[0] == "top" && s.at == 0
+}
+test "what is open is above, and gets the pointer alone" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_click(mut u, mut s, 100.0, 164.0)
+    assert u.is_open(u.pops[0].id) && !u.keys_free()
+    // The second row lies over the button below.
+    ui_click(mut u, mut s, 60.0, 178.0 + 5.0 + 12.0 + 24.0)
+    assert s.pick == 1 && s.below == 0 && u.pops.len() == 0
+    // A press elsewhere closes it and does nothing more.
+    ui_click(mut u, mut s, 100.0, 164.0)
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert u.pops.len() == 0 && s.clicks == 0
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert s.clicks == 1
+    // Letters find a name, Enter takes it.
+    ui_click(mut u, mut s, 100.0, 164.0); ui_write(mut u, mut s, "ov"); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.pick == 3
+    ui_click(mut u, mut s, 330.0, 20.0)
+    ui_click(mut u, mut s, 330.0, 36.0 + 4.0 + 36.0)
+    assert s.menu is .None && u.pops.len() == 1
+    ui_press_key(mut u, mut s, KEY_DOWN); ui_press_key(mut u, mut s, KEY_DOWN); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.menu is .Some(_) && u.pops.len() == 0
+}
+test "a dialog takes everything" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow { dialog: true }
+    ui_go(mut u, mut s, 2)
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert s.clicks == 0 && s.dialog && !s.free
+    ui_press_key(mut u, mut s, KEY_ESC)
+    assert s.answer is .Some(0) && !s.dialog
+    ui_click(mut u, mut s, 50.0, 20.0)
+    assert s.clicks == 1
+}
+test "the keyboard reaches every widget" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_press_key(mut u, mut s, KEY_TAB); ui_press_key(mut u, mut s, KEY_SPACE)
+    assert s.clicks == 1
+    ui_press_key(mut u, mut s, KEY_TAB); ui_press_key(mut u, mut s, KEY_RIGHT)
+    assert ui_near(s.v, 0.51) && s.starts == 1 && s.dones == 1
+    ui_press_key(mut u, mut s, KEY_TAB); ui_press_key(mut u, mut s, KEY_TAB); ui_press_key(mut u, mut s, KEY_TAB); ui_press_key(mut u, mut s, KEY_ENTER)
+    assert s.on
+    ui_press_key(mut u, mut s, KEY_TAB, MOD_SHIFT); ui_press_key(mut u, mut s, KEY_TAB)
+    ui_press_key(mut u, mut s, KEY_SPACE)
+    assert !s.on
+    // After a click with the pointer the space bar belongs to the program again.
+    ui_click(mut u, mut s, 50.0, 20.0)
+    u.event(EV_KEY, 0.0, 0.0, 0.0, KEY_SPACE); let _ = ui_frame(mut u, mut s)
+    assert u.key(KEY_SPACE) && s.clicks == 2
+}
+test "what the program draws itself gets the pointer only where nothing else is" {
+    let u: Ui = Ui.new()
+    let s: UiShow = UiShow {}
+    ui_go(mut u, mut s, 2)
+    ui_to(mut u, 300.0, 300.0); ui_go(mut u, mut s, 1)
+    assert s.free
+    ui_to(mut u, 50.0, 20.0); ui_go(mut u, mut s, 1)
+    assert !s.free
+    for i in 0..5u64 { ui_to(mut u, 300.0 + i.to_f32(), 300.0) }
+    ui_go(mut u, mut s, 1)
+    assert s.free && u.trail.len() == 5 && u.trail[4].x == 304.0
+    // Once pressed there, it keeps the pointer even over the widgets.
+    u.event(EV_DOWN, 304.0, 300.0, 1.0, 0); ui_go(mut u, mut s, 1)
+    assert s.area.begin && s.held == 1
+    ui_to(mut u, 50.0, 20.0); ui_go(mut u, mut s, 1)
+    assert s.area.held && u.hot == 0
+    u.event(EV_UP, 50.0, 20.0, 1.0, 0); ui_go(mut u, mut s, 1)
+    assert s.area.end && !s.area.click && s.clicks == 0
+}
+test "a tall column scrolls, and cuts off what is outside" {
+    let u: Ui = Ui.new()
+    let hits: u64 = 0
+    let seen: f32 = 0.0
+    for f in 0..60u64 {
+        if f == 2 { ui_to(mut u, 20.0, 60.0); u.event(EV_WHEEL, 0.0, 200.0, 0.0, 0) }
+        if f == 50 { for k in [EV_DOWN, EV_UP] { u.event(k, 20.0, 130.0, 0.0, 0) } }
+        u.begin(200.0, 200.0, 1.0, u.now + 16.0)
+        u.column(rect(0.0, 0.0, 200.0, 100.0))
+        for i in 0..20u64 { u.push_id(i); if u.button("row") { hits += 1 }; u.pop_id() }
+        let tall: f32 = u.end_column()
+        assert tall > 600.0
+        let _ = u.end()
+        // Nothing is sent that lies below the column.
+        for i in 0..u.count() { assert u.out[i * 24 + 1] < 101.0 && (u.out[i * 24 + 7] <= 100.0 || u.out[i * 24 + 1] + u.out[i * 24 + 3] <= 100.0) }
+    }
+    for k in u.mem.keys_view() { seen = std.f32.max(seen, u.mem_of(k).at) }
+    assert seen == 200.0 && hits == 0
+}
+test "a color goes there and back" {
+    for c in [[0u8, 0, 0], [255, 255, 255], [168, 21, 43], [10, 200, 90], [128, 128, 128], [1, 2, 3]] { let b: [u8; 3] = rgb_of(hsv_of(c)); assert ui_same(b, c); assert ui_same(hex_color(color_hex(c)) ?? [9, 9, 9], c) }
+    assert hex_color("#a15") is .Some(_) && hex_color("12345") is .None && hex_color("é") is .None && hex_color("") is .None
+}
+test "nothing stops it: no room, no numbers, no names, wild input" {
+    let bad: f32 = 0.0 / 0.0
+    for z in [(0.0f32, 0.0f32), (1.0, 1.0), (30.0, 20.0), (-5.0, bad), (1e30, 1e30)] {
+        let u: Ui = Ui.new()
+        let rng: u64 = 12345
+        let v: f32 = bad
+        let n: f32 = 1.0 / 0.0
+        let s: str = ""
+        let at: u64 = 99
+        let c: [u8; 3] = [0, 0, 0]
+        let d: V3 = v3(bad, 0.0, 0.0)
+        for f in 0..160u64 {
+            for _ in 0..4u64 {
+                rng = (rng * 1103515245 + 12345) % 2147483648
+                let k: u32 = (rng / 256 % 9).to_u32() + 1
+                u.event(k, if rng % 31 == 0 { bad } else { (rng / 7 % 60).to_f32() - 5.0 }, (rng / 11 % 60).to_f32() - 5.0, (rng % 3).to_f32(), (rng / 5 % 300).to_u32())
+            }
+            u.begin(z.0, z.1, if f % 9 == 0 { bad } else { 1.5 }, if f % 7 == 0 { 0.0 / 0.0 } else { f.to_f64() * 30.0 })
+            u.column(rect(0.0, 0.0, z.0, z.1), pad: 30.0)
+            let _ = u.heading("")
+            let _ = u.slider("", mut v, lo: 1.0, hi: 1.0)
+            let _ = u.slider("x", mut v, lo: 5.0, hi: 1.0, step: bad, curve: 0.0)
+            let _ = u.number("", mut n, mul: 0.0)
+            let _ = u.text_field("", mut s)
+            let _ = u.choice("", [], mut at)
+            let _ = u.choice("", ["a"], mut at)
+            let _ = u.segments("", [], mut at)
+            let _ = u.mode_tabs(["", "b"], [], mut at)
+            let _ = u.list("", [])
+            let _ = u.list("l", [ListRow {}, ListRow { name: "é", image: 5 }], h: 10.0, tall: bad)
+            let _ = u.tiles("", [Tile {}, Tile { name: "long name", icon: 9999 }], 7, bad)
+            let _ = u.direction("", mut d)
+            let _ = u.color_picker("", mut c, [[1, 2, 3]])
+            let _ = u.swatch("", mut c)
+            u.progress(bad); u.progress(-1.0)
+            u.at(rect(bad, bad, bad, bad)); let _ = u.button("x")
+            u.split(0); u.split(3)
+            let _ = u.menu("", [])
+            u.polyline([], 1.0, 1); u.polygon([v2(0.0, 0.0)], 1); u.line(v2(bad, 0.0), v2(1.0, bad), bad, 1); u.arc(v2(0.0, 0.0), bad, 0.0, bad, 1.0, 1)
+            u.image(rect(0.0, 0.0, bad, 3.0), 7)
+            u.pop_id(); u.unclip()
+            let _ = u.end_column(); let _ = u.end_column()
+            u.end_scroll(); u.end_dialog()
+            if f % 50 == 0 { u.toast(""); u.open_context("c") }
+            let _ = u.context_menu("c", [Item { name: "" }, Item { off: true }])
+            let _ = u.end()
+        }
+        assert u.out.len() % UI_SHAPE == 0
+    }
+}
+test "a full panel is quick" {
+    provide { std.sys.Host } {
+        let u: Ui = Ui.new()
+        u.font(std.sys.Fs.read("web/Barlow-Medium.ttf") ?? [], std.sys.Fs.read("web/Barlow-SemiBold.ttf") ?? [])
+        let s: UiShow = UiShow {}
+        ui_go(mut u, mut s, 3)
+        assert u.count() > 90 && u.count() < 1500 && u.atlas_dirty()
+        u.atlas_taken()
+        ui_go(mut u, mut s, 3)
+        assert !u.atlas_dirty()
+        // The same input, the same picture.
+        let was: Vec<f32> = u.out.clone()
+        ui_go(mut u, mut s, 1)
+        assert was == u.out
+    }
+}

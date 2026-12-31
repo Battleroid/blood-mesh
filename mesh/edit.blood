@@ -1,0 +1,1744 @@
+namespace mesh
+// Everything that changes a shape. Each step starts by repairing what it is given, so bad input is skipped, never fatal,
+// and ends with `tidy`. What a step made is left selected and everything else is let go.
+
+const EDIT_NONE: u32 = 0xffffffff
+
+// ---- Small helpers ----
+
+/// Keeps a number usable: not a number becomes 0, and nothing goes past a thousand kilometers.
+priv fn edit_num(x: f32) -> f32 { if std.f32.is_finite(x) { std.f32.max(-1e6, std.f32.min(1e6, x)) } else { 0.0 } }
+priv fn edit_point(p: V3) -> V3 { v3(edit_num(p.x), edit_num(p.y), edit_num(p.z)) }
+priv fn edit_vert(mut o: Obj, p: V3) -> u32 { o.v.push(Vert { p: edit_point(p) }); o.v.len().to_u32() - 1 }
+/// The same kind of face with other corners.
+priv fn edit_face(f: Face, move c: Vec<Corner>) -> Face { Face { c, sel: f.sel, mapped: f.mapped, island: f.island, fine: f.fine } }
+/// Adds a face without a place on the texture, selected or not.
+priv fn edit_wall(mut o: Obj, vs: [u32], sel: bool) {
+    let c: Vec<Corner> = []
+    for v in vs { c.push(Corner { v }) }
+    o.f.push(Face { c, sel })
+}
+/// Which of two numbers is smaller.
+priv fn edit_order(a: f32, b: f32) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+priv fn edit_sorted(move x: Vec<u64>) -> Vec<u64> { x.sort(); x.dedup(); x }
+/// Groups of things that belong together: `edit_tie` joins two, `edit_root` names the group.
+priv fn edit_groups(n: u64) -> Vec<u32> { let g: Vec<u32> = []; for i in 0..n { g.push(i.to_u32()) }; g }
+priv fn edit_root(mut g: Vec<u32>, i: u64) -> u64 {
+    let r: u64 = i
+    while g[r].to_u64() != r { g[r] = g[g[r].to_u64()]; r = g[r].to_u64() }
+    r
+}
+priv fn edit_tie(mut g: Vec<u32>, a: u64, b: u64) {
+    let x: u64 = edit_root(mut g, a)
+    let y: u64 = edit_root(mut g, b)
+    if x < y { g[y] = x.to_u32() } else { g[x] = y.to_u32() }
+}
+/// The number of corner `c` of face `f`, counting all corners of all faces. `c` may run past the end once.
+priv fn edit_id(o: Obj, t: Topo, f: u64, c: u64) -> u64 { t.first[f].to_u64() + c % o.f[f].c.len() }
+/// Two different faces meet here and agree on which side is out.
+priv fn edit_good(o: Obj, t: Topo, e: u64) -> bool {
+    let x: Edge = t.e[e]
+    x.n == 2 && x.f0 != x.f1 && o.f[x.f1.to_u64()].c[x.c1.to_u64()].v == x.b
+}
+/// Which edge a key means, or the number of edges if there is none.
+priv fn edit_find(t: Topo, key: u64) -> u64 {
+    for i in 0..t.e.len() { if edge_key(t.e[i].a, t.e[i].b) == key { return i } }
+    t.e.len()
+}
+/// How to walk around a vertex from corner to corner. `next` crosses the edge that leaves the corner, `back` the edge that arrives. `face`: whose corner it is.
+priv struct EditWheel { next: Vec<u32>, back: Vec<u32>, face: Vec<u32> }
+priv fn edit_wheel(o: Obj, t: Topo) -> EditWheel {
+    let w: EditWheel = EditWheel { next: Vec.filled(t.of.len(), EDIT_NONE), back: Vec.filled(t.of.len(), EDIT_NONE), face: [] }
+    for f in 0..o.f.len() { for _c in o.f[f].c { w.face.push(f.to_u32()) } }
+    for e in 0..t.e.len() {
+        if !edit_good(o, t, e) { continue }
+        let x: Edge = t.e[e]
+        for (f, c, g, d) in [(x.f0, x.c0, x.f1, x.c1), (x.f1, x.c1, x.f0, x.c0)] {
+            let from: u64 = edit_id(o, t, f.to_u64(), c.to_u64())
+            let to: u64 = edit_id(o, t, g.to_u64(), d.to_u64() + 1)
+            w.next[from] = to.to_u32()
+            w.back[to] = from.to_u32()
+        }
+    }
+    w
+}
+/// The corners around one vertex in order, from any one of them. Starts at the open side if there is one.
+priv fn edit_fan(w: EditWheel, id: u64) -> (Vec<u64>, bool) {
+    let s: u64 = id
+    let n: u64 = 0
+    let open: bool = false
+    loop {
+        if w.back[s] == EDIT_NONE { open = true; break }
+        s = w.back[s].to_u64()
+        n += 1
+        if s == id || n > w.back.len() { break }
+    }
+    let r: Vec<u64> = []
+    let i: u64 = s
+    loop {
+        r.push(i)
+        if w.next[i] == EDIT_NONE { break }
+        i = w.next[i].to_u64()
+        if i == s || r.len() > w.next.len() { break }
+    }
+    (r, open)
+}
+
+// ---- Repair ----
+
+/// Splits an outline that touches itself into loops that do not, and drops loops too short to be a face.
+priv fn edit_loops(move c: Vec<Corner>, mut out: Vec<Vec<Corner>>) {
+    // Walks along and cuts a loop off whenever a vertex comes up again.
+    let path: Vec<Corner> = []
+    for x in c {
+        let at: u64 = 0
+        while at < path.len() && path[at].v != x.v { at += 1 }
+        if at < path.len() {
+            let loop_: Vec<Corner> = path.slice(at, path.len())
+            path.truncate(at)
+            if loop_.len() >= 3 { out.push(loop_) }
+        }
+        path.push(x)
+    }
+    if path.len() >= 3 { out.push(path) }
+}
+priv fn edit_face_ok(o: Obj, f: Face) -> bool {
+    let k: u64 = f.c.len()
+    if k < 3 { return false }
+    for i in 0..k {
+        if f.c[i].v.to_u64() >= o.v.len() { return false }
+        for j in 0..i { if f.c[i].v == f.c[j].v { return false } }
+    }
+    true
+}
+/// Makes every face safe to work on. Vertices keep their numbers.
+priv fn edit_ready(mut o: Obj) {
+    for v in mut o.v { v.p = edit_point(v.p) }
+    let fine: bool = true
+    for f in o.f { if !edit_face_ok(o, f) { fine = false; break } }
+    if fine { return }
+    let old: Vec<Face> = std.mem.take(mut o.f)
+    for f in old {
+        if edit_face_ok(o, f) { o.f.push(edit_face(f, f.c.clone())); continue }
+        let c: Vec<Corner> = []
+        for x in f.c { if x.v.to_u64() < o.v.len() { c.push(x) } }
+        let ls: Vec<Vec<Corner>> = []
+        edit_loops(c, mut ls)
+        for l in ls { o.f.push(edit_face(f, l.clone())) }
+    }
+}
+/// Drops broken faces, vertices nothing uses, and marks and cuts on edges that are gone.
+pub fn Obj.tidy(mut o: Obj) {
+    edit_ready(mut o)
+    let to: Vec<u32> = Vec.filled(o.v.len(), EDIT_NONE)
+    for f in o.f { for c in f.c { to[c.v.to_u64()] = 0 } }
+    let v: Vec<Vert> = []
+    for i in 0..o.v.len() { if to[i] != EDIT_NONE { to[i] = v.len().to_u32(); v.push(o.v[i]) } }
+    o.v = v
+    let edges: Set<u64> = Set.new()
+    for f in mut o.f {
+        for c in mut f.c { c.v = to[c.v.to_u64()] }
+        let k: u64 = f.c.len()
+        for i in 0..k { let _ = edges.insert(edge_key(f.c[i].v, f.c[(i + 1) % k].v)) }
+    }
+    o.marks = edit_rekey(o.marks, to, edges)
+    o.cuts = edit_rekey(o.cuts, to, edges)
+    o.sharp = edit_rekey(o.sharp, to, edges)
+    o.soft = edit_rekey(o.soft, to, edges)
+    o.wire = []
+}
+priv fn edit_rekey(keys: Vec<u64>, to: Vec<u32>, edges: Set<u64>) -> Vec<u64> {
+    let r: Vec<u64> = []
+    for k in keys {
+        let (a, b): (u32, u32) = edge_ends(k)
+        if a.to_u64() >= to.len() || b.to_u64() >= to.len() { continue }
+        let (x, y): (u32, u32) = (to[a.to_u64()], to[b.to_u64()])
+        if x != EDIT_NONE && y != EDIT_NONE && edges.contains(edge_key(x, y)) { r.push(edge_key(x, y)) }
+    }
+    edit_sorted(r)
+}
+/// The first broken rule, or nothing if the shape is sound.
+pub fn Obj.check(o: Obj) -> Option<str> {
+    let used: Vec<bool> = Vec.filled(o.v.len(), false)
+    let edges: Set<u64> = Set.new()
+    for f in 0..o.f.len() {
+        let k: u64 = o.f[f].c.len()
+        if k < 3 { return .Some("face $f has fewer than 3 corners") }
+        for i in 0..k {
+            let v: u32 = o.f[f].c[i].v
+            if v.to_u64() >= o.v.len() { return .Some("face $f uses a vertex that does not exist") }
+            for j in 0..i { if o.f[f].c[j].v == v { return .Some("face $f uses vertex $v twice") } }
+            used[v.to_u64()] = true
+            let _ = edges.insert(edge_key(v, o.f[f].c[(i + 1) % k].v))
+        }
+    }
+    for i in 0..o.v.len() {
+        if !used[i] { return .Some("vertex $i is not used") }
+        let p: V3 = o.v[i].p
+        if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) || !std.f32.is_finite(p.z) { return .Some("vertex $i is nowhere") }
+    }
+    for k in o.marks { if !edges.contains(k) { return .Some("a selected edge does not exist") } }
+    for k in o.cuts { if !edges.contains(k) { return .Some("a cut edge does not exist") } }
+    .None
+}
+
+// ---- Selection. Modes: 1 faces, 2 edges, 3 vertices ----
+
+pub fn Obj.select_none(mut o: Obj) {
+    for f in mut o.f { f.sel = false }
+    for v in mut o.v { v.sel = false }
+    o.marks.clear()
+}
+pub fn Obj.select_all(mut o: Obj, mode: u8) {
+    o.select_none()
+    if mode == 1 { for f in mut o.f { f.sel = true } }
+    if mode == 2 { for f in o.f { for i in 0..f.c.len() { o.marks.push(edge_key(f.c[i].v, f.c[(i + 1) % f.c.len()].v)) } }; o.marks = edit_sorted(o.marks.clone()) }
+    if mode == 3 { for v in mut o.v { v.sel = true } }
+}
+/// One flag for each vertex the selection touches. Mode 0 counts all three kinds.
+priv fn edit_touched(o: Obj, mode: u8) -> Vec<bool> {
+    let r: Vec<bool> = Vec.filled(o.v.len(), false)
+    let n: u64 = r.len()
+    if mode == 0 || mode == 1 { for f in o.f { if f.sel { for c in f.c { if c.v.to_u64() < n { r[c.v.to_u64()] = true } } } } }
+    if mode == 0 || mode == 2 { for k in o.marks { let (a, b): (u32, u32) = edge_ends(k); if a.to_u64() < n && b.to_u64() < n { r[a.to_u64()] = true; r[b.to_u64()] = true } } }
+    if mode == 0 || mode == 3 { for i in 0..n { if o.v[i].sel { r[i] = true } } }
+    r
+}
+/// The vertices touched by the selection in that mode, in order. Mode 0: by any of the three.
+pub fn Obj.selected_verts(o: Obj, mode: u8) -> Vec<u32> {
+    let r: Vec<u32> = []
+    let on: Vec<bool> = edit_touched(o, mode)
+    for i in 0..on.len() { if on[i] { r.push(i.to_u32()) } }
+    r
+}
+/// Selects the faces or edges whose corners are all `on`, or the vertices themselves, and nothing else.
+priv fn edit_pick(mut o: Obj, on: Vec<bool>, mode: u8) {
+    o.select_none()
+    for f in mut o.f {
+        let k: u64 = f.c.len()
+        let all: bool = k > 0
+        for i in 0..k {
+            let a: bool = on[f.c[i].v.to_u64()]
+            if !a { all = false }
+            if mode == 2 && a && on[f.c[(i + 1) % k].v.to_u64()] { o.marks.push(edge_key(f.c[i].v, f.c[(i + 1) % k].v)) }
+        }
+        if mode == 1 { f.sel = all }
+    }
+    if mode == 3 { for i in 0..on.len() { o.v[i].sel = on[i] } }
+    o.marks = edit_sorted(o.marks.clone())
+}
+/// Carries the selection from one mode to another.
+pub fn Obj.convert(mut o: Obj, from: u8, to: u8) {
+    edit_ready(mut o)
+    if from == 1 && to == 1 { o.marks.clear(); for v in mut o.v { v.sel = false }; return }
+    if from == 2 && to != 3 {
+        // A face needs all of its edges, two opposite ones are not enough.
+        let set: Set<u64> = Set.new()
+        for k in o.marks { let _ = set.insert(k) }
+        let keep: Vec<u64> = []
+        o.select_none()
+        for f in mut o.f {
+            let all: bool = true
+            for i in 0..f.c.len() {
+                let k: u64 = edge_key(f.c[i].v, f.c[(i + 1) % f.c.len()].v)
+                if set.contains(k) { keep.push(k) } else { all = false }
+            }
+            if to == 1 { f.sel = all }
+        }
+        if to == 2 { o.marks = edit_sorted(keep) }
+        return
+    }
+    if from == 1 && to == 2 {
+        let keep: Vec<u64> = []
+        for f in o.f { if f.sel { for i in 0..f.c.len() { keep.push(edge_key(f.c[i].v, f.c[(i + 1) % f.c.len()].v)) } } }
+        o.select_none()
+        o.marks = edit_sorted(keep)
+        return
+    }
+    let on: Vec<bool> = edit_touched(o, from)
+    edit_pick(mut o, on, to)
+}
+/// Adds everything that touches the selection.
+pub fn Obj.grow(mut o: Obj, mode: u8) {
+    edit_ready(mut o)
+    let on: Vec<bool> = edit_touched(o, mode)
+    if mode == 1 { for f in mut o.f { for c in f.c { if on[c.v.to_u64()] { f.sel = true } } }; return }
+    let more: Vec<bool> = on.clone()
+    for f in o.f {
+        for i in 0..f.c.len() {
+            let a: u32 = f.c[i].v
+            let b: u32 = f.c[(i + 1) % f.c.len()].v
+            if !on[a.to_u64()] && !on[b.to_u64()] { continue }
+            if mode == 2 { o.marks.push(edge_key(a, b)) }
+            more[a.to_u64()] = true
+            more[b.to_u64()] = true
+        }
+    }
+    if mode == 2 { o.marks = edit_sorted(o.marks.clone()) }
+    if mode == 3 { for i in 0..more.len() { o.v[i].sel = more[i] } }
+}
+/// Lets go of everything at the rim of the selection.
+pub fn Obj.shrink(mut o: Obj, mode: u8) {
+    edit_ready(mut o)
+    // `out`: vertices that also touch something not selected.
+    let out: Vec<bool> = Vec.filled(o.v.len(), false)
+    let set: Set<u64> = Set.new()
+    for k in o.marks { let _ = set.insert(k) }
+    for f in o.f {
+        for i in 0..f.c.len() {
+            let a: u64 = f.c[i].v.to_u64()
+            let b: u64 = f.c[(i + 1) % f.c.len()].v.to_u64()
+            if mode == 1 && !f.sel { out[a] = true }
+            if mode == 2 && !set.contains(edge_key(f.c[i].v, f.c[(i + 1) % f.c.len()].v)) { out[a] = true; out[b] = true }
+            if mode == 3 { if !o.v[a].sel { out[b] = true }; if !o.v[b].sel { out[a] = true } }
+        }
+    }
+    if mode == 1 { for f in mut o.f { for c in f.c { if out[c.v.to_u64()] { f.sel = false } } } }
+    if mode == 2 {
+        let keep: Vec<u64> = []
+        for k in o.marks { let (a, b): (u32, u32) = edge_ends(k); if a.to_u64() < out.len() && b.to_u64() < out.len() && !out[a.to_u64()] && !out[b.to_u64()] { keep.push(k) } }
+        o.marks = keep
+    }
+    if mode == 3 { for i in 0..out.len() { if out[i] { o.v[i].sel = false } } }
+}
+/// Selects faces from `face` outward over shared edges, as long as they lie within `degrees` of it. Adds to the selection.
+pub fn Obj.flat_area(mut o: Obj, face: u64, degrees: f32) {
+    edit_ready(mut o)
+    if face >= o.f.len() { return }
+    let t: Topo = Topo.make(o)
+    let near: Vec<Vec<u32>> = []
+    for _f in o.f { near.push([]) }
+    for e in t.e { if e.n >= 2 { near[e.f0.to_u64()].push(e.f1); near[e.f1.to_u64()].push(e.f0) } }
+    let n: V3 = o.normal(face)
+    let least: f32 = std.f32.cos(std.f32.max(0.0, std.f32.min(180.0, edit_num(degrees))) * std.f32.PI / 180.0) - 1e-5
+    let seen: Vec<bool> = Vec.filled(o.f.len(), false)
+    let todo: Vec<u64> = [face]
+    seen[face] = true
+    while (try todo.pop()).ok() is .Some(f) {
+        o.f[f].sel = true
+        for g in near[f] {
+            let i: u64 = g.to_u64()
+            if !seen[i] && o.normal(i).dot(n) >= least { seen[i] = true; todo.push(i) }
+        }
+    }
+}
+/// Selects every face connected to `face`. Adds to the selection.
+pub fn Obj.linked(mut o: Obj, face: u64) {
+    edit_ready(mut o)
+    if face >= o.f.len() { return }
+    let g: Vec<u32> = edit_parts(o)
+    let r: u64 = edit_root(mut g, o.f[face].c[0].v.to_u64())
+    for f in mut o.f { if edit_root(mut g, f.c[0].v.to_u64()) == r { f.sel = true } }
+}
+/// Vertices grouped into connected parts.
+priv fn edit_parts(o: Obj) -> Vec<u32> {
+    let g: Vec<u32> = edit_groups(o.v.len())
+    for f in o.f { for c in f.c { edit_tie(mut g, f.c[0].v.to_u64(), c.v.to_u64()) } }
+    g
+}
+
+// ---- Extrude, inset, bevel ----
+
+/// How far a corner goes for each unit its sides are pushed along `ns`, so every side ends up exactly one unit away.
+priv fn edit_miter(ns: Vec<V3>, most: f32) -> V3 {
+    let u: Vec<V3> = []
+    let sum: V3 = V3 {}
+    for n in ns {
+        if n.len() < 0.5 { continue }
+        let new: bool = true
+        for m in u { if m.dot(n) > 0.99999 { new = false } }
+        if new { u.push(n); sum = sum.add(n) }
+    }
+    if u.len() == 0 { return V3 {} }
+    let mid: V3 = sum.unit()
+    let fit: f32 = 0.0
+    for n in u { fit += mid.dot(n) / u.len().to_f32() }
+    if fit * most < 1.0 { return mid.scale(most) }
+    let r: V3 = mid.scale(1.0 / fit)
+    if u.len() > 2 {
+        // Three or more sides rarely agree with the average, so nudge it to the closest fit.
+        let x: V3 = v3(0.01, 0.0, 0.0)
+        let y: V3 = v3(0.0, 0.01, 0.0)
+        let z: V3 = v3(0.0, 0.0, 0.01)
+        let b: V3 = V3 {}
+        for n in u {
+            x = x.along(n, n.x)
+            y = y.along(n, n.y)
+            z = z.along(n, n.z)
+            b = b.along(n, 1.0 - r.dot(n))
+        }
+        let d: f32 = x.dot(y.cross(z))
+        if std.f32.abs(d) > 1e-9 { r = r.add(v3(b.dot(y.cross(z)) / d, x.dot(b.cross(z)) / d, x.dot(y.cross(b)) / d)) }
+    }
+    if r.len() > most { r.unit().scale(most) } else { r }
+}
+/// The place on the texture of a point on or near face `f`. `tris`: the face as triangles.
+priv fn edit_uv(o: Obj, f: u64, tris: Vec<u32>, p: V3) -> V2 {
+    let best: f32 = -1e30
+    let r: V2 = if o.f[f].c.len() > 0 { o.f[f].c[0].uv } else { V2 {} }
+    for i in 0..tris.len() / 3 {
+        let ca: Corner = o.f[f].c[tris[i * 3].to_u64()]
+        let cb: Corner = o.f[f].c[tris[i * 3 + 1].to_u64()]
+        let cc: Corner = o.f[f].c[tris[i * 3 + 2].to_u64()]
+        let a: V3 = o.pos(ca.v)
+        let b: V3 = o.pos(cb.v)
+        let c: V3 = o.pos(cc.v)
+        let n: V3 = b.sub(a).cross(c.sub(a))
+        let d: f32 = n.dot(n)
+        if d < 1e-20 { continue }
+        let wa: f32 = c.sub(b).cross(p.sub(b)).dot(n) / d
+        let wb: f32 = a.sub(c).cross(p.sub(c)).dot(n) / d
+        let wc: f32 = 1.0 - wa - wb
+        let low: f32 = std.f32.min(wa, std.f32.min(wb, wc))
+        if low > best { best = low; r = ca.uv.scale(wa).add(cb.uv.scale(wb)).add(cc.uv.scale(wc)) }
+    }
+    r
+}
+/// How far corners can go before any selected face folds over. `inn`, `out`: the way each corner goes, where its face arrives at it and where it leaves.
+priv fn edit_room(o: Obj, t: Topo, faces: Vec<u64>, inn: Vec<V3>, out: Vec<V3>) -> f32 {
+    let most: f32 = 1e30
+    for f in faces {
+        let k: u64 = o.f[f].c.len()
+        for c in 0..k {
+            let a: u64 = edit_id(o, t, f, c)
+            let b: u64 = edit_id(o, t, f, c + 1)
+            let d: V3 = o.pos(o.f[f].c[(c + 1) % k].v).sub(o.pos(o.f[f].c[c].v))
+            let s: f32 = out[a].sub(inn[b]).dot(d.unit())
+            if s > 1e-6 && d.len() > 1e-6 { most = std.f32.min(most, d.len() / s) }
+        }
+        let n: V3 = o.normal(f)
+        let tris: Vec<u32> = []
+        o.triangles(f, mut tris)
+        for i in 0..tris.len() / 3 {
+            let p: [V3; 3] = [V3 {}, V3 {}, V3 {}]
+            let m: [V3; 3] = [V3 {}, V3 {}, V3 {}]
+            for j in 0..3u64 {
+                let c: u64 = tris[i * 3 + j].to_u64()
+                let id: u64 = edit_id(o, t, f, c)
+                p[j] = o.pos(o.f[f].c[c].v)
+                // A corner that is cut in two stays behind, its edges were looked at above.
+                if inn[id].dist(out[id]) < 1e-6 { m[j] = inn[id] }
+            }
+            let u: V3 = p[1].sub(p[0])
+            let v: V3 = p[2].sub(p[0])
+            let du: V3 = m[1].sub(m[0])
+            let dv: V3 = m[2].sub(m[0])
+            // Its area over time is c0 + c1 t + c2 t², and it folds when that first reaches 0.
+            let c0: f32 = n.dot(u.cross(v))
+            let c1: f32 = n.dot(u.cross(dv).add(du.cross(v)))
+            let c2: f32 = n.dot(du.cross(dv))
+            if c0 < 1e-9 { continue }
+            let d: f32 = c1 * c1 - 4.0 * c0 * c2
+            if d < -1e-3 * c1 * c1 { continue }
+            let low: f32 = std.f32.sqrt(std.f32.max(d, 0.0)) - c1
+            if low > 1e-9 { most = std.f32.min(most, 2.0 * c0 / low) }
+        }
+    }
+    most
+}
+/// One edge on the rim of the selected faces: the edge from corner `c` of face `f`, and its ends before the faces were lifted off.
+@derive(Copy) priv struct EditRim { f: u32, c: u32, a: u32, b: u32, open: bool }
+/// `sheet`: faces of a piece with nothing around it. `backs`: where their undersides start in the list of faces.
+priv struct EditLift { rims: Vec<EditRim>, sheet: Vec<bool>, backs: u64 }
+/// Loosens the selected faces from everything around them by giving them their own vertices.
+/// `solid`: a piece with nothing around it leaves its underside behind, so it can become a block.
+priv fn edit_lift(mut o: Obj, t: Topo, solid: bool) -> EditLift {
+    let groups: Vec<u32> = edit_groups(t.of.len())
+    let parts: Vec<u32> = edit_groups(o.f.len())
+    let inner: Vec<bool> = Vec.filled(t.e.len(), false)
+    for e in 0..t.e.len() {
+        let x: Edge = t.e[e]
+        if !edit_good(o, t, e) || !o.f[x.f0.to_u64()].sel || !o.f[x.f1.to_u64()].sel { continue }
+        inner[e] = true
+        edit_tie(mut parts, x.f0.to_u64(), x.f1.to_u64())
+        edit_tie(mut groups, edit_id(o, t, x.f0.to_u64(), x.c0.to_u64()), edit_id(o, t, x.f1.to_u64(), x.c1.to_u64() + 1))
+        edit_tie(mut groups, edit_id(o, t, x.f1.to_u64(), x.c1.to_u64()), edit_id(o, t, x.f0.to_u64(), x.c0.to_u64() + 1))
+    }
+    let l: EditLift = EditLift { rims: [], sheet: Vec.filled(o.f.len(), false), backs: 0 }
+    let own: Vec<bool> = Vec.filled(t.of.len(), false)
+    let tied: Vec<bool> = Vec.filled(o.f.len(), false)
+    let free: Vec<bool> = Vec.filled(o.f.len(), false)
+    let size: Vec<u32> = Vec.filled(t.of.len(), 0)
+    let uses: Vec<u32> = Vec.filled(o.v.len(), 0)
+    for f in 0..o.f.len() {
+        let k: u64 = o.f[f].c.len()
+        for c in 0..k {
+            uses[o.f[f].c[c].v.to_u64()] += 1
+            if !o.f[f].sel { continue }
+            size[edit_root(mut groups, edit_id(o, t, f, c))] += 1
+            let e: u64 = t.edge(f, c)
+            if inner[e] { continue }
+            let open: bool = t.e[e].n == 1
+            l.rims.push(EditRim { f: f.to_u32(), c: c.to_u32(), a: o.f[f].c[c].v, b: o.f[f].c[(c + 1) % k].v, open })
+            own[edit_root(mut groups, edit_id(o, t, f, c))] = true
+            own[edit_root(mut groups, edit_id(o, t, f, c + 1))] = true
+            let p: u64 = edit_root(mut parts, f)
+            if open { free[p] = true } else { tied[p] = true }
+        }
+    }
+    let backs: Vec<Face> = []
+    if solid {
+        for f in 0..o.f.len() {
+            let p: u64 = edit_root(mut parts, f)
+            if !o.f[f].sel || !free[p] || tied[p] { continue }
+            l.sheet[f] = true
+            let c: Vec<Corner> = []
+            for i in 0..o.f[f].c.len() { c.push(Corner { v: o.f[f].c[o.f[f].c.len() - 1 - i].v }) }
+            backs.push(Face { c })
+        }
+    }
+    let cut: Set<u64> = edit_set(o.cuts)
+    let num: Vec<u32> = Vec.filled(t.of.len(), EDIT_NONE)
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { continue }
+        let k: u64 = o.f[f].c.len()
+        let was: Vec<Corner> = o.f[f].c.clone()
+        for c in 0..k {
+            let r: u64 = edit_root(mut groups, edit_id(o, t, f, c))
+            let v: u32 = was[c].v
+            if num[r] == EDIT_NONE {
+                num[r] = v
+                if own[r] || l.sheet[f] || size[r] != uses[v.to_u64()] { num[r] = edit_vert(mut o, o.pos(v)) }
+            }
+            o.f[f].c[c].v = num[r]
+        }
+        for c in 0..k {
+            let (from, to): (u64, u64) = (edge_key(was[c].v, was[(c + 1) % k].v), edge_key(o.f[f].c[c].v, o.f[f].c[(c + 1) % k].v))
+            if cut.contains(from) { o.cuts.push(to) }
+            edit_same_shade(mut o, from, to)
+        }
+    }
+    l.backs = o.f.len()
+    for b in backs { o.f.push(edit_face(b, b.c.clone())) }
+    l
+}
+priv fn edit_set(keys: Vec<u64>) -> Set<u64> { let s: Set<u64> = Set.new(); for k in keys { let _ = s.insert(k) }; s }
+priv fn edit_any_face(o: Obj) -> bool { for f in o.f { if f.sel { return true } }; false }
+/// Lets go of edges and vertices, so only faces are selected.
+priv fn edit_faces_only(mut o: Obj) { o.marks.clear(); for v in mut o.v { v.sel = false } }
+priv fn edit_turn_over(mut f: Face) { let c: Vec<Corner> = []; for i in 0..f.c.len() { c.push(f.c[f.c.len() - 1 - i]) }; f.c = c }
+
+/// Pulls the selected faces out by `dist`, with walls around each connected piece. The moved faces stay selected.
+/// A piece with nothing around it becomes a closed block.
+pub fn Obj.extrude(mut o: Obj, dist: f32) {
+    edit_ready(mut o)
+    if !edit_any_face(o) { return }
+    let l: EditLift = edit_lift(mut o, Topo.make(o), true)
+    let d: f32 = edit_num(dist)
+    let ns: Vec<Vec<V3>> = []
+    for _v in o.v { ns.push([]) }
+    for f in 0..l.backs { if o.f[f].sel { let n: V3 = o.normal(f); for c in o.f[f].c { ns[c.v.to_u64()].push(n) } } }
+    for i in 0..ns.len() { if ns[i].len() > 0 { o.v[i].p = edit_point(o.v[i].p.along(edit_miter(ns[i], 6.0), d)) } }
+    for r in l.rims {
+        let c: Vec<Corner> = o.f[r.f.to_u64()].c.clone()
+        edit_wall(mut o, [r.a, r.b, c[(r.c.to_u64() + 1) % c.len()].v, c[r.c.to_u64()].v], false)
+        // Pushed down instead of up, a block would be inside out.
+        if d < 0.0 && l.sheet[r.f.to_u64()] { edit_turn_over(mut o.f[o.f.len() - 1]) }
+    }
+    if d < 0.0 { for f in 0..o.f.len() - l.rims.len() { if f >= l.backs || l.sheet[f] { edit_turn_over(mut o.f[f]) } } }
+    edit_faces_only(mut o)
+    o.tidy()
+}
+/// Pulls a new quad out of each selected edge on an open border. The new outer edges are selected.
+pub fn Obj.extrude_edges(mut o: Obj, dir: V3) {
+    edit_ready(mut o)
+    let t: Topo = Topo.make(o)
+    let w: EditWheel = edit_wheel(o, t)
+    let set: Set<u64> = edit_set(o.marks)
+    let d: V3 = edit_point(dir)
+    // New vertices by the corner their border starts at, so edges in a row stay joined.
+    let made: Map<u64, u32> = Map.new()
+    let marks: Vec<u64> = []
+    for e in t.e {
+        if e.n != 1 || !set.contains(edge_key(e.a, e.b)) { continue }
+        let ends: [u32; 2] = [0, 0]
+        for (i, v) in [(0u64, e.a), (1u64, e.b)] {
+            let (fan, _open): (Vec<u64>, bool) = edit_fan(w, edit_id(o, t, e.f0.to_u64(), e.c0.to_u64() + i))
+            if made.lookup(fan[0]) is .Some(x) { ends[i] = x }
+            else { ends[i] = edit_vert(mut o, o.pos(v).add(d)); made.insert(fan[0], ends[i]) }
+        }
+        edit_wall(mut o, [e.b, e.a, ends[0], ends[1]], false)
+        marks.push(edge_key(ends[0], ends[1]))
+    }
+    if marks.len() == 0 { return }
+    o.select_none()
+    o.marks = marks
+    o.tidy()
+}
+/// Shrinks the selected faces inside their outline by `amount`, leaving a rim of even width around each connected piece.
+/// Paint stays where it is, on the rim too. The inner faces stay selected.
+pub fn Obj.inset(mut o: Obj, amount: f32) {
+    edit_ready(mut o)
+    if !edit_any_face(o) { return }
+    let t: Topo = Topo.make(o)
+    let was: Vec<Vec<Corner>> = []
+    for f in o.f { was.push(f.c.clone()) }
+    let l: EditLift = edit_lift(mut o, t, false)
+    let ns: Vec<Vec<V3>> = []
+    for _v in o.v { ns.push([]) }
+    for r in l.rims {
+        let f: u64 = r.f.to_u64()
+        let s: V3 = o.normal(f).cross(o.pos(r.b).sub(o.pos(r.a))).unit()
+        for i in [0u64, 1] { ns[o.f[f].c[(r.c.to_u64() + i) % o.f[f].c.len()].v.to_u64()].push(s) }
+    }
+    let mv: Vec<V3> = []
+    for n in ns { mv.push(edit_miter(n, 100.0)) }
+    let by: Vec<V3> = Vec.filled(t.of.len(), V3 {})
+    let faces: Vec<u64> = []
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { continue }
+        faces.push(f)
+        for c in 0..o.f[f].c.len() { by[edit_id(o, t, f, c)] = mv[o.f[f].c[c].v.to_u64()] }
+    }
+    let d: f32 = std.f32.max(0.0, std.f32.min(edit_num(amount), edit_room(o, t, faces, by, by) * 0.99))
+    for f in faces {
+        if !o.f[f].mapped { continue }
+        let tris: Vec<u32> = []
+        o.triangles(f, mut tris)
+        let uv: Vec<V2> = []
+        for c in o.f[f].c { uv.push(edit_uv(o, f, tris, o.pos(c.v).along(mv[c.v.to_u64()], d))) }
+        for i in 0..uv.len() { o.f[f].c[i].uv = uv[i] }
+    }
+    for i in 0..mv.len() { o.v[i].p = edit_point(o.v[i].p.along(mv[i], d)) }
+    for r in l.rims {
+        let f: u64 = r.f.to_u64()
+        let i: u64 = r.c.to_u64()
+        let j: u64 = (i + 1) % was[f].len()
+        o.f.push(Face { c: [was[f][i], was[f][j], o.f[f].c[j], o.f[f].c[i]], mapped: o.f[f].mapped, island: o.f[f].island, fine: o.f[f].fine })
+    }
+    edit_faces_only(mut o)
+    o.tidy()
+}
+
+/// An edge that takes another's place shares its shading the same way.
+priv fn edit_same_shade(mut o: Obj, from: u64, to: u64) {
+    if from == to { return }
+    if o.sharp.contains(from) { o.sharp.push(to) }
+    if o.soft.contains(from) { o.soft.push(to) }
+}
+/// Which way an edge goes from the vertex of corner `id`: the edge that leaves it, or the one that arrives.
+priv fn edit_arm(o: Obj, t: Topo, w: EditWheel, id: u64, leaving: bool) -> V3 {
+    let f: u64 = w.face[id].to_u64()
+    let k: u64 = o.f[f].c.len()
+    let c: u64 = id - t.first[f].to_u64()
+    o.pos(o.f[f].c[(c + if leaving { 1 } else { k - 1 }) % k].v).sub(o.pos(o.f[f].c[c].v)).unit()
+}
+/// How far to go along `u` to be one unit away from the line along `e`. Nearly parallel ones are cut short.
+priv fn edit_reach(u: V3, e: V3) -> f32 { 1.0 / std.f32.max(u.cross(e).len(), 0.35) }
+/// The vertex corner `c` of face `f` has on one side of a bevel, or the one it always had.
+priv fn edit_side(o: Obj, t: Topo, side: Vec<u32>, f: u64, c: u64) -> u32 {
+    let x: u32 = side[edit_id(o, t, f, c)]
+    if x == EDIT_NONE { o.f[f].c[c % o.f[f].c.len()].v } else { x }
+}
+/// Points on the arcs across a rounded edge, one arc for each pair of ends. `from`: the end it starts at, `base`: its first point.
+@derive(Copy) priv struct EditArc { from: u32, base: u32 }
+priv struct EditArcs { at: Map<u64, EditArc>, steps: u32 }
+/// Makes the arc from `p` to `q`, bent toward `tip`. `bend`: cosine of the angle between the faces.
+priv fn edit_arc(mut o: Obj, mut a: EditArcs, p: u32, q: u32, tip: V3, bend: f32) {
+    if a.steps < 2 || p == q || a.at.contains(edge_key(p, q)) { return }
+    a.at.insert(edge_key(p, q), EditArc { from: p, base: o.v.len().to_u32() })
+    let turn: f32 = std.f32.acos(std.f32.clamp(bend, -0.999, 1.0))
+    let w: f32 = std.f32.cos(turn * 0.5)
+    let (x, y): (V3, V3) = (o.pos(p), o.pos(q))
+    for i in 1..a.steps {
+        let s: f32 = i.to_f32() / a.steps.to_f32() - 0.5
+        // Even steps along a circle.
+        let t: f32 = if turn < 0.01 { s + 0.5 } else { 0.5 + 0.5 * std.f32.tan(s * turn * 0.5) / std.f32.tan(turn * 0.25) }
+        let (k0, k1, k2): (f32, f32, f32) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t)
+        let _ = edit_vert(mut o, x.scale(k0).along(tip, k1).along(y, k2).scale(1.0 / (k0 + k1 + k2)))
+    }
+}
+/// The points between `p` and `q`, in that direction. Nothing if there is no arc.
+priv fn edit_arc_points(a: EditArcs, p: u32, q: u32) -> Vec<u32> {
+    let r: Vec<u32> = []
+    let .Some(k) = a.at.lookup(edge_key(p, q)) else { return r }
+    for i in 1..a.steps { r.push(k.base + if k.from == p { i - 1 } else { a.steps - 1 - i }) }
+    r
+}
+/// Closes the corner where rounded edges meet. `ring`: its corners in order.
+priv fn edit_arc_cap(mut o: Obj, a: EditArcs, ring: [u32]) {
+    let k: u64 = ring.len()
+    let n: u64 = a.steps.to_u64()
+    let sides: Vec<Vec<u32>> = []
+    let whole: bool = k == 3
+    for i in 0..k {
+        let (p, q): (u32, u32) = (ring[i], ring[(i + 1) % k])
+        let s: Vec<u32> = [p]
+        s.append_copy(edit_arc_points(a, p, q))
+        if s.len() < n { whole = false }
+        s.push(q)
+        sides.push(s)
+    }
+    if n < 2 { edit_wall(mut o, ring, true); return }
+    if whole {
+        // Rows from the first corner to the side across from it.
+        let last: Vec<u32> = [ring[0]]
+        for r in 1..=n {
+            let row: Vec<u32> = [sides[0][r]]
+            for c in 1..r {
+                if r == n { row.push(sides[1][c]); continue }
+                let f: f32 = n.to_f32()
+                let w: [f32; 3] = [(n - r).to_f32() / f, (r - c).to_f32() / f, c.to_f32() / f]
+                let p: V3 = V3 {}
+                for i in 0..3u64 { p = p.along(o.pos(ring[i]), w[i]) }
+                for i in 0..3u64 {
+                    let (u, v): (f32, f32) = (w[i], w[(i + 1) % 3])
+                    let t: f32 = v / (u + v)
+                    let at: f32 = t * f
+                    let j: u64 = std.num.min(at.to_u64(), n - 1)
+                    let on: V3 = o.pos(sides[i][j]).lerp(o.pos(sides[i][j + 1]), at - j.to_f32())
+                    p = p.along(on.sub(o.pos(ring[i]).lerp(o.pos(ring[(i + 1) % 3]), t)), std.f32.pow(u + v, 1.3))
+                }
+                row.push(edit_vert(mut o, p))
+            }
+            row.push(sides[2][n - r])
+            for c in 0..r { edit_wall(mut o, [last[c], row[c], row[c + 1]], true); if c + 1 < r { edit_wall(mut o, [last[c], row[c + 1], last[c + 1]], true) } }
+            last = row
+        }
+        return
+    }
+    let (mid, high): (V3, V3) = (V3 {}, V3 {})
+    let all: Vec<u32> = []
+    for s in sides { mid = mid.add(o.pos(s[0])); high = high.add(o.pos(s[s.len() / 2])); for i in 0..s.len() - 1 { all.push(s[i]) } }
+    mid = mid.scale(1.0 / k.to_f32())
+    let c: u32 = edit_vert(mut o, mid.along(high.scale(1.0 / k.to_f32()).sub(mid), 1.7))
+    for i in 0..all.len() { edit_wall(mut o, [c, all[i], all[(i + 1) % all.len()]], true) }
+}
+/// Replaces the selected edges with a flat strip of `width` cut off each side. With only faces selected, the edges around them.
+pub fn Obj.bevel(mut o: Obj, width: f32) { o.round_edges(width, 1) }
+/// Rounds the selected edges with `steps` strips. 1 is a flat bevel. With only faces selected, the edges around them.
+/// The new faces and the long edges of the strips are selected.
+pub fn Obj.round_edges(mut o: Obj, width: f32, steps: u32) {
+    edit_ready(mut o)
+    let want: f32 = edit_num(width)
+    if want <= 0.0 { return }
+    let t: Topo = Topo.make(o)
+    let hot: Vec<bool> = Vec.filled(t.e.len(), false)
+    let set: Set<u64> = edit_set(o.marks)
+    let any: bool = false
+    for e in 0..t.e.len() {
+        let x: Edge = t.e[e]
+        let on: bool = if set.len() > 0 { set.contains(edge_key(x.a, x.b)) } else { x.n == 2 && o.f[x.f0.to_u64()].sel != o.f[x.f1.to_u64()].sel }
+        if on && edit_good(o, t, e) { hot[e] = true; any = true }
+    }
+    if !any { return }
+    let w: EditWheel = edit_wheel(o, t)
+    let n: u64 = t.of.len()
+    // For each corner: the vertex its face now arrives at and the one it leaves from, and the way both go. `EDIT_NONE` is the old one.
+    let inn: Vec<u32> = Vec.filled(n, EDIT_NONE)
+    let out: Vec<u32> = Vec.filled(n, EDIT_NONE)
+    let inn_way: Vec<V3> = Vec.filled(n, V3 {})
+    let out_way: Vec<V3> = Vec.filled(n, V3 {})
+    let old: u64 = o.v.len()
+    let way: Vec<V3> = []
+    let caps: Vec<Vec<u32>> = []
+    let ends: Vec<Vec<u32>> = []
+    let many_at: Vec<u32> = Vec.filled(o.v.len(), 0)
+    let done: Vec<bool> = Vec.filled(n, false)
+    let touched: Vec<bool> = Vec.filled(o.f.len(), false)
+    for id in 0..n {
+        if done[id] { continue }
+        let (fan, open): (Vec<u64>, bool) = edit_fan(w, id)
+        let k: u64 = fan.len()
+        let many: u64 = 0
+        let last: u64 = 0
+        for i in 0..k { done[fan[i]] = true; if hot[t.of[fan[i]].to_u64()] { many += 1; last = i } }
+        if many == 0 { continue }
+        if !open { let r: Vec<u64> = []; for i in 0..k { r.push(fan[(last + 1 + i) % k]) }; fan = r }
+        let f: u64 = w.face[id].to_u64()
+        let v: u32 = o.f[f].c[id - t.first[f].to_u64()].v
+        for i in fan { touched[w.face[i].to_u64()] = true }
+        many_at[v.to_u64()] = many.to_u32()
+        if !open && many == 1 {
+            // The strip ends here: its two sides slide along the edges next to it.
+            if k < 3 { continue }
+            let e: V3 = edit_arm(o, t, w, fan[k - 1], true)
+            let r: V3 = edit_arm(o, t, w, fan[0], true)
+            let l: V3 = edit_arm(o, t, w, fan[k - 1], false)
+            r = r.scale(edit_reach(r, e))
+            l = l.scale(edit_reach(l, e))
+            let vr: u32 = edit_vert(mut o, o.pos(v))
+            let vl: u32 = edit_vert(mut o, o.pos(v))
+            way.push(r)
+            way.push(l)
+            for (i, x, m) in [(fan[0], vr, r), (fan[k - 1], vl, l)] { inn[i] = x; out[i] = x; inn_way[i] = m; out_way[i] = m }
+            inn[fan[1]] = vr
+            inn_way[fan[1]] = r
+            out[fan[k - 2]] = vl
+            out_way[fan[k - 2]] = l
+            if k > 3 { ends.push([v, vr, vl]) }
+            continue
+        }
+        // Between two beveled edges all faces share one new vertex.
+        let ring: Vec<u32> = []
+        let s: u64 = 0
+        for i in 0..k {
+            let right: bool = hot[t.of[fan[i]].to_u64()]
+            if !right && i + 1 < k { continue }
+            let left: bool = s > 0 || !open
+            let m: V3 = V3 {}
+            if s == i && left && right {
+                let nf: V3 = o.normal(w.face[fan[i]].to_u64())
+                m = edit_miter([edit_arm(o, t, w, fan[i], false).cross(nf).unit(), nf.cross(edit_arm(o, t, w, fan[i], true)).unit()], 20.0)
+            } else {
+                let u: V3 = if !left { edit_arm(o, t, w, fan[s], false) } else if !right { edit_arm(o, t, w, fan[i], true) } else { edit_arm(o, t, w, fan[s + (i - s + 1) / 2 - 1], true) }
+                let a: f32 = if left { edit_reach(u, edit_arm(o, t, w, fan[s], false)) } else { 0.0 }
+                let b: f32 = if right { edit_reach(u, edit_arm(o, t, w, fan[i], true)) } else { 0.0 }
+                m = u.scale(if left && right { (a + b) / 2.0 } else { a + b })
+            }
+            let x: u32 = edit_vert(mut o, o.pos(v))
+            way.push(m)
+            ring.push(x)
+            for j in s..=i { inn[fan[j]] = x; out[fan[j]] = x; inn_way[fan[j]] = m; out_way[fan[j]] = m }
+            s = i + 1
+        }
+        if ring.len() >= 3 { ring.reverse(); caps.push(ring) }
+    }
+    let faces: Vec<u64> = []
+    for f in 0..touched.len() { if touched[f] { faces.push(f) } }
+    let d: f32 = std.f32.min(want, edit_room(o, t, faces, inn_way, out_way) * 0.99)
+    for i in 0..way.len() { o.v[old + i].p = edit_point(o.v[old + i].p.along(way[i], d)) }
+    let arcs: EditArcs = EditArcs { at: Map.new(), steps: std.num.clamp(steps, 1, 16) }
+    let walls: Vec<Vec<Corner>> = []
+    let marks: Vec<u64> = []
+    for e in 0..t.e.len() {
+        if !hot[e] { continue }
+        let x: Edge = t.e[e]
+        let (f, c, g, h): (u64, u64, u64, u64) = (x.f0.to_u64(), x.c0.to_u64(), x.f1.to_u64(), x.c1.to_u64())
+        let q: [u32; 4] = [edit_side(o, t, inn, f, c + 1), edit_side(o, t, out, f, c), edit_side(o, t, inn, g, h + 1), edit_side(o, t, out, g, h)]
+        let bend: f32 = o.normal(f).dot(o.normal(g))
+        for (i, p, r) in [(x.a, q[1], q[2]), (x.b, q[0], q[3])] {
+            let tip: V3 = o.pos(i)
+            // Where three or more meet, the arc stands straight across its edge.
+            if many_at[i.to_u64()] > 2 { let u: V3 = o.pos(x.b).sub(o.pos(x.a)).unit(); tip = tip.along(u, o.pos(p).lerp(o.pos(r), 0.5).sub(tip).dot(u)) }
+            edit_arc(mut o, mut arcs, p, r, tip, bend)
+        }
+        let near: Vec<u32> = [q[1]]
+        let far: Vec<u32> = [q[0]]
+        if q[1] == q[2] { for _ in 1..arcs.steps { near.push(q[1]) } } else { near.append_copy(edit_arc_points(arcs, q[1], q[2])) }
+        if q[0] == q[3] { for _ in 1..arcs.steps { far.push(q[0]) } } else { far.append_copy(edit_arc_points(arcs, q[0], q[3])) }
+        near.push(q[2])
+        far.push(q[3])
+        for i in 0..near.len() - 1 { edit_loops([Corner { v: far[i] }, Corner { v: near[i] }, Corner { v: near[i + 1] }, Corner { v: far[i + 1] }], mut walls) }
+        marks.push(edge_key(q[0], q[1]))
+        marks.push(edge_key(q[2], q[3]))
+    }
+    let cut: Set<u64> = edit_set(o.cuts)
+    let cuts: Vec<u64> = []
+    let shades: Vec<(u64, u64)> = []
+    let fresh: Vec<Vec<Corner>> = []
+    for f in faces {
+        let k: u64 = o.f[f].c.len()
+        let tris: Vec<u32> = []
+        o.triangles(f, mut tris)
+        let r: Vec<Corner> = []
+        for c in 0..k {
+            let was: Corner = o.f[f].c[c]
+            let a: u32 = edit_side(o, t, inn, f, c)
+            let b: u32 = edit_side(o, t, out, f, c)
+            r.push(Corner { v: a, uv: if a == was.v { was.uv } else { edit_uv(o, f, tris, o.pos(a)) } })
+            for v in edit_arc_points(arcs, a, b) { r.push(Corner { v, uv: edit_uv(o, f, tris, o.pos(v)) }) }
+            if b != a { r.push(Corner { v: b, uv: if b == was.v { was.uv } else { edit_uv(o, f, tris, o.pos(b)) } }) }
+            let e: u64 = t.edge(f, c)
+            if !hot[e] { shades.push((edge_key(was.v, o.f[f].c[(c + 1) % k].v), edge_key(b, edit_side(o, t, inn, f, c + 1)))) }
+            // A cut that runs along a strip stays on one side of it.
+            if cut.contains(edge_key(was.v, o.f[f].c[(c + 1) % k].v)) && (!hot[e] || t.e[e].f0.to_u64() == f) { cuts.push(edge_key(b, edit_side(o, t, inn, f, c + 1))) }
+        }
+        fresh.push(r)
+    }
+    for i in 0..faces.len() { o.f[faces[i]].c = fresh[i].clone() }
+    o.cuts.append_copy(cuts)
+    for (x, y) in shades { edit_same_shade(mut o, x, y) }
+    o.select_none()
+    for q in walls { o.f.push(Face { c: q.clone(), sel: true }) }
+    for q in caps { edit_arc_cap(mut o, arcs, q) }
+    for q in ends { let r: Vec<u32> = [q[0], q[1]]; r.append_copy(edit_arc_points(arcs, q[1], q[2])); r.push(q[2]); edit_wall(mut o, r, true) }
+    o.marks = marks
+    o.tidy()
+}
+
+// ---- Cutting faces ----
+
+/// New points on edges. Each edge in `at` has `n` in a row, starting `from` one of its ends, the first being vertex `base`. `s`: how far along each lies.
+@derive(Copy) priv struct EditSeam { from: u32, base: u32 }
+priv struct EditSeams { at: Map<u64, EditSeam>, n: u32, first: u32, s: Vec<f32> }
+priv fn edit_seams(o: Obj, n: u32) -> EditSeams { EditSeams { at: Map.new(), n, first: o.v.len().to_u32(), s: [] } }
+priv fn edit_seam(mut o: Obj, mut q: EditSeams, a: u32, b: u32, at: [f32]) {
+    if q.at.contains(edge_key(a, b)) { return }
+    q.at.insert(edge_key(a, b), EditSeam { from: a, base: o.v.len().to_u32() })
+    for s in at { q.s.push(s); let _ = edit_vert(mut o, o.pos(a).lerp(o.pos(b), s)) }
+}
+/// The new corners on the edge from corner `c` of face `f`, in the face's direction.
+priv fn edit_between(o: Obj, q: EditSeams, f: u64, c: u64) -> Vec<Corner> {
+    let r: Vec<Corner> = []
+    let a: Corner = o.f[f].c[c]
+    let b: Corner = o.f[f].c[(c + 1) % o.f[f].c.len()]
+    let .Some(m) = q.at.lookup(edge_key(a.v, b.v)) else { return r }
+    for i in 0..q.n {
+        let v: u32 = m.base + if m.from == a.v { i } else { q.n - 1 - i }
+        let s: f32 = q.s[(v - q.first).to_u64()]
+        r.push(Corner { v, uv: a.uv.lerp(b.uv, if m.from == a.v { s } else { 1.0 - s }) })
+    }
+    r
+}
+/// The face's corners with the new ones among them.
+priv fn edit_outline(o: Obj, q: EditSeams, f: u64) -> Vec<Corner> {
+    let r: Vec<Corner> = []
+    for c in 0..o.f[f].c.len() { r.push(o.f[f].c[c]); r.append_copy(edit_between(o, q, f, c)) }
+    r
+}
+/// Keeps what was said about edges after points were added to them.
+priv fn edit_seam_cuts(mut o: Obj, q: EditSeams) {
+    edit_seam_keys(q, mut o.cuts)
+    edit_seam_keys(q, mut o.sharp)
+    edit_seam_keys(q, mut o.soft)
+}
+priv fn edit_seam_keys(q: EditSeams, mut keys: Vec<u64>) {
+    for k in keys.clone() {
+        let .Some(m) = q.at.lookup(k) else { continue }
+        let (a, b): (u32, u32) = edge_ends(k)
+        let last: u32 = m.from
+        for i in 0..q.n { keys.push(edge_key(last, m.base + i)); last = m.base + i }
+        keys.push(edge_key(last, if m.from == a { b } else { a }))
+    }
+}
+/// The edges a loop cut would go through, each with the end it is measured from, and for each face the corner it is cut from.
+priv struct EditRing { e: Vec<u64>, from: Vec<u32>, cross: Vec<u32> }
+priv fn edit_ring(o: Obj, t: Topo, key: u64) -> EditRing {
+    let r: EditRing = EditRing { e: [], from: [], cross: Vec.filled(o.f.len(), EDIT_NONE) }
+    let e0: u64 = edit_find(t, key)
+    if e0 >= t.e.len() { return r }
+    let start: u32 = edge_ends(key).0
+    r.e.push(e0)
+    r.from.push(start)
+    for side in 0..2u64 {
+        let e: u64 = e0
+        let s: u32 = start
+        let x: Edge = t.e[e]
+        if x.n != 1 && !edit_good(o, t, e) || side == 1 && x.n == 1 { break }
+        let (f, c): (u64, u64) = if side == 0 { (x.f0.to_u64(), x.c0.to_u64()) } else { (x.f1.to_u64(), x.c1.to_u64()) }
+        while o.f[f].c.len() == 4 && r.cross[f] == EDIT_NONE {
+            r.cross[f] = c.to_u32()
+            let d: u64 = (c + 2) % 4
+            s = o.f[f].c[if o.f[f].c[c].v == s { (c + 3) % 4 } else { d }].v
+            e = t.edge(f, d)
+            if r.e.contains(e) { break }
+            r.e.push(e)
+            r.from.push(s)
+            if !edit_good(o, t, e) { break }
+            let y: Edge = t.e[e]
+            if y.f0.to_u64() == f && y.c0.to_u64() == d { f = y.f1.to_u64(); c = y.c1.to_u64() } else { f = y.f0.to_u64(); c = y.c0.to_u64() }
+        }
+    }
+    r
+}
+/// The edges that a loop cut through `edge` would split.
+pub fn Obj.loop_edges(o: Obj, edge: u64) -> Vec<u64> {
+    let t: Topo = Topo.make(o)
+    let r: Vec<u64> = []
+    for e in edit_ring(o, t, edge).e { r.push(edge_key(t.e[e].a, t.e[e].b)) }
+    r
+}
+/// Cuts a ring of quads across `edge`. `t`: where along it, from the end with the lower number. With more than one of `cuts` they
+/// are spread evenly and `t` shifts them all, 0.5 being the middle. The new edges are selected.
+pub fn Obj.loop_cut(mut o: Obj, edge: u64, t: f32, cuts: u32) {
+    edit_ready(mut o)
+    let topo: Topo = Topo.make(o)
+    let ring: EditRing = edit_ring(o, topo, edge)
+    if ring.e.len() == 0 { return }
+    let n: u32 = std.num.max(1, std.num.min(cuts, 64))
+    let u: f32 = std.f32.max(0.001, std.f32.min(0.999, edit_num(t)))
+    let q: EditSeams = edit_seams(o, n)
+    let at: Vec<f32> = []
+    for i in 0..n { at.push((i.to_f32() + 2.0 * u) / (n + 1).to_f32()) }
+    for i in 0..ring.e.len() {
+        let x: Edge = topo.e[ring.e[i]]
+        edit_seam(mut o, mut q, ring.from[i], if x.a == ring.from[i] { x.b } else { x.a }, at)
+    }
+    edit_seam_cuts(mut o, q)
+    let marks: Vec<u64> = []
+    let faces: Vec<Face> = []
+    for f in 0..o.f.len() {
+        if ring.cross[f] == EDIT_NONE { faces.push(edit_face(o.f[f], edit_outline(o, q, f))); continue }
+        let c: u64 = ring.cross[f].to_u64()
+        let low: Vec<Corner> = [o.f[f].c[c]]
+        low.append_copy(edit_between(o, q, f, c))
+        low.push(o.f[f].c[(c + 1) % 4])
+        let high: Vec<Corner> = [o.f[f].c[(c + 2) % 4]]
+        high.append_copy(edit_between(o, q, f, (c + 2) % 4))
+        high.push(o.f[f].c[(c + 3) % 4])
+        high.reverse()
+        for i in 0..low.len() - 1 {
+            // A ring that comes back across itself also leaves points on the outer sides.
+            let p: Vec<Corner> = [low[i], low[i + 1]]
+            if i + 2 == low.len() { p.append_copy(edit_between(o, q, f, (c + 1) % 4)) }
+            p.push(high[i + 1])
+            p.push(high[i])
+            if i == 0 { p.append_copy(edit_between(o, q, f, (c + 3) % 4)) }
+            faces.push(edit_face(o.f[f], p))
+            if i > 0 { marks.push(edge_key(low[i].v, high[i].v)) }
+        }
+    }
+    o.f = faces
+    o.select_none()
+    // With no quad to cut, the new points on the edge are all there is.
+    if marks.len() == 0 { for i in q.first.to_u64()..o.v.len() { o.v[i].sel = true } }
+    o.marks = marks
+    o.tidy()
+}
+/// The edges that carry on from `edge` end to end: straight across where four edges meet, along open borders, and around faces with five or more corners.
+pub fn Obj.edge_loop(o: Obj, edge: u64) -> Vec<u64> {
+    let t: Topo = Topo.make(o)
+    let r: Vec<u64> = []
+    let e0: u64 = edit_find(t, edge)
+    if e0 >= t.e.len() { return r }
+    let w: EditWheel = edit_wheel(o, t)
+    let used: Set<u64> = Set.new()
+    let _ = used.insert(e0)
+    for end in 0..2u64 {
+        let e: u64 = e0
+        let v: u32 = if end == 0 { t.e[e].b } else { t.e[e].a }
+        loop {
+            let x: Edge = t.e[e]
+            if x.n != 1 && !edit_good(o, t, e) { break }
+            // The corner at `v` on the edge's first face.
+            let i: u64 = edit_id(o, t, x.f0.to_u64(), if x.a == v { x.c0.to_u64() } else { x.c0.to_u64() + 1 })
+            let (fan, open): (Vec<u64>, bool) = edit_fan(w, i)
+            let k: u64 = fan.len()
+            let at: u64 = 0
+            while at + 1 < k && fan[at] != i { at += 1 }
+            let to: u64 = e
+            if x.n == 1 { to = if x.a == v { edit_before(o, t, w, fan[0]) } else { t.of[fan[k - 1]].to_u64() } }
+            else if !open && k == 4 { to = t.of[fan[(at + if x.a == v { 2 } else { 1 }) % 4]].to_u64() }
+            else if !open && k == 3 {
+                // Stay on the bigger face if one of the two has many corners.
+                let a: u64 = o.f[x.f0.to_u64()].c.len()
+                let b: u64 = o.f[x.f1.to_u64()].c.len()
+                if std.num.max(a, b) >= 5 {
+                    // `on`: this face's corner at `v`. The edge arrives there on one side, the other side is where it goes on.
+                    let first: bool = a >= b
+                    let on: u64 = if first { i } else { fan[(at + if x.a == v { 1 } else { 2 }) % 3] }
+                    let p: u64 = edit_before(o, t, w, on)
+                    to = if p == e { t.of[on].to_u64() } else { p }
+                }
+            }
+            if used.contains(to) { break }
+            let _ = used.insert(to)
+            v = if t.e[to].a == v { t.e[to].b } else { t.e[to].a }
+            e = to
+        }
+    }
+    for e in used.items_view() { r.push(edge_key(t.e[e].a, t.e[e].b)) }
+    r
+}
+/// The edge that arrives at a corner.
+priv fn edit_before(o: Obj, t: Topo, w: EditWheel, id: u64) -> u64 {
+    let f: u64 = w.face[id].to_u64()
+    t.edge(f, (id - t.first[f].to_u64() + o.f[f].c.len() - 1) % o.f[f].c.len())
+}
+/// Cuts the selected faces along a plane, all of them if none are selected. The edges on the plane are selected.
+pub fn Obj.knife(mut o: Obj, origin: V3, normal: V3) {
+    edit_ready(mut o)
+    let n: V3 = edit_point(normal).unit()
+    if n.len() < 0.5 { return }
+    let all: bool = !edit_any_face(o)
+    let (lo, hi): (V3, V3) = o.bounds()
+    let near: f32 = std.f32.max(1e-5, lo.dist(hi) * 1e-6)
+    // Which side of the plane each vertex is on, 0 being right on it.
+    let far: Vec<f32> = []
+    let at: V3 = edit_point(origin)
+    for v in o.v { let d: f32 = v.p.sub(at).dot(n); far.push(if std.f32.abs(d) <= near { 0.0 } else { d }) }
+    let q: EditSeams = edit_seams(o, 1)
+    for f in 0..o.f.len() {
+        if !all && !o.f[f].sel { continue }
+        for c in 0..o.f[f].c.len() {
+            let a: u32 = o.f[f].c[c].v
+            let b: u32 = o.f[f].c[(c + 1) % o.f[f].c.len()].v
+            let da: f32 = far[a.to_u64()]
+            let db: f32 = far[b.to_u64()]
+            if da < 0.0 && db > 0.0 || da > 0.0 && db < 0.0 { edit_seam(mut o, mut q, a, b, [da / (da - db)]) }
+        }
+    }
+    while far.len() < o.v.len() { far.push(0.0) }
+    edit_seam_cuts(mut o, q)
+    let marks: Vec<u64> = []
+    let faces: Vec<Face> = []
+    for f in 0..o.f.len() {
+        let r: Vec<Corner> = edit_outline(o, q, f)
+        if !all && !o.f[f].sel { faces.push(edit_face(o.f[f], r)); continue }
+        let out: Vec<Vec<Corner>> = []
+        edit_slice(o, r, far, o.normal(f), n, mut out)
+        for p in out {
+            for i in 0..p.len() { let j: u64 = (i + 1) % p.len(); if far[p[i].v.to_u64()] == 0.0 && far[p[j].v.to_u64()] == 0.0 { marks.push(edge_key(p[i].v, p[j].v)) } }
+            faces.push(edit_face(o.f[f], p.clone()))
+        }
+    }
+    o.f = faces
+    o.select_none()
+    o.marks = marks
+    o.tidy()
+}
+/// Splits an outline wherever the plane runs through it. `far`: each vertex's distance from the plane. `n`: the face's direction, `cut`: the plane's.
+priv fn edit_slice(o: Obj, move c: Vec<Corner>, far: Vec<f32>, n: V3, cut: V3, mut out: Vec<Vec<Corner>>) {
+    let along: V3 = n.cross(cut).unit()
+    let todo: Vec<Vec<Corner>> = []
+    todo.push(c)
+    while (try todo.pop()).ok() is .Some(p) {
+        let k: u64 = p.len()
+        let over: bool = false
+        let under: bool = false
+        let on: Vec<u64> = []
+        for i in 0..k {
+            let d: f32 = far[p[i].v.to_u64()]
+            if d > 0.0 { over = true } else if d < 0.0 { under = true } else { on.push(i) }
+        }
+        let split: bool = false
+        if over && under && on.len() >= 2 {
+            on.sort_by { a, b => edit_order(o.pos(p[a].v).dot(along), o.pos(p[b].v).dot(along)) }
+            for h in 0..on.len() - 1 {
+                let i: u64 = std.num.min(on[h], on[h + 1])
+                let j: u64 = std.num.max(on[h], on[h + 1])
+                if j - i < 2 || j - i + 1 >= k || !edit_inside(o, p, n, o.pos(p[i].v).lerp(o.pos(p[j].v), 0.5)) { continue }
+                let a: Vec<Corner> = []
+                let b: Vec<Corner> = []
+                for m in i..=j { a.push(p[m]) }
+                for m in j..=i + k { b.push(p[m % k]) }
+                todo.push(a)
+                todo.push(b)
+                split = true
+                break
+            }
+        }
+        if !split { out.push(p) }
+    }
+}
+/// Whether a point in the plane of an outline lies inside it.
+priv fn edit_inside(o: Obj, p: Vec<Corner>, n: V3, at: V3) -> bool {
+    let x: V3 = n.side()
+    let y: V3 = n.cross(x)
+    let r: bool = false
+    for i in 0..p.len() {
+        let a: V3 = o.pos(p[i].v).sub(at)
+        let b: V3 = o.pos(p[(i + 1) % p.len()].v).sub(at)
+        let (ay, by): (f32, f32) = (a.dot(y), b.dot(y))
+        if (ay > 0.0) != (by > 0.0) && a.dot(x) + (b.dot(x) - a.dot(x)) * ay / (ay - by) > 0.0 { r = !r }
+    }
+    r
+}
+/// Splits each selected face into smaller ones: quads and triangles into four, others into quads around the middle. The pieces stay selected.
+pub fn Obj.split(mut o: Obj) {
+    edit_ready(mut o)
+    if !edit_any_face(o) { return }
+    let q: EditSeams = edit_seams(o, 1)
+    for f in 0..o.f.len() {
+        if !o.f[f].sel { continue }
+        for c in 0..o.f[f].c.len() { edit_seam(mut o, mut q, o.f[f].c[c].v, o.f[f].c[(c + 1) % o.f[f].c.len()].v, [0.5]) }
+    }
+    edit_seam_cuts(mut o, q)
+    let faces: Vec<Face> = []
+    for f in 0..o.f.len() {
+        // In `r` the old corners are at even places and the points between them at odd ones.
+        let r: Vec<Corner> = edit_outline(o, q, f)
+        let k: u64 = r.len()
+        if !o.f[f].sel { faces.push(edit_face(o.f[f], r)); continue }
+        if k == 6 {
+            for i in 0..3u64 { faces.push(edit_face(o.f[f], [r[i * 2], r[i * 2 + 1], r[(i * 2 + 5) % 6]])) }
+            faces.push(edit_face(o.f[f], [r[1], r[3], r[5]]))
+            continue
+        }
+        let m: V3 = o.middle(f)
+        let n: V3 = o.normal(f)
+        let round: bool = true
+        for i in 0..k { let a: V3 = o.pos(r[i].v).sub(m); if a.cross(o.pos(r[(i + 1) % k].v).sub(m)).dot(n) < 0.0 { round = false } }
+        if !round {
+            // The middle of a hollow face can lie outside it, so that one becomes triangles.
+            let tris: Vec<u32> = []
+            let whole: Face = edit_face(o.f[f], r.clone())
+            o.f[f].c = r
+            o.triangles(f, mut tris)
+            for i in 0..tris.len() / 3 { faces.push(edit_face(whole, [whole.c[tris[i * 3].to_u64()], whole.c[tris[i * 3 + 1].to_u64()], whole.c[tris[i * 3 + 2].to_u64()]])) }
+            continue
+        }
+        let uv: V2 = V2 {}
+        for c in o.f[f].c { uv = uv.add(c.uv.scale(2.0 / k.to_f32())) }
+        let mid: Corner = Corner { v: edit_vert(mut o, m), uv }
+        for i in 0..k / 2 { faces.push(edit_face(o.f[f], [r[i * 2], r[i * 2 + 1], mid, r[(i * 2 + k - 1) % k]])) }
+    }
+    o.f = faces
+    edit_faces_only(mut o)
+    o.tidy()
+}
+/// Splits the selected faces into triangles, all of them if none are selected.
+pub fn Obj.triangulate(mut o: Obj) {
+    edit_ready(mut o)
+    let all: bool = !edit_any_face(o)
+    let faces: Vec<Face> = []
+    for f in 0..o.f.len() {
+        let c: Vec<Corner> = o.f[f].c.clone()
+        if !all && !o.f[f].sel { faces.push(edit_face(o.f[f], c)); continue }
+        let tris: Vec<u32> = []
+        o.triangles(f, mut tris)
+        for i in 0..tris.len() / 3 { faces.push(edit_face(o.f[f], [c[tris[i * 3].to_u64()], c[tris[i * 3 + 1].to_u64()], c[tris[i * 3 + 2].to_u64()]])) }
+    }
+    o.f = faces
+    edit_faces_only(mut o)
+    o.tidy()
+}
+
+// ---- Closing gaps ----
+
+/// An open border as a face that fills it would go: `v` its vertices, `k[i]` the edge between `v[i - 1]` and `v[i]`.
+priv struct EditHole { v: Vec<u32>, k: Vec<u64> }
+priv fn edit_holes(o: Obj, t: Topo) -> Vec<EditHole> {
+    let w: EditWheel = edit_wheel(o, t)
+    let done: Vec<bool> = Vec.filled(t.of.len(), false)
+    let r: Vec<EditHole> = []
+    for s in 0..t.of.len() {
+        if done[s] || t.e[t.of[s].to_u64()].n != 1 { continue }
+        let h: EditHole = EditHole { v: [], k: [] }
+        let i: u64 = s
+        while !done[i] && t.e[t.of[i].to_u64()].n == 1 {
+            done[i] = true
+            let f: u64 = w.face[i].to_u64()
+            let e: Edge = t.e[t.of[i].to_u64()]
+            h.v.push(o.f[f].c[i - t.first[f].to_u64()].v)
+            h.k.push(edge_key(e.a, e.b))
+            // The border goes on before the first corner around this vertex.
+            let a: u64 = edit_fan(w, i).0[0]
+            let g: u64 = w.face[a].to_u64()
+            i = edit_id(o, t, g, a - t.first[g].to_u64() + o.f[g].c.len() - 1)
+        }
+        if i == s && h.v.len() >= 3 { r.push(h) }
+    }
+    r
+}
+/// Adds a face over these vertices, turned to match what is around it. Refuses one that is flat to nothing, already there, or on an edge that has two faces.
+priv fn edit_lid(mut o: Obj, move vs: Vec<u32>) -> bool {
+    let k: u64 = vs.len()
+    if k < 3 { return false }
+    for i in 0..k { for j in 0..i { if vs[i] == vs[j] { return false } } }
+    let t: Topo = Topo.make(o)
+    let same: i64 = 0
+    let owner: u32 = EDIT_NONE
+    let alone: bool = true
+    for i in 0..k {
+        let e: u64 = edit_find(t, edge_key(vs[i], vs[(i + 1) % k]))
+        if e >= t.e.len() { alone = false; continue }
+        let x: Edge = t.e[e]
+        if x.n >= 2 { return false }
+        if owner != EDIT_NONE && owner != x.f0 { alone = false }
+        owner = x.f0
+        same += if x.a == vs[i] { 1 } else { -1 }
+    }
+    if alone { return false }
+    let n: u64 = o.f.len()
+    edit_wall(mut o, vs, true)
+    let a: V3 = o.area2(n)
+    if a.len() < 1e-10 { o.f.truncate(n); return false }
+    let (lo, hi): (V3, V3) = o.bounds()
+    if same > 0 || same == 0 && a.dot(o.middle(n).sub(lo.lerp(hi, 0.5))) < 0.0 { edit_turn_over(mut o.f[n]) }
+    true
+}
+/// Makes a face from the selected edges of an open border (one edge fills the whole border it is on), or from three or more selected vertices.
+/// Returns whether it made any. The new faces are selected.
+pub fn Obj.fill(mut o: Obj) -> bool {
+    edit_ready(mut o)
+    let lids: Vec<Vec<u32>> = []
+    let holes: Vec<EditHole> = edit_holes(o, Topo.make(o))
+    if o.marks.len() > 0 {
+        let set: Set<u64> = edit_set(o.marks)
+        for h in holes {
+            let k: u64 = h.k.len()
+            let on: u64 = 0
+            // Where the selected stretch of the border begins.
+            let start: u64 = 0
+            let runs: u64 = 0
+            for i in 0..k { if set.contains(h.k[i]) { on += 1; if !set.contains(h.k[(i + k - 1) % k]) { runs += 1; start = i } } }
+            if on == k || on == 1 && set.len() == 1 { lids.push(h.v.clone()) }
+            else if on >= 2 && runs == 1 { let c: Vec<u32> = []; for i in 0..=on { c.push(h.v[(start + k - 1 + i) % k]) }; lids.push(c) }
+        }
+    } else {
+        let on: Vec<u32> = o.selected_verts(3)
+        if on.len() < 3 { return false }
+        let best: Vec<u32> = []
+        for h in holes { let c: Vec<u32> = []; for v in h.v { if o.v[v.to_u64()].sel { c.push(v) } }; if c.len() == on.len() { best = c } }
+        if best.len() == 0 { best = edit_around(o, on) }
+        lids.push(best)
+    }
+    let first: u64 = o.f.len()
+    let made: bool = false
+    for l in lids {
+        // A border that touches itself becomes several faces.
+        let c: Vec<Corner> = []
+        for v in l { c.push(Corner { v }) }
+        let ls: Vec<Vec<Corner>> = []
+        edit_loops(c, mut ls)
+        for x in ls { let vs: Vec<u32> = []; for q in x { vs.push(q.v) }; if edit_lid(mut o, vs) { made = true } }
+    }
+    if !made { return false }
+    for f in 0..first { o.f[f].sel = false }
+    edit_faces_only(mut o)
+    o.tidy()
+    true
+}
+/// Vertices sorted around their middle, for a face without a border to follow.
+priv fn edit_around(o: Obj, vs: Vec<u32>) -> Vec<u32> {
+    let m: V3 = V3 {}
+    for v in vs { m = m.add(o.pos(v).scale(1.0 / vs.len().to_f32())) }
+    // The widest pair of directions from the middle gives the plane.
+    let x: V3 = V3 {}
+    for v in vs { let d: V3 = o.pos(v).sub(m); if d.len() > x.len() { x = d } }
+    let n: V3 = V3 {}
+    for v in vs { let d: V3 = x.cross(o.pos(v).sub(m)); if d.len() > n.len() { n = d } }
+    let y: V3 = n.unit().cross(x.unit())
+    let r: Vec<(f32, u32)> = []
+    for v in vs { let d: V3 = o.pos(v).sub(m); r.push((std.f32.atan2(d.dot(y), d.dot(x.unit())), v)) }
+    r.sort_by { a, b => edit_order(a.0, b.0) }
+    let out: Vec<u32> = []
+    for q in r { out.push(q.1) }
+    out
+}
+/// Joins two selected faces, or two open borders with selected edges, by a tunnel. Uses quads as long as both have as many corners. The tunnel is selected.
+pub fn Obj.bridge(mut o: Obj) -> bool {
+    edit_ready(mut o)
+    let ends: Vec<Vec<u32>> = []
+    let gone: Vec<u64> = []
+    for f in 0..o.f.len() { if o.f[f].sel { gone.push(f); let c: Vec<u32> = []; for x in o.f[f].c { c.push(x.v) }; ends.push(c) } }
+    if ends.len() == 0 {
+        let set: Set<u64> = edit_set(o.marks)
+        for h in edit_holes(o, Topo.make(o)) { let on: bool = false; for k in h.k { if set.contains(k) { on = true } }; if on { ends.push(h.v.clone()) } }
+    }
+    if ends.len() != 2 { return false }
+    let a: Vec<u32> = ends[0].clone()
+    let b: Vec<u32> = ends[1].clone()
+    let (na, nb): (u64, u64) = (a.len(), b.len())
+    for v in a { if b.contains(v) { return false } }
+    // The other end runs the opposite way. Turn it to where the two are closest.
+    b.reverse()
+    let turn: u64 = 0
+    let best: f32 = 1e30
+    for s in 0..nb {
+        let d: f32 = 0.0
+        for i in 0..na { d += o.pos(a[i]).dist(o.pos(b[(i * nb / na + s) % nb])) }
+        if d < best { best = d; turn = s }
+    }
+    for f in gone { o.f[f].c.clear() }
+    o.select_none()
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < na || j < nb {
+        let (p, q): (u32, u32) = (a[i % na], b[(j + turn) % nb])
+        let (r, s): (u32, u32) = (a[(i + 1) % na], b[(j + 1 + turn) % nb])
+        let x: u64 = (i + 1) * nb
+        let y: u64 = (j + 1) * na
+        if x == y { edit_wall(mut o, [p, r, s, q], true); i += 1; j += 1 }
+        else if x < y { edit_wall(mut o, [p, r, q], true); i += 1 }
+        else { edit_wall(mut o, [p, s, q], true); j += 1 }
+    }
+    o.tidy()
+    true
+}
+
+// ---- Merging and removing ----
+
+/// Replaces each vertex `i` by `to[i]`, then clears up what collapsed.
+priv fn edit_remap(mut o: Obj, to: Vec<u32>) {
+    for f in mut o.f { for c in mut f.c { c.v = to[c.v.to_u64()] } }
+    o.marks.append_copy(edit_moved_keys(o.marks, to))
+    o.cuts.append_copy(edit_moved_keys(o.cuts, to))
+    o.sharp.append_copy(edit_moved_keys(o.sharp, to))
+    o.soft.append_copy(edit_moved_keys(o.soft, to))
+    o.tidy()
+    // Collapsing can lay two faces on each other. Of two alike one goes, and back to back both go if they stick out like a fin.
+    let t: Topo = Topo.make(o)
+    let seen: Map<u64, u64> = Map.new()
+    let drop: Vec<u64> = []
+    for f in 0..o.f.len() {
+        let h: u64 = 0
+        for c in o.f[f].c { h = h.wrapping_add(std.rand.splitmix_mix(c.v.to_u64() + 1)) }
+        let .Some(g) = seen.lookup(h) else { seen.insert(h, f); continue }
+        let k: u64 = o.f[f].c.len()
+        let at: u64 = 0
+        while at < o.f[g].c.len() && o.f[g].c[at].v != o.f[f].c[0].v { at += 1 }
+        if at == o.f[g].c.len() || o.f[g].c.len() != k { continue }
+        let alike: bool = true
+        let against: bool = true
+        for i in 0..k {
+            if o.f[g].c[(at + i) % k].v != o.f[f].c[i].v { alike = false }
+            if o.f[g].c[(at + k - i) % k].v != o.f[f].c[i].v { against = false }
+        }
+        let fin: bool = false
+        for c in 0..k { if t.e[t.edge(f, c)].n > 2 { fin = true } }
+        if alike { drop.push(f) } else if against && fin { drop.push(f); drop.push(g); let _ = seen.remove(h) }
+    }
+    if drop.len() == 0 { return }
+    for f in drop { o.f[f].c.clear() }
+    o.tidy()
+}
+/// Joins the selected vertices into one, which stays selected. `how`: 0 in their middle, 1 where the first of them is.
+pub fn Obj.merge(mut o: Obj, how: u8) {
+    edit_ready(mut o)
+    let on: Vec<u32> = o.selected_verts(0)
+    if on.len() < 2 { return }
+    let m: V3 = V3 {}
+    for v in on { m = m.add(o.pos(v).scale(1.0 / on.len().to_f32())) }
+    let to: Vec<u32> = edit_groups(o.v.len())
+    for v in on { to[v.to_u64()] = on[0] }
+    if how != 1 { o.v[on[0].to_u64()].p = m }
+    o.select_none()
+    o.v[on[0].to_u64()].sel = true
+    edit_remap(mut o, to)
+}
+/// Joins vertices no further apart than `dist`, among the selected ones or all if none are selected. Returns how many vanished.
+pub fn Obj.weld(mut o: Obj, dist: f32) -> u32 {
+    edit_ready(mut o)
+    let before: u64 = o.v.len()
+    let d: f32 = std.f32.max(0.0, edit_num(dist))
+    let on: Vec<u32> = o.selected_verts(0)
+    if on.len() == 0 { on = edit_groups(before) }
+    // Sorted along x, only neighbors within reach have to be compared.
+    on.sort_by { a, b => match edit_order(o.pos(a).x, o.pos(b).x) { .Equal => a.cmp(b), x => x } }
+    let to: Vec<u32> = edit_groups(before)
+    let hit: bool = false
+    for i in 0..on.len() {
+        let a: u64 = on[i].to_u64()
+        if to[a] != on[i] { continue }
+        for j in i + 1..on.len() {
+            let b: u64 = on[j].to_u64()
+            if o.v[b].p.x - o.v[a].p.x > d { break }
+            if to[b] == on[j] && o.v[a].p.dist(o.v[b].p) <= d { to[b] = on[i]; hit = true; if o.v[b].sel { o.v[a].sel = true } }
+        }
+    }
+    if !hit { return 0 }
+    edit_remap(mut o, to)
+    (before - o.v.len()).to_u32()
+}
+priv fn edit_way(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
+/// Joins the two faces on the edge from `a` to `b` into one. `of`: which face has each edge, by direction.
+priv fn edit_join_faces(mut o: Obj, mut of: Map<u64, u64>, a: u32, b: u32) -> bool {
+    let .Some(f) = of.lookup(edit_way(a, b)) else { return false }
+    let .Some(g) = of.lookup(edit_way(b, a)) else { return false }
+    let (kf, kg): (u64, u64) = (o.f[f].c.len(), o.f[g].c.len())
+    if f == g || kf == 0 || kg == 0 { return false }
+    let i: u64 = 0
+    while i < kf && !(o.f[f].c[i].v == a && o.f[f].c[(i + 1) % kf].v == b) { i += 1 }
+    let j: u64 = 0
+    while j < kg && !(o.f[g].c[j].v == b && o.f[g].c[(j + 1) % kg].v == a) { j += 1 }
+    if i == kf || j == kg { return false }
+    // Around the first face from b to a, then around the second back to b.
+    let c: Vec<Corner> = []
+    for n in 0..kf { c.push(o.f[f].c[(i + 1 + n) % kf]) }
+    for n in 2..kg { c.push(o.f[g].c[(j + n) % kg]) }
+    // Where the two share more edges, the outline goes out and straight back.
+    let n: u64 = 0
+    while n < c.len() && c.len() >= 3 {
+        let k: u64 = c.len()
+        if c[(n + k - 1) % k].v != c[(n + 1) % k].v { n += 1; continue }
+        let r: Vec<Corner> = []
+        for m in 0..k - 2 { r.push(c[(n + 1 + m) % k]) }
+        c = r
+        n = 0
+    }
+    if c.len() < 3 { return false }
+    let s: Set<u64> = Set.new()
+    for x in c { if !s.insert(x.v.to_u64()) { return false } }
+    for h in [f, g] { let k: u64 = o.f[h].c.len(); for n in 0..k { let _ = of.remove(edit_way(o.f[h].c[n].v, o.f[h].c[(n + 1) % k].v)) } }
+    for n in 0..c.len() { of.insert(edit_way(c[n].v, c[(n + 1) % c.len()].v), f) }
+    o.f[f].mapped = o.f[f].mapped && o.f[g].mapped && o.f[f].island == o.f[g].island
+    o.f[f].sel = true
+    o.f[f].c = c
+    o.f[g].c.clear()
+    true
+}
+/// Removes the selected edges, or the selected vertices, or the edges between the selected faces, and joins the faces they were between.
+/// The joined faces are selected. What can not be joined into one face without a hole is left alone.
+pub fn Obj.dissolve(mut o: Obj) {
+    edit_ready(mut o)
+    let t: Topo = Topo.make(o)
+    let set: Set<u64> = edit_set(o.marks)
+    let verts: bool = false
+    for v in o.v { if v.sel { verts = true } }
+    let gone: Vec<Edge> = []
+    let ends: Vec<bool> = Vec.filled(o.v.len(), false)
+    for i in 0..t.e.len() {
+        let x: Edge = t.e[i]
+        let on: bool = if set.len() > 0 { set.contains(edge_key(x.a, x.b)) } else if verts { o.v[x.a.to_u64()].sel || o.v[x.b.to_u64()].sel } else { x.n == 2 && o.f[x.f0.to_u64()].sel && o.f[x.f1.to_u64()].sel }
+        if on && edit_good(o, t, i) { gone.push(x) }
+        if on && (set.len() > 0 || !verts) { ends[x.a.to_u64()] = true; ends[x.b.to_u64()] = true }
+    }
+    if set.len() == 0 && verts { for i in 0..o.v.len() { ends[i] = o.v[i].sel } }
+    o.select_none()
+    let of: Map<u64, u64> = Map.new()
+    for f in 0..o.f.len() { let k: u64 = o.f[f].c.len(); for c in 0..k { of.insert(edit_way(o.f[f].c[c].v, o.f[f].c[(c + 1) % k].v), f) } }
+    let any: bool = false
+    for x in gone { if edit_join_faces(mut o, mut of, x.a, x.b) { any = true } }
+    // A vertex left with only two edges is a needless bend.
+    if any || verts { edit_unbend(mut o, ends) }
+    o.tidy()
+}
+/// Takes out the vertices in `on` that only have two edges.
+priv fn edit_unbend(mut o: Obj, on: Vec<bool>) {
+    let near: Map<u64, u32> = Map.new()
+    let edges: Vec<u32> = Vec.filled(o.v.len(), 0)
+    let faces: Vec<Vec<u64>> = []
+    for _v in o.v { faces.push([]) }
+    for f in 0..o.f.len() {
+        let k: u64 = o.f[f].c.len()
+        for c in 0..k {
+            let (a, b): (u32, u32) = (o.f[f].c[c].v, o.f[f].c[(c + 1) % k].v)
+            faces[a.to_u64()].push(f)
+            if near.contains(edge_key(a, b)) { continue }
+            near.insert(edge_key(a, b), 1)
+            edges[a.to_u64()] += 1
+            edges[b.to_u64()] += 1
+        }
+    }
+    let cut: Set<u64> = edit_set(o.cuts)
+    for v in 0..on.len() {
+        if !on[v] || edges[v] != 2 { continue }
+        let (p, q): (u32, u32) = (EDIT_NONE, EDIT_NONE)
+        let fine: bool = true
+        for f in faces[v] {
+            let k: u64 = o.f[f].c.len()
+            if k < 4 { fine = false; break }
+            for c in 0..k { if o.f[f].c[c].v.to_u64() == v { p = o.f[f].c[(c + k - 1) % k].v; q = o.f[f].c[(c + 1) % k].v } }
+        }
+        if !fine || p == EDIT_NONE || near.contains(edge_key(p, q)) { continue }
+        for f in faces[v] { o.f[f].c.retain { c => c.v.to_u64() != v } }
+        near.insert(edge_key(p, q), 1)
+        if cut.contains(edge_key(p, v.to_u32())) { o.cuts.push(edge_key(p, q)); let _ = cut.insert(edge_key(p, q)) }
+    }
+}
+/// Deletes the selected faces (1), or every face on a selected edge (2) or vertex (3).
+pub fn Obj.erase(mut o: Obj, mode: u8) {
+    edit_ready(mut o)
+    let set: Set<u64> = edit_set(o.marks)
+    let faces: Vec<Face> = []
+    for f in o.f {
+        let k: u64 = f.c.len()
+        let gone: bool = mode == 1 && f.sel
+        for i in 0..k {
+            if mode == 2 && set.contains(edge_key(f.c[i].v, f.c[(i + 1) % k].v)) { gone = true }
+            if mode == 3 && o.v[f.c[i].v.to_u64()].sel { gone = true }
+        }
+        if !gone { faces.push(edit_face(f, f.c.clone())) }
+    }
+    o.f = faces
+    o.select_none()
+    o.tidy()
+}
+
+// ---- Which side is out ----
+
+/// Turns the selected faces over, all of them if none are selected.
+pub fn Obj.flip(mut o: Obj) {
+    let all: bool = !edit_any_face(o)
+    for f in mut o.f { if all || f.sel { edit_turn_over(mut f) } }
+}
+/// Six times the volume inside, seen from the object's middle. Negative when it is inside out.
+priv fn edit_volume(o: Obj, f: u64, from: V3) -> f32 {
+    let c: Vec<Corner> = o.f[f].c.clone()
+    let s: f32 = 0.0
+    if c.len() < 3 { return s }
+    let a: V3 = o.pos(c[0].v).sub(from)
+    for i in 1..c.len() - 1 { s += a.dot(o.pos(c[i].v).sub(from).cross(o.pos(c[i + 1].v).sub(from))) }
+    s
+}
+/// Makes all faces of each connected piece agree on which side is out, then turns pieces that are inside out.
+pub fn Obj.face_out(mut o: Obj) {
+    edit_ready(mut o)
+    let t: Topo = Topo.make(o)
+    let near: Vec<Vec<(u32, bool)>> = []
+    for _f in o.f { near.push([]) }
+    for e in t.e {
+        if e.n != 2 || e.f0 == e.f1 { continue }
+        // Neighbors agree when they run along their edge in opposite ways.
+        let odd: bool = o.f[e.f1.to_u64()].c[e.c1.to_u64()].v == e.a
+        near[e.f0.to_u64()].push((e.f1, odd))
+        near[e.f1.to_u64()].push((e.f0, odd))
+    }
+    let seen: Vec<bool> = Vec.filled(o.f.len(), false)
+    for s in 0..o.f.len() {
+        if seen[s] { continue }
+        let part: Vec<(u64, bool)> = [(s, false)]
+        seen[s] = true
+        let at: u64 = 0
+        let mid: V3 = V3 {}
+        while at < part.len() {
+            let (f, turned): (u64, bool) = part[at]
+            at += 1
+            mid = mid.add(o.middle(f))
+            for (g, odd) in near[f] { if !seen[g.to_u64()] { seen[g.to_u64()] = true; part.push((g.to_u64(), turned != odd)) } }
+        }
+        mid = mid.scale(1.0 / part.len().to_f32())
+        let room: f32 = 0.0
+        let area: f32 = 0.0
+        let turns: u64 = 0
+        for (f, turned) in part {
+            let v: f32 = edit_volume(o, f, mid)
+            room += if turned { -v } else { v }
+            area += o.area2(f).len()
+            if turned { turns += 1 }
+        }
+        // A flat piece has no inside, so most of its faces stay as they are.
+        let over: bool = if std.f32.abs(room) > 1e-5 * area * std.f32.sqrt(area) { room < 0.0 } else { turns * 2 > part.len() }
+        for (f, turned) in part { if turned != over { edit_turn_over(mut o.f[f]) } }
+    }
+}
+
+// ---- Moving things between objects ----
+
+/// A new object with the settings and vertices of `o`, and all of its faces or only the selected ones.
+priv fn edit_part(o: Obj, name: str, selected: bool) -> Obj {
+    let r: Obj = Obj { id: 0, name: name.clone(), smooth: o.smooth, mirror: o.mirror, pivot: o.pivot }
+    r.v = o.v.clone()
+    r.cuts = o.cuts.clone()
+    r.sharp = o.sharp.clone()
+    r.soft = o.soft.clone()
+    for f in o.f { if f.sel || !selected { r.f.push(edit_face(f, f.c.clone())) } }
+    for v in mut r.v { v.sel = v.sel && !selected }
+    r
+}
+/// Adds the faces of another object as they are.
+priv fn edit_append(mut o: Obj, move other: Obj) {
+    let n: u32 = o.v.len().to_u32()
+    o.v.append_copy(other.v)
+    for f in other.f { let c: Vec<Corner> = []; for x in f.c { c.push(Corner { v: x.v + n, uv: x.uv }) }; o.f.push(edit_face(f, c)) }
+    for k in other.marks { let (a, b): (u32, u32) = edge_ends(k); o.marks.push(edge_key(a + n, b + n)) }
+    for k in other.cuts { let (a, b): (u32, u32) = edge_ends(k); o.cuts.push(edge_key(a + n, b + n)) }
+    for k in other.sharp { let (a, b): (u32, u32) = edge_ends(k); o.sharp.push(edge_key(a + n, b + n)) }
+    for k in other.soft { let (a, b): (u32, u32) = edge_ends(k); o.soft.push(edge_key(a + n, b + n)) }
+}
+/// Moves the selected faces into a new object with the same settings, where they are selected. It has no faces if none were selected.
+pub fn Obj.detach(mut o: Obj, name: str) -> Obj {
+    edit_ready(mut o)
+    let r: Obj = edit_part(o, name, true)
+    r.tidy()
+    o.erase(1)
+    r
+}
+/// Adds everything in `other`, whose faces become the selection. If the two are not mirrored alike, the mirrored halves are made real first.
+pub fn Obj.join(mut o: Obj, move other: Obj) {
+    edit_ready(mut o)
+    edit_ready(mut other)
+    let k: u64 = if o.mirror > 0 { o.mirror.to_u64() - 1 } else { 0 }
+    if o.mirror != other.mirror || o.mirror > 0 && std.f32.abs(o.pivot.at(k) - other.pivot.at(k)) > 1e-4 { o.apply_mirror(); other.apply_mirror() }
+    o.select_none()
+    other.select_all(1)
+    edit_append(mut o, other)
+    o.tidy()
+}
+/// Copies the selected faces in place. The copies are selected instead.
+pub fn Obj.duplicate_faces(mut o: Obj) {
+    edit_ready(mut o)
+    if !edit_any_face(o) { return }
+    let r: Obj = edit_part(o, "", true)
+    o.select_none()
+    edit_append(mut o, r)
+    o.tidy()
+}
+/// The object with its other half made real, and no longer mirrored. The mirror stands at the pivot. Vertices on it are shared
+/// and faces that lie flat on it are left out, since they would end up inside. The original faces come first, in the same order.
+pub fn Obj.mirrored(o: Obj) -> Obj {
+    let r: Obj = edit_part(o, o.name, false)
+    r.id = o.id
+    r.hidden = o.hidden
+    r.locked = o.locked
+    r.sel = o.sel
+    r.marks = o.marks.clone()
+    r.mirror = 0
+    edit_ready(mut r)
+    if o.mirror == 0 || o.mirror > 3 { r.tidy(); return r }
+    let k: u64 = o.mirror.to_u64() - 1
+    let at: f32 = edit_num(o.pivot.at(k))
+    let n: u64 = r.v.len()
+    let to: Vec<u32> = []
+    for i in 0..n {
+        let p: V3 = r.v[i].p
+        if std.f32.abs(p.at(k) - at) < 1e-4 { r.v[i].p = p.with(k, at); to.push(i.to_u32()) }
+        else { to.push(r.v.len().to_u32()); r.v.push(Vert { p: edit_point(p.with(k, 2.0 * at - p.at(k))), sel: r.v[i].sel }) }
+    }
+    let faces: Vec<Face> = []
+    let other: Vec<Face> = []
+    for f in r.f {
+        let c: Vec<Corner> = []
+        let flat: bool = true
+        for i in 0..f.c.len() { let x: Corner = f.c[f.c.len() - 1 - i]; let v: u32 = to[x.v.to_u64()]; if v != x.v { flat = false }; c.push(Corner { v, uv: x.uv }) }
+        if flat { continue }
+        faces.push(edit_face(f, f.c.clone()))
+        other.push(edit_face(f, c))
+    }
+    if faces.len() == 0 { r.tidy(); return r }
+    faces.append_move(other)
+    r.f = faces
+    r.marks.append_copy(edit_moved_keys(r.marks, to))
+    r.cuts.append_copy(edit_moved_keys(r.cuts, to))
+    r.sharp.append_copy(edit_moved_keys(r.sharp, to))
+    r.soft.append_copy(edit_moved_keys(r.soft, to))
+    r.tidy()
+    r
+}
+/// The same edges between the vertices that took the place of theirs.
+priv fn edit_moved_keys(keys: Vec<u64>, to: Vec<u32>) -> Vec<u64> {
+    let r: Vec<u64> = []
+    for k in keys { let (a, b): (u32, u32) = edge_ends(k); if a.to_u64() < to.len() && b.to_u64() < to.len() { r.push(edge_key(to[a.to_u64()], to[b.to_u64()])) } }
+    r
+}
+/// Makes the mirrored half real and turns the mirror off.
+pub fn Obj.apply_mirror(mut o: Obj) {
+    if o.mirror == 0 { return }
+    let r: Obj = o.mirrored()
+    o.v = r.v
+    o.f = r.f
+    o.marks = r.marks
+    o.cuts = r.cuts
+    o.sharp = r.sharp
+    o.soft = r.soft
+    o.mirror = 0
+}
+
+// ---- Moving vertices ----
+
+/// Moves everything (and the pivot), or only what the selection touches. Pieces that end up mirrored are turned right side out.
+pub fn Obj.transform(mut o: Obj, m: M4, only_sel: bool) {
+    edit_ready(mut o)
+    for x in m.m { if !std.f32.is_finite(x) { return } }
+    let on: Vec<bool> = if only_sel { edit_touched(o, 0) } else { Vec.filled(o.v.len(), true) }
+    for i in 0..on.len() { if on[i] { o.v[i].p = edit_point(m.apply(o.v[i].p).0) } }
+    if only_sel { o.wire = [] }
+    for w in mut o.wire { for i in 0..w.at.len() { w.at[i] = edit_point(m.apply(w.at[i]).0) } }
+    if !only_sel { o.pivot = edit_point(m.apply(o.pivot).0) }
+    let zero: V3 = m.apply(V3 {}).0
+    let (x, y, z): (V3, V3, V3) = (m.apply(axis(0)).0.sub(zero), m.apply(axis(1)).0.sub(zero), m.apply(axis(2)).0.sub(zero))
+    if x.dot(y.cross(z)) >= 0.0 { return }
+    let parts: Vec<u32> = edit_parts(o)
+    let held: Vec<bool> = Vec.filled(o.v.len(), false)
+    for i in 0..on.len() { if !on[i] { held[edit_root(mut parts, i)] = true } }
+    for f in mut o.f { if !held[edit_root(mut parts, f.c[0].v.to_u64())] { edit_turn_over(mut f) } }
+}
+/// Rounds the selected vertices to a grid.
+pub fn Obj.snap(mut o: Obj, grid: f32) {
+    edit_ready(mut o)
+    let g: f32 = edit_num(grid)
+    if g < 1e-6 { return }
+    for i in o.selected_verts(0) {
+        let p: V3 = o.pos(i)
+        o.v[i.to_u64()].p = edit_point(v3(std.f32.round(p.x / g) * g, std.f32.round(p.y / g) * g, std.f32.round(p.z / g) * g))
+    }
+}
+/// Puts the selected vertices on their average along axis `k`: 0 x, 1 y, 2 z.
+pub fn Obj.flatten(mut o: Obj, k: u64) {
+    edit_ready(mut o)
+    if k > 2 { return }
+    let on: Vec<u32> = o.selected_verts(0)
+    let s: f32 = 0.0
+    for i in on { s += o.pos(i).at(k) / on.len().to_f32() }
+    for i in on { o.v[i.to_u64()].p = o.pos(i).with(k, s) }
+}
+/// Moves what the selection touches by `d`.
+pub fn Obj.slide(mut o: Obj, d: V3) {
+    edit_ready(mut o)
+    let by: V3 = edit_point(d)
+    o.wire = []
+    for i in o.selected_verts(0) { o.v[i.to_u64()].p = edit_point(o.pos(i).add(by)) }
+}

@@ -1,0 +1,106 @@
+namespace mesh
+// Puts the pictures of a file side by side on one texture, dot for dot.
+
+/// A piece of the texture. `look`: whose picture it is, or `SHEET_PLAIN` for all faces without one. `u`, `v`: the whole numbers its places start from.
+@derive(Copy) priv struct SheetBit { look: u64, w: u32, h: u32, iw: f32 = 1.0, ih: f32 = 1.0, u: f32 = 0.0, v: f32 = 0.0, x: u32 = 0, y: u32 = 0 }
+const SHEET_PLAIN: u64 = 0xffffffff
+const SHEET_MOST: u32 = 2048
+
+/// The size of the picture that says the most about a material.
+priv fn sheet_size(got: Loaded, k: u64) -> (u32, u32) {
+    let (w, h): (u32, u32) = (0, 0)
+    if k < got.looks.len() { let q: view Look = got.looks[k]; for p in [q.color_map, q.normal_map, q.metal_rough_map, q.glow_map, q.specular_map] { if p is .Some(i) && i.to_u64() < got.pictures.len() { w = std.num.max(w, got.pictures[i.to_u64()].w); h = std.num.max(h, got.pictures[i.to_u64()].h) } } }
+    (w, h)
+}
+/// Rows of pieces, the tallest first. False if they don't fit.
+priv fn sheet_pack(mut bits: Vec<SheetBit>, side: u32) -> bool {
+    let (x, y, tall): (u32, u32, u32) = (0, 0, 0)
+    for b in mut bits {
+        if b.w > side { return false }
+        if x + b.w > side { x = 0; y += tall; tall = 0 }
+        b.x = x
+        b.y = y
+        x += b.w
+        tall = std.num.max(tall, b.h)
+        if y + b.h > side { return false }
+    }
+    true
+}
+/// Lays out the objects from `at` on, which came from `got` and still have their places on its pictures. Gives how many dots the texture needs, or nothing if this can't be done.
+pub fn Model.sheet(mut m: Model, got: Loaded, at: u64) -> Option<u32> {
+    let n: u64 = got.looks.len()
+    let box: Vec<[f32; 4]> = Vec.filled(n, [1e9, 1e9, -1e9, -1e9])
+    let bare: bool = false
+    let has: Vec<bool> = []
+    for k in 0..n { has.push(sheet_size(got, k).0 > 0) }
+    for o in at..m.objs.len() { for f in 0..m.objs[o].f.len() {
+        let k: u64 = import_look(got, o - at, f)
+        if k >= n || !has[k] || !m.objs[o].f[f].mapped { bare = true; continue }
+        for c in m.objs[o].f[f].c { box[k] = [std.f32.min(box[k][0], c.uv.x), std.f32.min(box[k][1], c.uv.y), std.f32.max(box[k][2], c.uv.x), std.f32.max(box[k][3], c.uv.y)] }
+    } }
+    let bits: Vec<SheetBit> = []
+    let area: u64 = 0
+    for k in 0..n {
+        if !has[k] || box[k][0] > box[k][2] { continue }
+        let (w, h): (u32, u32) = sheet_size(got, k)
+        let (u, v): (f32, f32) = (std.f32.floor(box[k][0] + 0.001), std.f32.floor(box[k][1] + 0.001))
+        let (nu, nv): (f32, f32) = (std.f32.max(std.f32.ceil(box[k][2] - 0.001) - u, 1.0), std.f32.max(std.f32.ceil(box[k][3] - 0.001) - v, 1.0))
+        if !(nu * w.to_f32() <= SHEET_MOST.to_f32() && nv * h.to_f32() <= SHEET_MOST.to_f32()) { return .None }
+        let b: SheetBit = SheetBit { look: k, w: w * nu.to_u32(), h: h * nv.to_u32(), iw: w.to_f32(), ih: h.to_f32(), u, v }
+        area += b.w.to_u64() * b.h.to_u64()
+        bits.push(b)
+    }
+    if bits.len() == 0 { return .None }
+    let side: u32 = 32
+    while side.to_u64() * side.to_u64() < area { side *= 2 }
+    // The faces without a picture get what is left over.
+    let done: bool = false
+    while side <= SHEET_MOST && !done {
+        for part in [2u32, 4, 8] {
+            let all: Vec<SheetBit> = bits.clone()
+            let s: u32 = side / part
+            if bare { if s < 16 { continue }; all.push(SheetBit { look: SHEET_PLAIN, w: s, h: s }) }
+            // Tallest first.
+            for i in 1..all.len() { let j: u64 = i; while j > 0 && all[j].h > all[j - 1].h { let t: SheetBit = all[j]; all[j] = all[j - 1]; all[j - 1] = t; j -= 1 } }
+            if sheet_pack(mut all, side) { bits = all; done = true; break }
+        }
+        if !done { side *= 2 }
+    }
+    if !done { return .None }
+    let to: Vec<u64> = Vec.filled(n, SHEET_PLAIN)
+    let plain: SheetBit = SheetBit { look: 0, w: 1, h: 1 }
+    for i in 0..bits.len() { if bits[i].look == SHEET_PLAIN { plain = bits[i] } else { to[bits[i].look] = i } }
+    let z: f32 = 1.0 / side.to_f32()
+    let rest: Model = Model {}
+    for o in at..m.objs.len() {
+        let q: Obj = m.objs[o].clone()
+        q.hidden = false
+        let kept: Vec<Face> = []
+        for f in 0..q.f.len() {
+            let k: u64 = import_look(got, o - at, f)
+            if k < n && to[k] != SHEET_PLAIN && q.f[f].mapped {
+                let b: SheetBit = bits[to[k]]
+                for c in mut m.objs[o].f[f].c { c.uv = v2((b.x.to_f32() + (c.uv.x - b.u) * b.iw) * z, (b.y.to_f32() + (c.uv.y - b.v) * b.ih) * z) }
+            } else { let g: Face = q.f[f].clone(); g.mapped = false; kept.push(g) }
+        }
+        q.f = kept
+        rest.objs.push(q)
+    }
+    if !bare { return .Some(side) }
+    if rest.unwrap(plain.w, 1, true) <= 0.0 { return .None }
+    for o in at..m.objs.len() {
+        let most: u32 = 0
+        for f in m.objs[o].f { most = std.num.max(most, f.island) }
+        let j: u64 = 0
+        for f in 0..m.objs[o].f.len() {
+            let k: u64 = import_look(got, o - at, f)
+            if k < n && to[k] != SHEET_PLAIN && m.objs[o].f[f].mapped { continue }
+            let g: Face = rest.objs[o - at].f[j].clone()
+            j += 1
+            for c in 0..g.c.len() { m.objs[o].f[f].c[c].uv = v2((plain.x.to_f32() + g.c[c].uv.x * plain.w.to_f32()) * z, (plain.y.to_f32() + g.c[c].uv.y * plain.h.to_f32()) * z) }
+            m.objs[o].f[f].mapped = g.mapped
+            m.objs[o].f[f].island = most + g.island
+        }
+    }
+    .Some(side)
+}

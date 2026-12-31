@@ -1,0 +1,179 @@
+namespace mesh
+/// Something like a photo: soft light, spots, a clear corner if asked.
+priv fn pix_scene(w: u32, h: u32, clear: bool) -> Picture {
+    let p: Picture = Picture { id: 3, name: "scene", w, h }
+    let s: u32 = 77
+    for y in 0..h { for x in 0..w {
+        s = s.wrapping_mul(1664525).wrapping_add(1013904223)
+        let u: f32 = x.to_f32() / w.to_f32()
+        let v: f32 = y.to_f32() / h.to_f32()
+        let n: f32 = (s >> 24).to_f32() * 0.15
+        p.px.push((u * 200.0 + n).to_u8())
+        p.px.push((v * 180.0 + n).to_u8())
+        p.px.push(((1.0 - u) * 90.0 + v * 60.0 + n).to_u8())
+        p.px.push(if clear && x + y < w / 2 { 0 } else { 255 })
+    } }
+    p
+}
+priv fn pix_flat(w: u32, h: u32, c: [u8; 3]) -> Picture {
+    let p: Picture = Picture { w, h }
+    for _ in 0..w * h { p.px.push(c[0]); p.px.push(c[1]); p.px.push(c[2]); p.px.push(255) }
+    p
+}
+priv fn pix_ink() -> Palette { Palette { name: "ink", c: [[0, 0, 0], [255, 255, 255]] } }
+priv fn pix_own() -> u32 { palette_count().to_u32() + 1 }
+
+test "a plain tune changes nothing" {
+    let t: Tune = Tune {}
+    assert t.plain()
+    assert !Tune { colors: 4 }.plain()
+    let p: Picture = pix_scene(40, 30, true)
+    let o: Picture = pixelize(p, t, [])
+    assert o.px == p.px && o.w == 40 && o.h == 30 && o.id == 3 && o.name == "scene"
+    let m: Mapper = Mapper.make(t, [])
+    for i in 0..=255u8 { assert t.dot(m, [i, 7, i], 3, 5) == [i, 7, i] }
+}
+test "light and back is exact for every byte" {
+    for i in 0..256u64 { assert pix_byte(pix_gam(PIX_LIN[i])) == i.to_u8() }
+    for c in [[0u8, 0, 0], [255, 255, 255], [255, 0, 0], [3, 200, 90], [10, 20, 250]] {
+        let l: V3 = pix_unlab(pix_lab(pix_light(c)))
+        assert pix_bytes(v3(pix_gam(l.x), pix_gam(l.y), pix_gam(l.z))) == c
+    }
+}
+test "the result has the size asked for and never grows" {
+    let p: Picture = pix_scene(90, 60, false)
+    for (size, w, h) in [(30u32, 30u32, 20u32), (1, 1, 1), (89, 89, 59), (90, 90, 60), (500, 90, 60), (0, 90, 60)] {
+        for seamless in [false, true] {
+            let o: Picture = pixelize(p, Tune { size, seamless, exposure: 0.1 }, [])
+            assert o.w == w && o.h == h && o.px.len() == w.to_u64() * h.to_u64() * 4
+        }
+    }
+}
+test "making it smaller keeps its light" {
+    let o: Picture = pixelize(pix_flat(50, 50, [40, 128, 250]), Tune { size: 7 }, [])
+    for i in 0..49u64 { assert o.px[i * 4] == 40 && o.px[i * 4 + 1] == 128 && o.px[i * 4 + 2] == 250 && o.px[i * 4 + 3] == 255 }
+    // Half black, half white is half the light, which is 188.
+    let p: Picture = pix_flat(2, 2, [255, 255, 255])
+    for i in 0..3u64 { p.px[i] = 0; p.px[12 + i] = 0 }
+    let q: Picture = pixelize(p, Tune { size: 1 }, [])
+    assert q.px[0] == 188
+}
+test "every dot comes from the palette, whatever the dithering" {
+    let p: Picture = pix_scene(48, 40, true)
+    for palette in [3u32, 15] {
+        let c: Vec<[u8; 3]> = palette_at(palette.to_u64() - 1).c
+        for dither in 0..=8u8 {
+            let o: Picture = pixelize(p, Tune { palette, dither, spread: 1.0 }, [])
+            for i in 0..o.px.len() / 4 { assert c.contains([o.px[i * 4], o.px[i * 4 + 1], o.px[i * 4 + 2]]) && (o.px[i * 4 + 3] == 0 || o.px[i * 4 + 3] == 255) }
+        }
+    }
+    for dither in [0u8, 2, 7] {
+        let a: Picture = pixelize(p, Tune { palette: PAL_15BIT.to_u32() + 1, dither, spread: 1.0 }, [])
+        for i in 0..a.px.len() { if i % 4 < 3 { let k: u32 = (a.px[i].to_u32() * 31 + 127) / 255; assert a.px[i].to_u32() == (k * 510 + 31) / 62 } }
+        let b: Picture = pixelize(p, Tune { palette: PAL_WEB.to_u32() + 1, dither, spread: 1.0 }, [])
+        for i in 0..b.px.len() { if i % 4 < 3 { assert b.px[i] % 51 == 0 } }
+    }
+}
+test "gray in black and white keeps its brightness" {
+    for g in [60u8, 128, 200] {
+        let want: f32 = PIX_LIN[g.to_u64()]
+        for dither in [2u8, 3, 6, 7] {
+            let o: Picture = pixelize(pix_flat(64, 64, [g, g, g]), Tune { palette: pix_own(), dither, spread: 1.0 }, [pix_ink()])
+            let n: f32 = 0.0
+            for i in 0..4096u64 { if o.px[i * 4] == 255 { n += 1.0 } }
+            assert std.f32.abs(n / 4096.0 - want) < (if dither == 2 { 0.04 } else { 0.02 })
+        }
+    }
+}
+test "the nearest color is really the nearest" {
+    for i in [2u64, 4, 23, 36] {
+        let p: Palette = palette_at(i)
+        let t: Tune = Tune { palette: i.to_u32() + 1 }
+        let m: Mapper = Mapper.make(t, [])
+        let s: u32 = 9
+        for _ in 0..1500u64 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223)
+            let c: [u8; 3] = [(s >> 24).to_u8(), (s >> 16).to_u8(), (s >> 8).to_u8()]
+            // A third of them dark, where colors sit close.
+            if s % 3 == 0 { c = [c[0] / 6, c[1] / 6, c[2] / 6] }
+            let q: V3 = pix_lab(pix_light(c))
+            let least: f32 = 1e30
+            for k in p.c { least = std.f32.min(least, pix_far(pix_lab(pix_light(k)), q)) }
+            assert pix_far(pix_lab(pix_light(t.dot(m, c, 0, 0))), q) <= least + 1e-6
+        }
+    }
+}
+test "the live dot and the whole picture agree" {
+    let p: Picture = pix_scene(32, 32, false)
+    let t: Tune = Tune { palette: 5, dither: 2, spread: 0.7, contrast: 0.2 }
+    let o: Picture = pixelize(p, t, [])
+    let m: Mapper = Mapper.make(t, [])
+    let off: u64 = 0
+    for i in 0..1024u64 {
+        let c: [u8; 3] = t.dot(m, [p.px[i * 4], p.px[i * 4 + 1], p.px[i * 4 + 2]], (i % 32).to_u32(), (i / 32).to_u32())
+        if c != [o.px[i * 4], o.px[i * 4 + 1], o.px[i * 4 + 2]] { off += 1 }
+    }
+    // Rounding to bytes between the steps may tip a dot or two.
+    assert off < 20
+}
+test "strength 0 leaves the colors, and the same tune gives the same picture" {
+    let p: Picture = pix_scene(32, 24, false)
+    let o: Picture = pixelize(p, Tune { palette: 4, dither: 7, strength: 0.0 }, [])
+    assert o.px == p.px
+    let t: Tune = Tune { size: 20, colors: 9, dither: 7, sharp: 0.5, blur: 0.2, seamless: true, hue: 0.2 }
+    assert pixelize(p, t, []).px == pixelize(p, t, []).px
+}
+test "picked colors: exact when there are few, small vivid spots stay" {
+    let p: Picture = pix_flat(40, 40, [90, 92, 95])
+    for i in 0..800u64 { p.px[i * 4] = (80 + i % 40).to_u8(); p.px[i * 4 + 1] = (80 + i / 40).to_u8() }
+    for i in 0..6u64 { p.px[i * 4] = 230; p.px[i * 4 + 1] = 20; p.px[i * 4 + 2] = 25 }
+    let c: Vec<[u8; 3]> = pick_colors(p, 6).c
+    assert c.len() == 6
+    let red: bool = false
+    for k in c { if k[0] > 180 && k[1] < 70 { red = true } }
+    assert red
+    for i in 1..c.len() { assert pix_lab(pix_light(c[i - 1])).x <= pix_lab(pix_light(c[i])).x }
+    let few: Palette = pick_colors(pix_flat(9, 9, [12, 34, 56]), 32)
+    assert few.c == [[12u8, 34, 56]]
+}
+test "a seamless picture meets itself at the edges" {
+    // Light falling off to one side, which leaves a hard edge when tiled.
+    let p: Picture = pix_scene(64, 64, false)
+    let gap: f32 = 0.0
+    let was: f32 = 0.0
+    let o: Picture = pixelize(p, Tune { seamless: true }, [])
+    for y in 0..64u64 {
+        for (a, b) in [(y * 64, y * 64 + 63), (y, 63 * 64 + y)] {
+            gap += std.f32.abs(o.px[a * 4].to_f32() - o.px[b * 4].to_f32())
+            was += std.f32.abs(p.px[a * 4].to_f32() - p.px[b * 4].to_f32())
+        }
+    }
+    assert gap < was * 0.25
+}
+test "odd pictures and settings never stop it" {
+    let s: u32 = 4242
+    let wild: [f32; 7] = [0.0, 1.0, -1.0, 0.37, 1e30, -5.0, std.f32.NAN]
+    for i in 0..220u32 {
+        let r: [u32; 20] = [0; 20]
+        for k in 0..20u64 { s = s.wrapping_mul(1664525).wrapping_add(1013904223); r[k] = s >> 12 }
+        let w: u32 = [1u32, 2, 3, 5, 17, 40][(r[0] % 6).to_u64()]
+        let h: u32 = [1u32, 2, 4, 7, 23, 40][(r[1] % 6).to_u64()]
+        let p: Picture = pix_scene(w, h, r[2] % 2 == 0)
+        if r[3] % 5 == 0 { for k in 0..p.px.len() { p.px[k] = 0 } }
+        if r[3] % 11 == 1 { let _ = try p.px.pop() }
+        if r[3] % 11 == 2 { p.w = 0 }
+        let f: [f32; 9] = [0.0; 9]
+        for k in 0..9u64 { f[k] = wild[(r[k + 4] % 7).to_u64()] }
+        let own: [Palette; 3] = [pix_ink(), Palette { name: "none", c: [] }, Palette { name: "one", c: [[9, 9, 9], [9, 9, 9]] }]
+        // Dithered lists are slow to make in a test build, so most rounds go without.
+        let palette: u32 = [0u32, 0, 1, 2, 9, pix_own(), pix_own() + 1, pix_own() + 2, 4000000000][(r[13] % 9).to_u64()]
+        let t: Tune = Tune { size: [0u32, 0, 1, 2, 9, 4000000000][(r[14] % 6).to_u64()], palette, colors: [0u32, 1, 2, 5, 4000000000][(r[15] % 5).to_u64()], strength: f[0],
+            dither: if i % 6 == 0 { (r[16] % 12).to_u8() } else { (r[16] % 2 * 7).to_u8() }, spread: f[1], exposure: f[2], bright: f[3], contrast: f[4], saturation: f[5], hue: f[6], tinted: f[7], blur: f[8], sharp: f[(r[17] % 9).to_u64()], seamless: r[18] % 2 == 0 }
+        let o: Picture = pixelize(p, t, own)
+        assert pix_whole(o) == pix_whole(p)
+        let m: Mapper = Mapper.make(t, own)
+        let _ = t.dot(m, [0, 128, 255], std.u32.MAX, r[19])
+        let _ = pick_colors(p, r[19] % 300)
+    }
+    let _ = Tune {}.dot(Mapper {}, [1, 2, 3], 0, 0)
+}
