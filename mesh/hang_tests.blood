@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn hang_model() -> Model {
     let m: Model = Model { next: 4 }
     for i in 1..=3u32 { let o: Obj = edit_cube(); o.id = i; o.name = "Part $i"; o.pivot = v3(i.to_f32(), 0.0, 0.0); m.objs.push(o) }

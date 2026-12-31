@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Settings by name, as lines of text. The same function writes and reads: a value that a file doesn't have stays as it is.
 
 pub struct Bag { pub reading: bool = false, pub text: str = "", at: Map<str, str> = Map.new(), room: str = "" }

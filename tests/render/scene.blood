@@ -1,15 +1,15 @@
-namespace mesh.scene
+namespace blood_mesh.scene
 // Things to draw for the tests, and the calls that hand them to JavaScript. Not part of the program.
 
-pub struct Scene { m: mesh.Model, parts: Vec<mesh.Part>, maps: mesh.Baked, bump: Vec<u8>, stage: mesh.Stage }
+pub struct Scene { m: blood_mesh.Model, parts: Vec<blood_mesh.Part>, maps: blood_mesh.Baked, bump: Vec<u8>, stage: blood_mesh.Stage }
 /// What one dot is made of.
 @derive(Copy) priv struct Dot { c: [f32; 3], rough: f32, metal: f32 = 0.0, spec: f32 = 1.0, h: f32 = 0.0, shade: f32 = 1.0, glow: [f32; 3] = [0.0, 0.0, 0.0], a: f32 = 1.0 }
 
 priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 priv fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)] }
 priv fn byte(x: f32) -> u8 { (std.f32.min(std.f32.max(x, 0.0), 1.0) * 255.0 + 0.5).to_u8() }
-priv fn add(mut m: mesh.Model, move o: mesh.Obj, at: mesh.V3, smooth: f32) {
-    let o: mesh.Obj = move o
+priv fn add(mut m: blood_mesh.Model, move o: blood_mesh.Obj, at: blood_mesh.V3, smooth: f32) {
+    let o: blood_mesh.Obj = move o
     for i in 0..o.v.len() { o.v[i].p = o.v[i].p.add(at) }
     o.smooth = smooth
     o.id = m.objs.len().to_u32() + 1
@@ -17,21 +17,21 @@ priv fn add(mut m: mesh.Model, move o: mesh.Obj, at: mesh.V3, smooth: f32) {
 }
 /// `kind` 0: a crate, a ball and a barrel. 1: seven balls of different stuff. 2: one white ball. 3: a wall and a plate above the ground. 4: a crate with holes and glass.
 pub fn Scene.make(kind: u32, side: u32) -> Scene {
-    let m: mesh.Model = mesh.Model {}
+    let m: blood_mesh.Model = blood_mesh.Model {}
     if kind == 0 || kind == 4 {
-        add(mut m, mesh.Obj.box(mesh.v3(1.0, 1.0, 1.0)), mesh.v3(-0.35, 0.0, -0.1), 0.0)
-        add(mut m, mesh.Obj.ball(0.32, 14, 9), mesh.v3(0.55, 0.0, 0.62), 60.0)
-        add(mut m, mesh.Obj.cylinder(0.3, 0.85, 12), mesh.v3(0.72, 0.0, -0.35), 40.0)
-        add(mut m, mesh.Obj.box(mesh.v3(0.34, 0.3, 0.34)), mesh.v3(-0.5, 1.0, -0.05), 0.0)
+        add(mut m, blood_mesh.Obj.box(blood_mesh.v3(1.0, 1.0, 1.0)), blood_mesh.v3(-0.35, 0.0, -0.1), 0.0)
+        add(mut m, blood_mesh.Obj.ball(0.32, 14, 9), blood_mesh.v3(0.55, 0.0, 0.62), 60.0)
+        add(mut m, blood_mesh.Obj.cylinder(0.3, 0.85, 12), blood_mesh.v3(0.72, 0.0, -0.35), 40.0)
+        add(mut m, blood_mesh.Obj.box(blood_mesh.v3(0.34, 0.3, 0.34)), blood_mesh.v3(-0.5, 1.0, -0.05), 0.0)
     } else if kind == 1 {
-        for i in 0..7u64 { add(mut m, mesh.Obj.ball(0.5, 28, 18), mesh.v3((i % 4).to_f32() * 1.15 - (if i < 4 { 1.72 } else { 1.15 }), 0.0, if i < 4 { -0.55 } else { 0.6 }), 60.0) }
-    } else if kind == 2 { add(mut m, mesh.Obj.ball(0.5, 48, 32), mesh.v3(0.0, 0.0, 0.0), 60.0) }
-    else { add(mut m, mesh.Obj.box(mesh.v3(0.2, 1.0, 0.8)), mesh.v3(0.0, 0.0, 0.0), 0.0) }
+        for i in 0..7u64 { add(mut m, blood_mesh.Obj.ball(0.5, 28, 18), blood_mesh.v3((i % 4).to_f32() * 1.15 - (if i < 4 { 1.72 } else { 1.15 }), 0.0, if i < 4 { -0.55 } else { 0.6 }), 60.0) }
+    } else if kind == 2 { add(mut m, blood_mesh.Obj.ball(0.5, 48, 32), blood_mesh.v3(0.0, 0.0, 0.0), 60.0) }
+    else { add(mut m, blood_mesh.Obj.box(blood_mesh.v3(0.2, 1.0, 0.8)), blood_mesh.v3(0.0, 0.0, 0.0), 0.0) }
     let _ = m.unwrap(side, 2, true)
-    let c: mesh.Chart = mesh.Chart.make(m, side)
+    let c: blood_mesh.Chart = blood_mesh.Chart.make(m, side)
     let to: Vec<u32> = c.pad(4)
     let n: u64 = side.to_u64() * side.to_u64()
-    let o: mesh.Baked = mesh.Baked { side, color: Vec.with_capacity(n * 4), normal: Vec.with_capacity(n * 4), orm: Vec.with_capacity(n * 4), spec: Vec.with_capacity(n * 4), glow: Vec.with_capacity(n * 4) }
+    let o: blood_mesh.Baked = blood_mesh.Baked { side, color: Vec.with_capacity(n * 4), normal: Vec.with_capacity(n * 4), orm: Vec.with_capacity(n * 4), spec: Vec.with_capacity(n * 4), glow: Vec.with_capacity(n * 4) }
     let dots: Vec<Dot> = Vec.with_capacity(n)
     for i in 0..n {
         let j: u64 = i
@@ -57,18 +57,18 @@ pub fn Scene.make(kind: u32, side: u32) -> Scene {
         let r: f32 = dots[y * s + (if x + 1 < s { x + 1 } else { x })].h
         let u: f32 = dots[(if y > 0 { y - 1 } else { y }) * s + x].h
         let b: f32 = dots[(if y + 1 < s { y + 1 } else { y }) * s + x].h
-        let q: mesh.V3 = mesh.v3((l - r) * 0.8, (b - u) * 0.8, 1.0).unit()
+        let q: blood_mesh.V3 = blood_mesh.v3((l - r) * 0.8, (b - u) * 0.8, 1.0).unit()
         o.normal.push(byte(q.x * 0.5 + 0.502)); o.normal.push(byte(q.y * 0.5 + 0.502)); o.normal.push(byte(q.z * 0.5 + 0.5)); o.normal.push(255)
     }
-    let parts: Vec<mesh.Part> = []
-    let lo: mesh.V3 = mesh.v3(1e9, 1e9, 1e9)
-    let hi: mesh.V3 = mesh.v3(-1e9, -1e9, -1e9)
-    for q in m.objs { parts.push(q.part()); let (a, b): (mesh.V3, mesh.V3) = q.bounds(); lo = lo.min(a); hi = hi.max(b) }
-    Scene { m: move m, parts: move parts, maps: move o, bump: move bump, stage: mesh.Stage.of(lo, hi) }
+    let parts: Vec<blood_mesh.Part> = []
+    let lo: blood_mesh.V3 = blood_mesh.v3(1e9, 1e9, 1e9)
+    let hi: blood_mesh.V3 = blood_mesh.v3(-1e9, -1e9, -1e9)
+    for q in m.objs { parts.push(q.part()); let (a, b): (blood_mesh.V3, blood_mesh.V3) = q.bounds(); lo = lo.min(a); hi = hi.max(b) }
+    Scene { m: move m, parts: move parts, maps: move o, bump: move bump, stage: blood_mesh.Stage.of(lo, hi) }
 }
-priv fn stuff(kind: u32, obj: u32, p: mesh.V3, n: mesh.V3, uv: mesh.V2) -> Dot {
-    let (g, gh): (f32, f32) = mesh.pattern_at(3, p, n, 0.4, 5)
-    let (noise, nh): (f32, f32) = mesh.pattern_at(1, p, n, 0.35, 9)
+priv fn stuff(kind: u32, obj: u32, p: blood_mesh.V3, n: blood_mesh.V3, uv: blood_mesh.V2) -> Dot {
+    let (g, gh): (f32, f32) = blood_mesh.pattern_at(3, p, n, 0.4, 5)
+    let (noise, nh): (f32, f32) = blood_mesh.pattern_at(1, p, n, 0.35, 9)
     if kind == 2 { return Dot { c: [1.0, 1.0, 1.0], rough: 1.0 } }
     if kind == 3 { return Dot { c: [0.5, 0.5, 0.5], rough: 0.9 } }
     if kind == 1 {
@@ -77,33 +77,33 @@ priv fn stuff(kind: u32, obj: u32, p: mesh.V3, n: mesh.V3, uv: mesh.V2) -> Dot {
             1 => Dot { c: [1.0, 0.84, 0.46], rough: 0.24 + noise * 0.08, metal: 1.0 }
             2 => Dot { c: [0.82, 0.12, 0.1], rough: 0.22 }
             3 => Dot { c: [0.16, 0.16, 0.17], rough: 0.82, spec: 0.7 }
-            4 => { let (t, h): (f32, f32) = mesh.pattern_at(2, p, n, 0.3, 3); Dot { c: mix3([0.36, 0.34, 0.32], [0.62, 0.59, 0.54], t), rough: 0.95, h: h * 1.1 + nh * 0.5, shade: 0.55 + 0.45 * t } }
+            4 => { let (t, h): (f32, f32) = blood_mesh.pattern_at(2, p, n, 0.3, 3); Dot { c: mix3([0.36, 0.34, 0.32], [0.62, 0.59, 0.54], t), rough: 0.95, h: h * 1.1 + nh * 0.5, shade: 0.55 + 0.45 * t } }
             5 => Dot { c: [0.72, 0.45, 0.32], rough: 0.42 + 0.2 * noise, metal: 1.0, h: nh * 0.15 }
             _ => Dot { c: [0.2, 0.5, 0.85], rough: 0.5 }
         }
     }
     match obj {
         0 => {
-            let (t, h): (f32, f32) = mesh.pattern_at(6, p, n, 0.5, 2)
-            let a: mesh.V3 = mesh.v3(p.x + 0.35, p.y - 0.5, p.z + 0.1)
+            let (t, h): (f32, f32) = blood_mesh.pattern_at(6, p, n, 0.5, 2)
+            let a: blood_mesh.V3 = blood_mesh.v3(p.x + 0.35, p.y - 0.5, p.z + 0.1)
             // An iron frame along the edges.
             let k: [f32; 3] = [std.f32.abs(a.x), std.f32.abs(a.y), std.f32.abs(a.z)]
             let near: u64 = 0
             for v in k { if v > 0.4 { near += 1 } }
-            if near >= 2 { let (r, _): (f32, f32) = mesh.pattern_at(15, p, n, 0.4, 7); return Dot { c: mix3([0.55, 0.56, 0.58], [0.44, 0.24, 0.13], r), rough: mix(0.34, 0.85, r), metal: mix(1.0, 0.1, r), h: 0.9, shade: 0.95 } }
+            if near >= 2 { let (r, _): (f32, f32) = blood_mesh.pattern_at(15, p, n, 0.4, 7); return Dot { c: mix3([0.55, 0.56, 0.58], [0.44, 0.24, 0.13], r), rough: mix(0.34, 0.85, r), metal: mix(1.0, 0.1, r), h: 0.9, shade: 0.95 } }
             if kind == 4 && k[0] < 0.27 && k[1] < 0.27 { return Dot { c: [0.4, 0.8, 0.7], rough: 0.08, a: 0.3 } }
             if kind == 4 && k[2] < 0.3 && k[1] < 0.3 && ((p.y * 12.0).floor().to_i32_sat() + (p.z * 12.0).floor().to_i32_sat()) % 2 == 0 { return Dot { c: [0.3, 0.3, 0.3], rough: 0.5, a: 0.0 } }
             Dot { c: mix3([0.46, 0.31, 0.18], [0.7, 0.5, 0.3], t * 0.7 + g * 0.3), rough: 0.72 + 0.12 * g, h: h * 0.8 + gh * 0.15 - 0.4, shade: if near == 1 { 0.7 } else { 0.95 } }
         }
         1 => Dot { c: [0.92, 0.93, 0.95], rough: 0.05, metal: 1.0 }
         2 => {
-            let (r, rh): (f32, f32) = mesh.pattern_at(15, p, n, 0.5, 4)
+            let (r, rh): (f32, f32) = blood_mesh.pattern_at(15, p, n, 0.5, 4)
             let band: bool = p.y > 0.3 && p.y < 0.55 && std.f32.abs(n.y) < 0.5
             let paint: [f32; 3] = if band { [0.88, 0.82, 0.68] } else { [0.62, 0.13, 0.1] }
             Dot { c: mix3(paint, [0.36, 0.2, 0.12], r * r), rough: mix(0.3, 0.9, r * r), metal: 0.0, h: rh * 0.4 + (if band { 0.15 } else { 0.0 }) }
         }
         _ => {
-            let a: mesh.V3 = mesh.v3(std.f32.abs(p.x + 0.5), std.f32.abs(p.y - 1.15), std.f32.abs(p.z + 0.05))
+            let a: blood_mesh.V3 = blood_mesh.v3(std.f32.abs(p.x + 0.5), std.f32.abs(p.y - 1.15), std.f32.abs(p.z + 0.05))
             let near: u64 = 0
             for v in [a.x, a.y, a.z] { if v > 0.115 { near += 1 } }
             if near >= 2 { Dot { c: [0.13, 0.13, 0.14], rough: 0.4, metal: 1.0, h: 0.4 } } else { Dot { c: [0.95, 0.72, 0.36], rough: 0.4, glow: [1.0, 0.62, 0.2] } }
@@ -122,7 +122,7 @@ priv fn stuff(kind: u32, obj: u32, p: mesh.V3, n: mesh.V3, uv: mesh.V2) -> Dot {
     let s: Scene = std.hot.box_take<Scene>(h)
     let k: u64 = i.to_u64()
     for j in 0..s.parts[k].pos.len() / 3 {
-        let at: mesh.V3 = s.parts[k].pivot
+        let at: blood_mesh.V3 = s.parts[k].pivot
         for c in 0..3u64 { v[j * 12 + c] = s.parts[k].pos[j * 3 + c] + at.at(c); v[j * 12 + 3 + c] = s.parts[k].nor[j * 3 + c] }
         for c in 0..4u64 { v[j * 12 + 6 + c] = s.parts[k].tan[j * 4 + c] }
         for c in 0..2u64 { v[j * 12 + 10 + c] = s.parts[k].uv[j * 2 + c] }
@@ -138,16 +138,16 @@ priv fn stuff(kind: u32, obj: u32, p: mesh.V3, n: mesh.V3, uv: mesh.V2) -> Dot {
 /// `k`: show, style, lights, yaw, pitch, zoom, width, height, flat, alpha, filter, bloom, lit, corner light, two-sided, seconds, sun turn, sun height, floor (-1: as it is), background (-1), turn of everything, blur of the background (-1).
 @export("bm_test_shot") pub fn bm_test_shot(h: u64, k: [f32], side: u32, mut o: [f32]) {
     let s: Scene = std.hot.box_take<Scene>(h)
-    let v: mesh.Shot = mesh.Shot { show: k[0].to_u8(), alpha: k[9].to_u8(), filter: k[10].to_u8(), bloom: k[11], lit: k[12] > 0.5, two_sided: k[14] > 0.5 }
+    let v: blood_mesh.Shot = blood_mesh.Shot { show: k[0].to_u8(), alpha: k[9].to_u8(), filter: k[10].to_u8(), bloom: k[11], lit: k[12] > 0.5, two_sided: k[14] > 0.5 }
     v.styled(k[1].to_u8())
     v.corner_light = k[13] > 0.5
-    let l: mesh.Lights = mesh.lights_at(k[2].to_u64())
+    let l: blood_mesh.Lights = blood_mesh.lights_at(k[2].to_u64())
     if k[16] > -900.0 { l.sun_turn = k[16]; l.sun_height = k[17]; l.sun_on = true }
     if k[18] >= 0.0 { l.floor = k[18].to_u8() }
     if k[19] >= 0.0 { l.back = k[19].to_u8() }
     l.turn = k[20]
     if k[21] >= 0.0 { l.back_blur = k[21]; l.picture = 1 }
-    let c: mesh.Camera = mesh.Camera { yaw: k[3], pitch: k[4], flat: k[8] > 0.5 }
+    let c: blood_mesh.Camera = blood_mesh.Camera { yaw: k[3], pitch: k[4], flat: k[8] > 0.5 }
     c.frame(s.stage.lo, s.stage.hi, k[6] / k[7])
     c.dist *= k[5]
     let f: Vec<f32> = v.pack(c, l, s.stage, k[6], k[7], 1.0, side, k[15])
@@ -156,14 +156,14 @@ priv fn stuff(kind: u32, obj: u32, p: mesh.V3, n: mesh.V3, uv: mesh.V2) -> Dot {
 }
 /// Fills in the surroundings of a setup, and says how many floats that is.
 @export("bm_test_env") pub fn bm_test_env(i: u32, wide: u32, mut o: [f32]) -> u32 {
-    let e: Vec<f32> = mesh.lights_at(i.to_u64()).env(.None, wide)
+    let e: Vec<f32> = blood_mesh.lights_at(i.to_u64()).env(.None, wide)
     for j in 0..std.num.min(e.len(), o.len()) { o[j] = e[j] }
     e.len().to_u32()
 }
 /// The surroundings out of a photo, `w` by `h`.
 @export("bm_test_photo") pub fn bm_test_photo(px: [u8], w: u32, h: u32, mut o: [f32]) -> u32 {
-    let e: Vec<f32> = mesh.Lights {}.env(mesh.Sphere.of(mesh.Picture { w, h, px: px.to_vec() }, 2.0), 512)
+    let e: Vec<f32> = blood_mesh.Lights {}.env(blood_mesh.Sphere.of(blood_mesh.Picture { w, h, px: px.to_vec() }, 2.0), 512)
     for j in 0..std.num.min(e.len(), o.len()) { o[j] = e[j] }
     e.len().to_u32()
 }
-@export("bm_test_lights") pub fn bm_test_lights() -> u32 { mesh.lights_count().to_u32() }
+@export("bm_test_lights") pub fn bm_test_lights() -> u32 { blood_mesh.lights_count().to_u32() }

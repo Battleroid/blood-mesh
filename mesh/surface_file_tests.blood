@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn sfile_t_made() -> (Model, Surface) {
     let m: Model = surf_t_model()

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Which spot of the shape every dot of the texture shows, for painting and baking.
 
 /// One triangle on the texture. `x0`, `y0`, `x1`, `y1`: the rectangle of dots it can reach, ends not included.

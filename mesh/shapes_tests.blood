@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Six times the volume, counted from the origin. Positive when the faces look out.
 priv fn shape_volume(o: Obj) -> f32 {
     let s: f32 = 0.0

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Ready-made shapes to start from. Each stands on y = 0 around x = z = 0.
 
 priv fn shape_len(x: f32) -> f32 { let a: f32 = std.f32.abs(x); if a > 0.001 { std.f32.min(a, 1e4) } else { 0.001 } }

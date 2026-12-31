@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn shot_cameras() -> Vec<Camera> {
     let o: Vec<Camera> = []

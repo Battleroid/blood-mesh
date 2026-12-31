@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // What a file with triangles meant: which edges look round, and which triangles were one flat face.
 
 /// Finds how the edges are shaded from the shading `n` of every corner, before any faces are joined. `n` runs along with the corners of `o.f`.

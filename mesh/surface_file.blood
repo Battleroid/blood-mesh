@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The shape and the surface as bytes, for saving. A file is a row of chunks: four letters, a length, and what is in it.
 // Readers skip chunks they don't know, and take what they expect for numbers that an older file doesn't have. So new things go at the end of a chunk or into new ones.
 

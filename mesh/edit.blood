@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Everything that changes a shape. Each step starts by repairing what it is given, so bad input is skipped, never fatal,
 // and ends with `tidy`. What a step made is left selected and everything else is let go.
 

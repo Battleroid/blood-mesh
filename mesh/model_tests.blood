@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn poly(ps: [V3]) -> Obj {
     let o: Obj = Obj { id: 1, name: "p" }
     let c: Vec<Corner> = []

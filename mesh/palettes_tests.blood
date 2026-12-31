@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 test "the built-in palettes are full and without doubles" {
     assert palettes().len() == palette_count()
     let seen: Set<str> = Set.new()

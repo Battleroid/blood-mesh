@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Ready-made surfaces worked out from a place in space: bricks, planks, rust and so on.
 
 pub const PATTERNS: u64 = 20

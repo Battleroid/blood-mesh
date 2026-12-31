@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 /// Something like a photo: soft light, spots, a clear corner if asked.
 priv fn pix_scene(w: u32, h: u32, clear: bool) -> Picture {
     let p: Picture = Picture { id: 3, name: "scene", w, h }

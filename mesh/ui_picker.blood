@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Colors and directions.
 
 pub fn hsv_of(c: [u8; 3]) -> [f32; 3] {
