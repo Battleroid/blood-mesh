@@ -101,3 +101,26 @@ fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), t
 /// For tests: turns on the list of all texts on the screen, and gives how long the last one is.
 @export("bm_trace") pub fn bm_trace(h: u64) -> u32 { std.hot.with_box_mut<App, u32>(h) { a => a.u.trace = true; a.u.said.len().to_u32() } }
 @export("bm_trace_take") pub fn bm_trace_take(h: u64, mut o: [u8]) { let a: App = std.hot.box_take<App>(h); give_bytes(std.bytes.of_str(a.u.said), mut o); std.hot.box_put<App>(h, move a) }
+/// For tests: a number that stands for everything undo has to bring back, and how many steps back and forward there are.
+@export("bm_digest") pub fn bm_digest(h: u64, mut o: [u32]) {
+    let a: App = std.hot.box_take<App>(h)
+    a.settle()
+    let m: Model = a.m.clone()
+    for x in mut m.objs { x.sel = false; x.select_none() }
+    let b: Vec<u8> = []
+    m.write(mut b)
+    let n: u64 = b.len()
+    // Pictures stay in the project after undo, and numbers are never used twice.
+    let (p, l): (Vec<Picture>, u32) = (std.mem.take(mut a.s.pictures), a.s.last)
+    a.s.last = 0
+    a.s.write(mut b)
+    a.s.pictures = p
+    a.s.last = l
+    let g: Bag = Bag {}
+    a.stand.l.bag(mut g)
+    a.stand.k.bag(mut g)
+    let k: [u32; 5] = [digest(b[..n]), digest(b[n..]), digest(std.bytes.of_str(g.text)), a.undo.len().to_u32(), a.redo.len().to_u32()]
+    give_words(k, mut o)
+    std.hot.box_put<App>(h, move a)
+}
+fn digest(b: [u8]) -> u32 { let x: u32 = 2166136261; for c in b { x = (x ^ c.to_u32()).wrapping_mul(16777619) }; x }
