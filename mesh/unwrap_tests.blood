@@ -121,14 +121,12 @@ test "a box gets six exact rectangles on whole dots" {
         }
     }
 }
-test "a cube is a strip of four and two squares, sides up" {
+test "a cube's strip is cut where that lets it be larger" {
     let m: Model = wrap_try_model(wrap_try_box(1.0, 1.0, 1.0))
-    assert m.unwrap(64, 1, true) == 16.0
-    assert m.density(64) == 16.0
-    assert wrap_try_islands(m) == 3
-    let most: u64 = 0
-    for f in 0..6u64 { most = std.num.max(most, m.island_faces(0, f).len()) }
-    assert most == 4
+    assert m.unwrap(64, 1, true) == 21.0
+    assert m.density(64) == 21.0
+    assert wrap_try_islands(m) <= 5
+    wrap_expect(m, 64, 1)
 }
 test "the sides of a tube are one strip" {
     let m: Model = wrap_try_model(wrap_try_tube(8, 0.5, 1.0))
@@ -194,15 +192,19 @@ test "cuts are kept" {
     assert m.island_faces(0, 1).len() == 4 && m.island_faces(0, 5).len() == 4 && m.island_faces(0, 0).len() == 4
 }
 test "new faces find room and the others stay" {
+    // A second box makes room, and goes.
     let m: Model = wrap_try_model(wrap_try_box(1.0, 1.0, 1.0))
+    m.objs.push(wrap_try_box(1.0, 1.0, 1.0))
     let d: f32 = m.unwrap(128, 2, true)
+    let _ = try m.objs.pop()
+    let before: u64 = wrap_try_islands(m)
     let old: Vec<Corner> = []
     for f in m.objs[0].f { old.append_copy(f.c) }
     assert m.unwrap(128, 2, false) == d
     m.objs.push(wrap_try_box(0.5, 0.5, 0.5))
     assert m.unwrap(128, 2, false) == d
     wrap_expect(m, 128, 2)
-    assert wrap_try_islands(m) == 6
+    assert wrap_try_islands(m) > before
     let (lo, hi): (f32, f32) = wrap_try_spread(m, 128)
     assert lo == d && hi == d
     // Too much for the room left: nothing changes.

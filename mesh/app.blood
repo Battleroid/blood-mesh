@@ -142,6 +142,7 @@ pub struct App {
     pub held_shape: Vec<Model> = []
     pub held_stand: Vec<Stand> = []
     pub asking: u8 = 0
+    pub cut: Cut = Cut {}
     pub errands: Vec<Errand> = []
     pub uploads: Vec<Upload> = []
 
@@ -184,6 +185,7 @@ pub fn App.start(mut a: App) {
     a.how = SaveAs {}
     a.title = "Untitled"
     a.undo = []; a.redo = []; a.held = []; a.held_shape = []; a.held_stand = []
+    a.cut = Cut {}
     a.grip = Grip {}
     a.fresh = Fresh {}
     a.mode = MODEL; a.kind = OBJECTS; a.tool = 1; a.layer = 0; a.active = 0
@@ -420,6 +422,7 @@ pub fn App.go(mut a: App, mode: u64) {
 }
 
 pub fn App.dialogs(mut a: App) {
+    a.cut_dialog()
     if a.asking == 0 { return }
     let what: u8 = a.asking
     if what == 3 { a.help(); return }

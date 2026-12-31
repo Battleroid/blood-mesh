@@ -68,6 +68,9 @@ pub struct Surface {
     last: u32 = 0
     made: Vec<SurfMade> = []
     who: Vec<u32> = []
+    // Dots far from every face. They show the average of all others, so that nothing strange mixes in where the texture is seen from far away. `much`: dots worked on since they last did.
+    rest: Vec<u32> = []
+    much: u64 = 0
     acc: Vec<SurfDot> = []
     cov: Vec<f32> = []
     // How much of the stroke at hand each dot has, for the brush.
@@ -112,11 +115,30 @@ pub fn Surface.find(s: Surface, id: u32) -> Option<u64> { for i in 0..s.layers.l
 pub fn Surface.fit(mut s: Surface, m: Model) {
     surf_fit(mut s, m, Chart.make(m, s.side))
 }
+priv fn surf_rest(mut s: Surface) {
+    s.rest = []
+    let k: u64 = s.side.to_u64()
+    let n: u64 = k * k
+    for i in 0..n { if s.chart.face[i] == 0 && s.pad[i].to_u64() == i { s.rest.push(i.to_u32()) } }
+    if s.rest.len() == n { s.rest = [] }
+}
+/// Copies everything that is finished for one dot to another.
+@inline priv fn surf_copy(mut s: Surface, i: u64, from: u64) {
+    for c in 0..4u64 {
+        s.out.color[i * 4 + c] = s.out.color[from * 4 + c]
+        s.out.normal[i * 4 + c] = s.out.normal[from * 4 + c]
+        s.out.orm[i * 4 + c] = s.out.orm[from * 4 + c]
+        s.out.glow[i * 4 + c] = s.out.glow[from * 4 + c]
+    }
+    s.out.spec[i * 4 + 3] = s.out.spec[from * 4 + 3]
+    s.heights[i] = s.heights[from]
+}
 priv fn surf_fit(mut s: Surface, m: Model, move c: Chart) {
     s.stroke = Stroke {}
     for i in 0..s.wet.len() { s.wet[i] = 0 }
     s.chart = move c
     s.pad = s.chart.pad(std.num.clamp(s.side / 32, 4, 16))
+    surf_rest(mut s)
     let light: Vec<u8> = std.mem.take(mut s.geo.light)
     s.geo = Geo.make(m, s.chart, s.floor)
     // What it was before is closer than nothing until the first new light is there.
@@ -198,8 +220,36 @@ pub fn Surface.work(mut s: Surface, budget_dots: u32) -> bool {
         if r.x1 == 0 { s.left = 0; break }
         s.left -= 1
         spent += surf_run(mut s, best, r)
+        s.much += TILE * TILE
     }
+    if s.left == 0 && s.much * 2 > s.side.to_u64() * s.side.to_u64() { s.round_off() }
     s.left == 0
+}
+/// Brings the dots that belong to no face up to date. `work` does it after large changes only.
+pub fn Surface.round_off(mut s: Surface) {
+    s.much = 0
+    let rest: Vec<u32> = std.mem.take(mut s.rest)
+    if rest.len() > 0 {
+        let sum: [u64; 14] = [0; 14]
+        let n: u64 = 0
+        for i in 0..s.chart.face.len() {
+            if s.chart.face[i] == 0 { continue }
+            n += 1
+            for c in 0..4u64 { sum[c] += s.out.color[i * 4 + c].to_u64(); sum[4 + c] += s.out.orm[i * 4 + c].to_u64(); sum[8 + c] += s.out.glow[i * 4 + c].to_u64() }
+            sum[12] += s.out.spec[i * 4 + 3].to_u64()
+            sum[13] += s.heights[i].to_u64()
+        }
+        if n > 0 {
+            for q in rest {
+                let i: u64 = q.to_u64()
+                for c in 0..4u64 { s.out.color[i * 4 + c] = (sum[c] / n).to_u8(); s.out.orm[i * 4 + c] = (sum[4 + c] / n).to_u8(); s.out.glow[i * 4 + c] = (sum[8 + c] / n).to_u8(); s.out.normal[i * 4 + c] = [128u8, 128, 255, 255][c] }
+                s.out.spec[i * 4 + 3] = (sum[12] / n).to_u8()
+                s.heights[i] = (sum[13] / n).to_u8()
+            }
+        }
+    }
+    if rest.len() > 0 { s.fresh = SurfRect { x0: 0, y0: 0, x1: s.side, y1: s.side } }
+    s.rest = move rest
 }
 /// Light for `shaded` and for crevices, `rays` at a time. True when it is as good as it gets, or nothing needs it.
 pub fn Surface.bake(mut s: Surface, rays: u64) -> bool {
@@ -695,9 +745,10 @@ priv fn surf_run(mut s: Surface, tile: u64, dirty: SurfRect) -> u64 {
     who.clear()
     acc.clear()
     let base: SurfDot = surf_start(s.base)
+    let none: bool = s.rest.len() == 0
     for y in r.y0.to_u64()..r.y1.to_u64() { for i in y * k + r.x0.to_u64()..y * k + r.x1.to_u64() {
         if s.chart.face[i] != 0 { who.push(i.to_u32()); acc.push(base) }
-        else if s.pad[i].to_u64() == i { surf_put(mut s, i, base) }
+        else if none && s.pad[i].to_u64() == i { surf_put(mut s, i, base) }
     } }
     let spent: u64 = who.len() + 16
     if who.len() > 0 {
@@ -719,7 +770,7 @@ priv fn surf_run(mut s: Surface, tile: u64, dirty: SurfRect) -> u64 {
     // Heights changed here, so the slopes next to it did too.
     let relief: f32 = pix_fit(s.relief, -64.0, 64.0) / 127.0 / 256.0
     let g: SurfRect = surf_grow(r, 1, s.side)
-    for y in g.y0.to_u64()..g.y1.to_u64() { for i in y * k + g.x0.to_u64()..y * k + g.x1.to_u64() { if s.chart.face[i] != 0 || s.pad[i].to_u64() == i { surf_normal(mut s, i, relief) } } }
+    for y in g.y0.to_u64()..g.y1.to_u64() { for i in y * k + g.x0.to_u64()..y * k + g.x1.to_u64() { if s.chart.face[i] != 0 || (none && s.pad[i].to_u64() == i) { surf_normal(mut s, i, relief) } } }
     let far: u32 = std.num.clamp(s.side / 32, 4, 16)
     let p: SurfRect = surf_grow(g, far, s.side)
     for y in p.y0.to_u64()..p.y1.to_u64() { for i in y * k + p.x0.to_u64()..y * k + p.x1.to_u64() {
@@ -728,14 +779,7 @@ priv fn surf_run(mut s: Surface, tile: u64, dirty: SurfRect) -> u64 {
         let fx: u64 = from % k
         let fy: u64 = from / k
         if fx < g.x0 || fx >= g.x1 || fy < g.y0 || fy >= g.y1 { continue }
-        for c in 0..4u64 {
-            s.out.color[i * 4 + c] = s.out.color[from * 4 + c]
-            s.out.normal[i * 4 + c] = s.out.normal[from * 4 + c]
-            s.out.orm[i * 4 + c] = s.out.orm[from * 4 + c]
-            s.out.glow[i * 4 + c] = s.out.glow[from * 4 + c]
-        }
-        s.out.spec[i * 4 + 3] = s.out.spec[from * 4 + 3]
-        s.heights[i] = s.heights[from]
+        surf_copy(mut s, i, from)
     } }
     s.fresh = surf_join(s.fresh, p)
     spent

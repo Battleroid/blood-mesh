@@ -27,6 +27,7 @@ fn file_name(s: str) -> str {
 pub fn App.finish(mut a: App) {
     a.settle()
     for _ in 0..100000u64 { if a.s.work(100_000_000) && a.s.bake(100_000_000) && a.s.work(100_000_000) { break } }
+    a.s.round_off()
 }
 /// 0 GLB, 1 OBJ, 2 the maps.
 pub fn App.export(mut a: App, kind: u8) {
@@ -155,7 +156,7 @@ pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     }
     a.add_picture(p)
 }
-priv fn halved(p: Picture) -> Picture {
+pub fn halved(p: Picture) -> Picture {
     let o: Picture = Picture { id: p.id, name: p.name.clone(), w: std.num.max(p.w / 2, 1), h: std.num.max(p.h / 2, 1) }
     let (w, h): (u64, u64) = (p.w.to_u64(), p.h.to_u64())
     for y in 0..o.h.to_u64() { for x in 0..o.w.to_u64() {

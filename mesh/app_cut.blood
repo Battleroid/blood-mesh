@@ -1,0 +1,101 @@
+namespace mesh
+// Cutting one flat side out of a photo: four corners are dragged onto it, and it comes out straight.
+
+/// The photo at hand, small enough to show, and its corners: upper left, upper right, lower right, lower left, 0 to 1.
+@derive(Copy) pub struct Cut { pub on: bool = false, pub picture: u32 = 0, pub w: f32 = 1.0, pub h: f32 = 1.0, pub c: [V2; 4] = [V2 { x: 0.1, y: 0.1 }, V2 { x: 0.9, y: 0.1 }, V2 { x: 0.9, y: 0.9 }, V2 { x: 0.1, y: 0.9 }], pub held: u8 = 0 }
+
+pub fn App.start_cut(mut a: App, id: u32) {
+    for p in a.s.pictures {
+        if p.id != id { continue }
+        a.cut = Cut { on: true, picture: id, w: p.w.to_f32(), h: p.h.to_f32() }
+        let q: Picture = p.clone_dots()
+        while q.w > 1024 || q.h > 1024 { q = halved(q) }
+        a.uploads.push(Upload { id: 25, w: q.w, h: q.h, px: std.mem.take(mut q.px) })
+        return
+    }
+}
+pub fn App.cut_dialog(mut a: App) {
+    if !a.cut.on { return }
+    let k: Cut = a.cut
+    let (w, h): (f32, f32) = (std.f32.max(a.u.w - 80.0, 320.0), std.f32.max(a.u.h - 80.0, 240.0))
+    let z: f32 = std.f32.min((w - 40.0) / k.w, (h - 112.0) / k.h)
+    let r: Rect = a.u.dialog("Cut out", std.f32.max(k.w * z, 280.0) + 40.0, k.h * z + 112.0)
+    let box: Rect = r.cut_top(k.h * z).middle(k.w * z, k.h * z)
+    a.u.image(box, 25, smooth: true)
+    let p: [V2; 4] = [V2 {}, V2 {}, V2 {}, V2 {}]
+    for i in 0..4u64 { p[i] = v2(box.x + k.c[i].x * box.w, box.y + k.c[i].y * box.h) }
+    a.u.polyline(p, 4.0, 0x00000090, true)
+    a.u.polyline(p, 2.0, 0xff8a28ff, true)
+    let held: u64 = 4
+    for i in 0..4u64 {
+        let act: Act = a.u.act(a.u.id("corner $i"), rect(p[i].x - 14.0, p[i].y - 14.0, 28.0, 28.0))
+        if act.over || act.held { a.u.cursor = CURSOR_MOVE }
+        if act.held { held = i; let d: V2 = a.u.pointer.delta.scale(if a.u.pointer.mods & MOD_SHIFT != 0 { 0.2 } else { 1.0 }); k.c[i] = v2(std.f32.clamp(k.c[i].x + d.x / box.w, 0.0, 1.0), std.f32.clamp(k.c[i].y + d.y / box.h, 0.0, 1.0)) }
+        a.u.disc(p[i], 7.0, if act.held || act.over { 0xffd08cff } else { 0xff8a28ff }, 0x15171aff)
+    }
+    if held < 4 {
+        // The corner, five times as large, on the far side of the picture.
+        let q: V2 = k.c[held]
+        let s: f32 = 150.0
+        let g: Rect = rect(if q.x < 0.5 { box.x + box.w - s - 8.0 } else { box.x + 8.0 }, box.y + 8.0, s, s)
+        let (u, v): (f32, f32) = (s * 0.1 / box.w, s * 0.1 / box.h)
+        a.u.fill(g.inset(-2.0), 0x15171aff)
+        a.u.image(g, 25, u0: q.x - u, v0: q.y - v, u1: q.x + u, v1: q.y + v)
+        a.u.line(v2(g.x + s * 0.5, g.y + 30.0), v2(g.x + s * 0.5, g.y + s - 30.0), 1.0, 0xff8a28ff)
+        a.u.line(v2(g.x + 30.0, g.y + s * 0.5), v2(g.x + s - 30.0, g.y + s * 0.5), 1.0, 0xff8a28ff)
+    }
+    a.cut = k
+    let took: Option<u64> = a.u.dialog_buttons(mut r, ["Cancel", "Whole picture", "Cut out"])
+    a.u.end_dialog()
+    if took is .Some(i) {
+        if i == 1 { a.cut.c = [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0), v2(0.0, 1.0)]; return }
+        a.cut.on = false
+        if i == 2 { a.finish_cut(k) }
+    }
+}
+pub fn App.finish_cut(mut a: App, k: Cut) {
+    let .Some(l) = a.s.find(a.layer) else { return }
+    let new: Option<Picture> = .None
+    let id: u32 = 1
+    for p in a.s.pictures { id = std.num.max(id, p.id + 1); if p.id == k.picture { new = .Some(straight(p, k.c)) } }
+    let .Some(q) = new else { return }
+    if q.w == 0 { a.u.toast("The corners cross each other."); return }
+    let was: Head = a.s.head()
+    q.id = id
+    q.name = "${q.name} cut"
+    a.s.pictures.push(q)
+    a.s.layers[l].picture = id
+    a.did_layers("Cut out", was)
+    a.thumbs = std.num.min(a.thumbs, THUMB_PICTURES)
+}
+pub fn Picture.clone_dots(p: Picture) -> Picture { Picture { id: p.id, name: p.name.clone(), w: p.w, h: p.h, px: p.px.clone() } }
+/// What lies between four corners, seen straight on. Nothing if they cross.
+pub fn straight(p: Picture, c: [V2; 4]) -> Picture {
+    let o: Picture = Picture { id: p.id, name: p.name.clone() }
+    let (w, h): (f32, f32) = (p.w.to_f32(), p.h.to_f32())
+    if p.w == 0 || p.h == 0 || p.px.len() < p.w.to_u64() * p.h.to_u64() * 4 { return o }
+    let q: [V2; 4] = [v2(c[0].x * w, c[0].y * h), v2(c[1].x * w, c[1].y * h), v2(c[2].x * w, c[2].y * h), v2(c[3].x * w, c[3].y * h)]
+    for i in 0..4u64 { if !(q[(i + 1) % 4].sub(q[i]).cross(q[(i + 2) % 4].sub(q[(i + 1) % 4])) > 1.0) { return o } }
+    let (wide, tall): (f32, f32) = (std.f32.max(q[1].sub(q[0]).len(), q[2].sub(q[3]).len()), std.f32.max(q[3].sub(q[0]).len(), q[2].sub(q[1]).len()))
+    let k: f32 = std.f32.min(1024.0 / std.f32.max(wide, tall), 1.0)
+    o.w = std.f32.clamp(std.f32.round(wide * k), 1.0, 1024.0).to_u32()
+    o.h = std.f32.clamp(std.f32.round(tall * k), 1.0, 1024.0).to_u32()
+    // The way from the unit square to the four corners, with perspective.
+    let (d1, d2, d3): (V2, V2, V2) = (q[1].sub(q[2]), q[3].sub(q[2]), q[0].sub(q[1]).add(q[2]).sub(q[3]))
+    let den: f32 = d1.cross(d2)
+    let (g, e): (f32, f32) = (d3.cross(d2) / den, d1.cross(d3) / den)
+    let x: V2 = q[1].sub(q[0]).add(q[1].scale(g))
+    let y: V2 = q[3].sub(q[0]).add(q[3].scale(e))
+    let n: u64 = if k < 0.7 { 3 } else { 2 }
+    for j in 0..o.h.to_u64() { for i in 0..o.w.to_u64() {
+        let s: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for b in 0..n { for a in 0..n {
+            let (u, v): (f32, f32) = ((i.to_f32() + (a.to_f32() + 0.5) / n.to_f32()) / o.w.to_f32(), (j.to_f32() + (b.to_f32() + 0.5) / n.to_f32()) / o.h.to_f32())
+            let at: V2 = x.scale(u).add(y.scale(v)).add(q[0]).scale(1.0 / std.f32.max(g * u + e * v + 1.0, 1e-6))
+            let m: u64 = (std.f32.clamp(at.y, 0.0, h - 1.0).to_u64() * p.w.to_u64() + std.f32.clamp(at.x, 0.0, w - 1.0).to_u64()) * 4
+            for t in 0..4u64 { s[t] += p.px[m + t].to_f32() }
+        } }
+        for t in 0..4u64 { o.px.push((s[t] / (n * n).to_f32() + 0.5).to_u8()) }
+    } }
+    o
+}

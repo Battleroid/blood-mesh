@@ -1,0 +1,29 @@
+namespace mesh
+
+priv fn cut_card() -> Picture {
+    let p: Picture = Picture { name: "card", w: 40, h: 30 }
+    for y in 0..30u64 { for x in 0..40u64 { p.px.push((x * 6).to_u8()); p.px.push((y * 8).to_u8()); p.px.push(7); p.px.push(255) } }
+    p
+}
+test "the whole picture comes out as it was" {
+    let p: Picture = cut_card()
+    let q: Picture = straight(p, [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0), v2(0.0, 1.0)])
+    assert q.w == 40 && q.h == 30 && q.px == p.px
+}
+test "a slanted side comes out straight" {
+    let p: Picture = cut_card()
+    let q: Picture = straight(p, [v2(0.25, 0.2), v2(0.75, 0.4), v2(0.75, 0.6), v2(0.25, 0.8)])
+    assert q.w > 15 && q.h > 15
+    // Left edge at a quarter, right edge at three quarters of the width.
+    let row: u64 = (q.h / 2).to_u64() * q.w.to_u64()
+    assert std.f32.abs(q.px[row * 4].to_f32() - 60.0) < 8.0
+    assert std.f32.abs(q.px[(row + q.w.to_u64() - 1) * 4].to_f32() - 174.0) < 8.0
+    // The upper corners.
+    assert std.f32.abs(q.px[1].to_f32() - 48.0) < 10.0 && std.f32.abs(q.px[(q.w.to_u64() - 1) * 4 + 1].to_f32() - 96.0) < 10.0
+}
+test "crossed or empty corners give nothing" {
+    let p: Picture = cut_card()
+    assert straight(p, [v2(0.0, 0.0), v2(1.0, 1.0), v2(1.0, 0.0), v2(0.0, 1.0)]).w == 0
+    assert straight(p, [v2(0.5, 0.5), v2(0.5, 0.5), v2(0.5, 0.5), v2(0.5, 0.5)]).w == 0
+    assert straight(Picture {}, [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0), v2(0.0, 1.0)]).w == 0
+}

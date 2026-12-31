@@ -748,8 +748,9 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         if a.u.heading("Picture") {
             let id: u32 = l.picture
             if a.picture_choice("Picture", mut id, FOR_PICTURE) { l.picture = id; c = c.or(DONE) }
+            if a.u.button("Cut out…", icon: ICON_RECTANGLE, tip: "Cut one side out of the photo") { a.start_cut(l.picture) }
             let k: u64 = l.place.mode.to_u64()
-            if a.u.choice("Lies", place_names(), mut k) { l.place.mode = k.to_u8(); if k >= 2 { l.place.size = 1.0 } else if l.place.size == 1.0 { let (lo, hi): (V3, V3) = a.bounds(false); l.place.size = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 0.01) }; if k == 4 { wants = 1 }; c = c.or(DONE) }
+            if a.u.choice("Placement", place_names(), mut k) { l.place.mode = k.to_u8(); if k >= 2 { l.place.size = 1.0 } else if l.place.size == 1.0 { let (lo, hi): (V3, V3) = a.bounds(false); l.place.size = std.f32.max(std.f32.max(hi.x - lo.x, hi.y - lo.y), 0.01) }; if k == 4 { wants = 1 }; c = c.or(DONE) }
             if l.place.mode == 4 { if a.u.button("Use this view", icon: ICON_CAMERA) { wants = 1; c = c.or(DONE) } }
             if l.place.mode == 1 { let x: u64 = l.place.axis.to_u64(); if a.u.segments("Along", ["X", "Y", "Z"], mut x) { l.place.axis = x.to_u8(); c = c.or(DONE) } }
             c = c.or(a.u.slider("Scale", mut l.place.size, lo: 0.02, hi: if l.place.mode < 2 { 16.0 } else { 4.0 }, reset: 1.0, curve: 3.0, unit: if l.place.mode < 2 { " m" } else { "" }))

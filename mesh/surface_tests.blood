@@ -140,6 +140,8 @@ test "a changed rectangle gives the same as doing everything" {
     t.layers[3] = s.layers[3].clone()
     t.touch_all()
     assert t.work(std.u32.MAX)
+    t.round_off()
+    s.round_off()
     assert surf_t_same(s, t)
     // And in another order, in small steps, after forgetting.
     s.near = v2(60.0, 60.0)
