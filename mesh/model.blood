@@ -1,0 +1,134 @@
+namespace mesh
+// The shape: objects made of flat faces with any number of corners. 1 unit is 1 meter, y is up, corners run counterclockwise seen from outside.
+
+@derive(Copy) pub struct Corner { pub v: u32, pub uv: V2 = V2 {} }
+/// `mapped`: its corners have places on the texture. `island`: faces with the same number are joined there.
+pub struct Face { pub c: Vec<Corner>, pub sel: bool = false, pub mapped: bool = false, pub island: u32 = 0 }
+@derive(Copy) pub struct Vert { pub p: V3, pub sel: bool = false }
+/// `marks`: selected edges, `cuts`: edges the texture is cut along, both as `edge_key`.
+/// `smooth`: degrees up to which neighboring faces share their shading. 0 is flat.
+/// `mirror`: 0 none, 1 x, 2 y, 3 z. The other half is only made when the shape is drawn or saved.
+pub struct Obj {
+    pub id: u32
+    pub name: str
+    pub v: Vec<Vert> = []
+    pub f: Vec<Face> = []
+    pub marks: Vec<u64> = []
+    pub cuts: Vec<u64> = []
+    pub hidden: bool = false
+    pub locked: bool = false
+    pub sel: bool = false
+    pub smooth: f32 = 0.0
+    pub mirror: u8 = 0
+    pub pivot: V3 = V3 {}
+}
+pub struct Model { pub objs: Vec<Obj> = [], pub next: u32 = 1 }
+
+pub fn edge_key(a: u32, b: u32) -> u64 { if a < b { (a.to_u64() << 32) | b.to_u64() } else { (b.to_u64() << 32) | a.to_u64() } }
+pub fn edge_ends(k: u64) -> (u32, u32) { ((k >> 32).to_u32(), (k & 0xffffffff).to_u32()) }
+
+pub fn Obj.pos(o: Obj, i: u32) -> V3 { o.v[i.to_u64()].p }
+/// The face's direction, with twice its area as the length.
+pub fn Obj.area2(o: Obj, f: u64) -> V3 {
+    let n: V3 = V3 {}
+    let k: u64 = o.f[f].c.len()
+    for i in 0..k { n = n.add(o.pos(o.f[f].c[i].v).cross(o.pos(o.f[f].c[(i + 1) % k].v))) }
+    n
+}
+pub fn Obj.normal(o: Obj, f: u64) -> V3 { o.area2(f).unit() }
+pub fn Obj.middle(o: Obj, f: u64) -> V3 {
+    let s: V3 = V3 {}
+    for c in o.f[f].c { s = s.add(o.pos(c.v)) }
+    s.scale(1.0 / std.num.max(o.f[f].c.len(), 1).to_f32())
+}
+/// Low and high corner of the box around it.
+pub fn Obj.bounds(o: Obj) -> (V3, V3) {
+    let lo: V3 = v3(1e30, 1e30, 1e30)
+    let hi: V3 = v3(-1e30, -1e30, -1e30)
+    for v in o.v { lo = lo.min(v.p); hi = hi.max(v.p) }
+    if o.v.len() == 0 { (V3 {}, V3 {}) } else { (lo, hi) }
+}
+
+/// One edge and the faces on it. `f0`, `f1`: face and the place in it of the corner the edge starts at. `n`: how many faces, 1 is an open border.
+@derive(Copy) pub struct Edge { pub a: u32, pub b: u32, pub f0: u32 = 0, pub c0: u32 = 0, pub f1: u32 = 0, pub c1: u32 = 0, pub n: u32 = 0 }
+/// Every edge once, and where to find it: `of[first[f] + c]` is the edge from corner `c` of face `f`.
+pub struct Topo { pub e: Vec<Edge> = [], pub of: Vec<u32> = [], pub first: Vec<u32> = [] }
+pub fn Topo.make(o: Obj) -> Topo {
+    let t: Topo = Topo {}
+    let seen: Map<u64, u32> = Map.new()
+    for f in 0..o.f.len() {
+        t.first.push(t.of.len().to_u32())
+        let k: u64 = o.f[f].c.len()
+        for c in 0..k {
+            let a: u32 = o.f[f].c[c].v
+            let b: u32 = o.f[f].c[(c + 1) % k].v
+            let key: u64 = edge_key(a, b)
+            let at: u32 = 0
+            if seen.lookup(key) is .Some(i) {
+                at = i
+                let e: Edge = t.e[i.to_u64()]
+                if e.n == 1 { e.f1 = f.to_u32(); e.c1 = c.to_u32() }
+                e.n += 1
+                t.e[i.to_u64()] = e
+            } else {
+                at = t.e.len().to_u32()
+                seen.insert(key, at)
+                t.e.push(Edge { a, b, f0: f.to_u32(), c0: c.to_u32(), n: 1 })
+            }
+            t.of.push(at)
+        }
+    }
+    t
+}
+pub fn Topo.edge(t: Topo, f: u64, c: u64) -> u64 { t.of[t.first[f].to_u64() + c].to_u64() }
+
+/// Splits a face into triangles, as corner numbers in threes. Handles hollow outlines.
+pub fn Obj.triangles(o: Obj, f: u64, mut out: Vec<u32>) {
+    let k: u64 = o.f[f].c.len()
+    if k < 3 { return }
+    if k == 3 { out.push(0); out.push(1); out.push(2); return }
+    let n: V3 = o.normal(f)
+    let x: V3 = n.side()
+    let y: V3 = n.cross(x)
+    let p: Vec<V2> = []
+    let left: Vec<u32> = []
+    for i in 0..k { let q: V3 = o.pos(o.f[f].c[i].v); p.push(v2(q.dot(x), q.dot(y))); left.push(i.to_u32()) }
+    if k == 4 {
+        // The shorter way across, unless it leaves the face.
+        let a: V2 = p[0]
+        let b: V2 = p[1]
+        let c: V2 = p[2]
+        let d: V2 = p[3]
+        let ac: bool = c.sub(a).cross(b.sub(a)) * c.sub(a).cross(d.sub(a)) < 0.0
+        let bd: bool = d.sub(b).cross(a.sub(b)) * d.sub(b).cross(c.sub(b)) < 0.0
+        if ac && (!bd || c.sub(a).len() <= d.sub(b).len() + 1e-6) { for i in [0u32, 1, 2, 0, 2, 3] { out.push(i) } }
+        else { for i in [0u32, 1, 3, 1, 2, 3] { out.push(i) } }
+        return
+    }
+    let stuck: u64 = 0
+    let i: u64 = 0
+    while left.len() > 3 {
+        let m: u64 = left.len()
+        let ia: u32 = left[(i + m - 1) % m]
+        let ib: u32 = left[i % m]
+        let ic: u32 = left[(i + 1) % m]
+        let a: V2 = p[ia.to_u64()]
+        let b: V2 = p[ib.to_u64()]
+        let c: V2 = p[ic.to_u64()]
+        let ear: bool = b.sub(a).cross(c.sub(b)) > 1e-12
+        if ear {
+            for j in left {
+                if j == ia || j == ib || j == ic { continue }
+                let q: V2 = p[j.to_u64()]
+                if b.sub(a).cross(q.sub(a)) >= 0.0 && c.sub(b).cross(q.sub(b)) >= 0.0 && a.sub(c).cross(q.sub(c)) >= 0.0 { ear = false; break }
+            }
+        }
+        if ear || stuck > m {
+            out.push(ia); out.push(ib); out.push(ic)
+            let _ = try left.remove(i % m)
+            stuck = 0
+            i = (i % m) + left.len() - 1
+        } else { i += 1; stuck += 1 }
+    }
+    out.push(left[0]); out.push(left[1]); out.push(left[2])
+}

@@ -1,0 +1,58 @@
+namespace mesh
+// What the surface is made of: a stack of layers, each with a value and a coverage for every map.
+
+// The maps. A plane holds `PARTS[map]` bytes for each dot, the last of them how much it covers.
+pub const COLOR: u64 = 0
+pub const ROUGH: u64 = 1
+pub const METAL: u64 = 2
+pub const SPEC: u64 = 3
+pub const BUMP: u64 = 4
+pub const NORMAL: u64 = 5
+pub const GLOW: u64 = 6
+pub const SHADE: u64 = 7
+pub const CLEAR: u64 = 8
+pub const MAPS: u64 = 9
+pub const PARTS: [u64; 9] = [4, 2, 2, 2, 2, 3, 4, 2, 2]
+
+/// What a brush or a fill puts down. `on`: one bit for each map it touches. `bump`: 128 is level. `nx`, `ny`: 128 is straight up, y up.
+/// `shade`: ambient light let through. `clear`: 255 is solid.
+@derive(Copy) pub struct Stuff {
+    pub on: u32 = 1
+    pub color: [u8; 3] = [200, 200, 200]
+    pub rough: u8 = 180
+    pub metal: u8 = 0
+    pub spec: u8 = 255
+    pub bump: u8 = 128
+    pub nx: u8 = 128
+    pub ny: u8 = 128
+    pub glow: [u8; 3] = [0, 0, 0]
+    pub shade: u8 = 255
+    pub clear: u8 = 255
+}
+
+/// A picture, four bytes a dot, straight alpha, sRGB.
+pub struct Picture { pub id: u32 = 0, pub name: str = "", pub w: u32 = 0, pub h: u32 = 0, pub px: Vec<u8> = [] }
+pub struct Palette { pub name: str, pub c: Vec<[u8; 3]> }
+
+/// The pixelizer. Everything at its default leaves the picture as it is.
+/// `size`: dots along the longer side, 0 keeps the picture's own. `palette`: 0 none, otherwise 1 + its place in the list.
+/// `colors`: 2 to 256 picks that many from the picture itself, 0 off (used when `palette` is 0).
+/// `dither`: 0 none, 1 Bayer 2, 2 Bayer 4, 3 Bayer 8, 4 lines, 5 checks, 6 noise, 7 spread (error diffusion). The rest: -1 to 1 around 0, `hue` in turns.
+@derive(Copy) pub struct Tune {
+    pub size: u32 = 0
+    pub palette: u32 = 0
+    pub colors: u32 = 0
+    pub strength: f32 = 1.0
+    pub dither: u8 = 0
+    pub spread: f32 = 0.5
+    pub exposure: f32 = 0.0
+    pub bright: f32 = 0.0
+    pub contrast: f32 = 0.0
+    pub saturation: f32 = 0.0
+    pub hue: f32 = 0.0
+    pub tint: [u8; 3] = [255, 160, 80]
+    pub tinted: f32 = 0.0
+    pub blur: f32 = 0.0
+    pub sharp: f32 = 0.0
+    pub seamless: bool = false
+}
