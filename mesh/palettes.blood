@@ -1,6 +1,6 @@
 namespace mesh
-// The built-in palettes, and reading and writing palette files.
-// Every palette is a set of ramps from dark to light. A ramp turns its hue as it goes: shadows lean to blue violet, lights to warm yellow.
+// The built-in palettes, and reading and writing palette files. The list: the first 46 here, then PAL_MACHINES, then PAL_OURS.
+// Except for the machines, every palette is a set of ramps from dark to light. A ramp turns its hue as it goes: shadows lean to blue violet, lights to warm yellow.
 
 /// Places in the list. The first has every color with 5 bits each of red, green and blue, too many to list, so its `c` is empty.
 pub const PAL_15BIT: u64 = 0
@@ -14,6 +14,17 @@ priv const PAL_NAMES: [str; 46] = [
     "Skin", "Bone", "Stone", "Slate and moss", "Old wood", "Gunmetal", "Brass and copper",
     "Pastel", "Candy shop", "Toy box", "Neon arcade", "Food court", "Midnight", "Moonlit sea",
     "Sepia", "Gray", "Blue ink", "Night vision", "Amber screen", "Blood",
+]
+priv const PAL_GROUPS: [str; 12] = ["Everyday", "Few colors", "One hue", "Horror", "Outdoors", "Places", "Industry", "Space", "Materials", "Bright", "Moods", "Old machines"]
+priv const PAL_NAME_GROUPS: [u8; 46] = [
+    0, 0, 0, 0, 0,
+    3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4,
+    6, 6, 6, 6, 6,
+    7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8,
+    9, 9, 9, 9, 5, 10, 10,
+    2, 2, 2, 2, 2, 2,
 ]
 
 /// `h`: hue in degrees as OKLCH counts them (30 red, 55 orange, 100 yellow, 145 green, 195 teal, 260 blue, 300 violet, 350 pink).
@@ -108,13 +119,28 @@ priv fn PalRamp.color(r: PalRamp, i: u32) -> [u8; 3] {
     pix_bytes(v3(pix_gam(q.x), pix_gam(q.y), pix_gam(q.z)))
 }
 
-pub fn palette_count() -> u64 { PAL_NAMES.len() }
-pub fn palette_name(i: u64) -> str { if i < PAL_NAMES.len() { PAL_NAMES[i].clone() } else { "" } }
+// Where the machines end and our later ones begin.
+priv fn pal_ours_at() -> u64 { PAL_NAMES.len() + PAL_MACHINES.len() }
+pub fn palette_count() -> u64 { pal_ours_at() + PAL_OURS.len() }
+pub fn palette_name(i: u64) -> str {
+    if i < PAL_NAMES.len() { return PAL_NAMES[i].clone() }
+    if i < pal_ours_at() { return PAL_MACHINES[i - PAL_NAMES.len()].clone() }
+    if i < palette_count() { PAL_OURS[i - pal_ours_at()].0.clone() } else { "" }
+}
+/// The groups, in the order to show them.
+pub fn palette_groups() -> Vec<str> { let o: Vec<str> = []; for g in PAL_GROUPS { o.push(g.clone()) }; o }
+/// A palette's place in `palette_groups`. Past the end it is 0.
+pub fn palette_group(i: u64) -> u64 {
+    if i < PAL_NAMES.len() { return PAL_NAME_GROUPS[i].to_u64() }
+    if i < pal_ours_at() { return PAL_GROUPS.len() - 1 }
+    if i < palette_count() { PAL_OURS[i - pal_ours_at()].1.to_u64() } else { 0 }
+}
 /// Works the colors out, so keep the result. Past the end it is empty.
 pub fn palette_at(i: u64) -> Palette {
     let p: Palette = Palette { name: palette_name(i), c: [] }
     if i == PAL_WEB { for k in 0..216u64 { p.c.push([(k / 36 * 51).to_u8(), (k / 6 % 6 * 51).to_u8(), (k % 6 * 51).to_u8()]) } }
-    for r in pal_ramps(i) { for k in 0..r.n { p.c.push(r.color(k)) } }
+    if i >= PAL_NAMES.len() && i < pal_ours_at() { for c in pal_machine(i - PAL_NAMES.len()) { if !p.c.contains(c) { p.c.push(c) } } }
+    for r in (if i < pal_ours_at() { pal_ramps(i) } else { pal_our_ramps(i - pal_ours_at()) }) { for k in 0..r.n { p.c.push(r.color(k)) } }
     p
 }
 pub fn palettes() -> Vec<Palette> { let o: Vec<Palette> = []; for i in 0..palette_count() { o.push(palette_at(i)) }; o }
