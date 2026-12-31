@@ -1,0 +1,361 @@
+namespace mesh
+// Shapes ready to be drawn or saved, and writing them as GLB.
+
+/// The finished maps, `side` x `side`, four bytes a dot. `orm`: red ambient light, green roughness, blue metal. `spec`: alpha is specular strength (rgb 255).
+/// `normal`: y up. `color` and `glow` are sRGB.
+pub struct Baked { pub side: u32, pub color: Vec<u8>, pub normal: Vec<u8>, pub orm: Vec<u8>, pub spec: Vec<u8>, pub glow: Vec<u8> }
+/// One object ready to be drawn or saved: flat arrays, three floats a point (`tan` four, `uv` two). Positions are relative to `pivot`.
+pub struct Part { pub name: str, pub pivot: V3, pub pos: Vec<f32>, pub nor: Vec<f32>, pub tan: Vec<f32>, pub uv: Vec<f32>, pub idx: Vec<u32> }
+/// `alpha`: 0 solid, 1 cut-out, 2 see-through. `smooth`: linear texture filter, otherwise nearest.
+pub struct SaveAs {
+    pub name: str = "model"
+    pub alpha: u8 = 0
+    pub two_sided: bool = false
+    pub smooth: bool = false
+    pub glow: f32 = 1.0
+    pub scale: f32 = 1.0
+    pub material: str = "Material"
+}
+pub struct Glb {}
+
+priv const GLTF_NONE: u32 = 0xffffffff
+
+priv fn gltf_flip(a: V3, k: u64) -> V3 { a.with(k, -a.at(k)) }
+/// The angle at `a` between the ways to `b` and `c`, up to a full turn when `n` says it is a hollow corner.
+priv fn gltf_angle(a: V3, b: V3, c: V3, n: V3) -> f32 {
+    let x: V3 = b.sub(a)
+    let y: V3 = c.sub(a)
+    let t: f32 = std.f32.atan2(n.dot(x.cross(y)), x.dot(y))
+    if t < 0.0 { t + std.f32.TAU } else { t }
+}
+priv fn gltf_put3(mut to: Vec<f32>, a: V3) { for k in 0..3u64 { let x: f32 = a.at(k); to.push(if std.f32.is_finite(x) { x + 0.0 } else { 0.0 }) } }
+
+/// The object as triangles. Points are split where the texture place or the shading differs. The mirrored half is made here.
+pub fn Obj.part(o: Obj) -> Part {
+    let p: Part = Part { name: o.name.clone(), pivot: o.pivot, pos: [], nor: [], tan: [], uv: [], idx: [] }
+    let axis: u64 = if o.mirror >= 1 && o.mirror <= 3 { o.mirror.to_u64() - 1 } else { 3 }
+    // Every corner, chained by the point it sits on.
+    let dir: Vec<V3> = Vec.with_capacity(o.f.len())
+    let head: Vec<u32> = Vec.filled(o.v.len(), GLTF_NONE)
+    let next: Vec<u32> = []
+    let of: Vec<u32> = []
+    let turn: Vec<f32> = []
+    for f in 0..o.f.len() {
+        let n: V3 = o.normal(f)
+        dir.push(n)
+        let k: u64 = o.f[f].c.len()
+        for c in 0..k {
+            let v: u64 = o.f[f].c[c].v.to_u64()
+            turn.push(gltf_angle(o.v[v].p, o.pos(o.f[f].c[(c + 1) % k].v), o.pos(o.f[f].c[(c + k - 1) % k].v), n))
+            of.push(f.to_u32())
+            next.push(head[v])
+            head[v] = (next.len() - 1).to_u32()
+        }
+    }
+    let lim: f32 = std.f32.cos(std.f32.clamp(o.smooth, 0.0, 180.0) * std.f32.PI / 180.0) - 1e-4
+    // Finished points, chained the same way, and the texture's direction added up at each.
+    let made: Vec<u32> = Vec.filled(o.v.len(), GLTF_NONE)
+    let also: Vec<u32> = []
+    let side: Vec<V3> = []
+    let hand: Vec<f32> = []
+    let tri: Vec<u32> = []
+    let shade: Vec<V3> = []
+    for f in 0..o.f.len() {
+        let me: V3 = dir[f]
+        let real: bool = me.dot(me) > 0.5
+        shade.clear()
+        for c in o.f[f].c {
+            let s: V3 = me
+            if o.smooth > 0.0 || !real {
+                s = V3 {}
+                let seam: bool = axis < 3 && std.f32.abs(o.pos(c.v).at(axis)) < 1e-5
+                let i: u32 = head[c.v.to_u64()]
+                while i != GLTF_NONE {
+                    let n: V3 = dir[of[i.to_u64()].to_u64()]
+                    let w: f32 = turn[i.to_u64()]
+                    if !real || n.dot(me) >= lim { s = s.along(n, w) }
+                    if seam { let m: V3 = gltf_flip(n, axis); if !real || m.dot(me) >= lim { s = s.along(m, w) } }
+                    i = next[i.to_u64()]
+                }
+                s = s.unit()
+                if !(s.dot(s) > 0.5) { s = if real { me } else { v3(0.0, 1.0, 0.0) } }
+            }
+            shade.push(s)
+        }
+        tri.clear()
+        o.triangles(f, mut tri)
+        for t in 0..tri.len() / 3 {
+            let c: [Corner; 3] = [o.f[f].c[tri[t * 3].to_u64()], o.f[f].c[tri[t * 3 + 1].to_u64()], o.f[f].c[tri[t * 3 + 2].to_u64()]]
+            let a: V3 = o.pos(c[0].v)
+            let e1: V3 = o.pos(c[1].v).sub(a)
+            let e2: V3 = o.pos(c[2].v).sub(a)
+            let d1: V2 = c[1].uv.sub(c[0].uv)
+            let d2: V2 = c[2].uv.sub(c[0].uv)
+            // Which way u grows. v grows down the picture, so seen from outside a picture that isn't flipped turns clockwise.
+            let det: f32 = d1.cross(d2)
+            let w: f32 = if det > 0.0 { -1.0 } else { 1.0 }
+            let u: V3 = if det == 0.0 { V3 {} } else { e1.scale(d2.y).along(e2, -d1.y).unit().scale(-w) }
+            for k in 0..3u64 {
+                let v: u64 = c[k].v.to_u64()
+                let n: V3 = shade[tri[t * 3 + k].to_u64()]
+                let at: u32 = made[v]
+                while at != GLTF_NONE {
+                    let i: u64 = at.to_u64()
+                    if p.uv[i * 2] == c[k].uv.x && p.uv[i * 2 + 1] == c[k].uv.y && hand[i] == w && v3(p.nor[i * 3], p.nor[i * 3 + 1], p.nor[i * 3 + 2]).dist(n) < 1e-4 { break }
+                    at = also[i]
+                }
+                if at == GLTF_NONE {
+                    at = also.len().to_u32()
+                    also.push(made[v])
+                    made[v] = at
+                    gltf_put3(mut p.pos, o.v[v].p.sub(o.pivot))
+                    gltf_put3(mut p.nor, n)
+                    p.uv.push(if std.f32.is_finite(c[k].uv.x) { c[k].uv.x } else { 0.0 })
+                    p.uv.push(if std.f32.is_finite(c[k].uv.y) { c[k].uv.y } else { 0.0 })
+                    hand.push(w)
+                    side.push(V3 {})
+                }
+                let b: V3 = o.pos(c[(k + 1) % 3].v)
+                let g: V3 = o.pos(c[(k + 2) % 3].v)
+                side[at.to_u64()] = side[at.to_u64()].along(u.along(n, -n.dot(u)).unit(), std.f32.abs(gltf_angle(o.v[v].p, b, g, me)))
+                p.idx.push(at)
+            }
+        }
+    }
+    for i in 0..side.len() {
+        let n: V3 = v3(p.nor[i * 3], p.nor[i * 3 + 1], p.nor[i * 3 + 2])
+        let t: V3 = side[i].along(n, -n.dot(side[i])).unit()
+        if !(t.dot(t) > 0.5) { t = n.side() }
+        gltf_put3(mut p.tan, t)
+        p.tan.push(hand[i])
+    }
+    if axis < 3 {
+        let n: u64 = side.len()
+        for i in 0..n {
+            let a: V3 = v3(p.pos[i * 3], p.pos[i * 3 + 1], p.pos[i * 3 + 2]).add(o.pivot)
+            gltf_put3(mut p.pos, gltf_flip(a, axis).sub(o.pivot))
+            gltf_put3(mut p.nor, gltf_flip(v3(p.nor[i * 3], p.nor[i * 3 + 1], p.nor[i * 3 + 2]), axis))
+            gltf_put3(mut p.tan, gltf_flip(v3(p.tan[i * 4], p.tan[i * 4 + 1], p.tan[i * 4 + 2]), axis))
+            p.tan.push(-hand[i])
+            p.uv.push(p.uv[i * 2])
+            p.uv.push(p.uv[i * 2 + 1])
+        }
+        for t in 0..p.idx.len() / 3 { for k in [0u64, 2, 1] { p.idx.push(p.idx[t * 3 + k] + n.to_u32()) } }
+    }
+    p
+}
+/// Has triangles, and every array is as long as it should be.
+pub fn Part.whole(p: Part) -> bool {
+    let n: u64 = p.pos.len() / 3
+    if p.idx.len() == 0 || p.idx.len() % 3 != 0 || p.pos.len() != n * 3 || p.nor.len() != n * 3 || p.tan.len() != n * 4 || p.uv.len() != n * 2 { return false }
+    for i in p.idx { if i.to_u64() >= n { return false } }
+    true
+}
+
+/// Which maps say something. The rest is a number: `rough`, `metal` and `spec`, 0 to 255.
+priv struct GltfKeep { color: bool, normal: bool, orm: bool, shade: bool, spec: bool, glow: bool, rough: Option<u8>, metal: Option<u8>, strength: Option<u8> }
+/// The one value of a channel, if it is the same everywhere.
+priv fn gltf_one(px: [u8], c: u64) -> Option<u8> {
+    let v: u8 = px[c]
+    for i in 0..px.len() / 4 { if px[i * 4 + c] != v { return .None } }
+    .Some(v)
+}
+priv fn gltf_is(px: [u8], c: u64, lo: u8, hi: u8) -> bool {
+    for i in 0..px.len() / 4 { let v: u8 = px[i * 4 + c]; if v < lo || v > hi { return false } }
+    true
+}
+priv fn gltf_keep(m: Baked, how: SaveAs) -> GltfKeep {
+    let size: u64 = m.side.to_u64() * m.side.to_u64() * 4
+    let k: GltfKeep = GltfKeep { color: false, normal: false, orm: false, shade: false, spec: false, glow: false, rough: .None, metal: .None, strength: .None }
+    if size == 0 { return k }
+    if m.color.len() == size { k.color = !(gltf_is(m.color, 0, 255, 255) && gltf_is(m.color, 1, 255, 255) && gltf_is(m.color, 2, 255, 255) && (how.alpha == 0 || gltf_is(m.color, 3, 255, 255))) }
+    if m.normal.len() == size { k.normal = !(gltf_is(m.normal, 0, 127, 128) && gltf_is(m.normal, 1, 127, 128) && gltf_is(m.normal, 2, 254, 255)) }
+    if m.orm.len() == size {
+        k.shade = !gltf_is(m.orm, 0, 255, 255)
+        k.rough = gltf_one(m.orm, 1)
+        k.metal = gltf_one(m.orm, 2)
+        k.orm = k.shade || k.rough.is_none() || k.metal.is_none()
+    }
+    if m.spec.len() == size { k.strength = gltf_one(m.spec, 3); k.spec = k.strength.is_none() }
+    if m.glow.len() == size && how.glow > 0.0 { k.glow = !(gltf_is(m.glow, 0, 0, 0) && gltf_is(m.glow, 1, 0, 0) && gltf_is(m.glow, 2, 0, 0)) }
+    k
+}
+/// Copies four-byte dots, taking red, green, blue and alpha from the places in `from`. 4 is always 255.
+priv fn gltf_mix(px: [u8], from: [u64; 4]) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(px.len())
+    for i in 0..px.len() / 4 { for k in from { o.push(if k < 4 { px[i * 4 + k] } else { 255 }) } }
+    o
+}
+/// Empty if the picture can't be written.
+priv fn gltf_png(side: u32, move px: Vec<u8>) -> Vec<u8> { image.png_encode(image.Image { w: side, h: side, pixels: move px }) ?? [] }
+priv fn gltf_float(mut j: str, x: f32) { std.text.push_f32_shortest(mut j, if std.f32.is_finite(x) { x + 0.0 } else { 0.0 }) }
+priv fn gltf_floats3(mut j: str, a: V3) { j.push("["); gltf_float(mut j, a.x); j.push(","); gltf_float(mut j, a.y); j.push(","); gltf_float(mut j, a.z); j.push("]") }
+priv fn gltf_text(s: str) -> str { std.json.encode(s) }
+
+/// The file as it is put together: the bytes, and the lists that describe them.
+priv struct GltfOut { bin: Vec<u8> = [], views: str = "", nv: u64 = 0, accs: str = "", na: u64 = 0, images: str = "", texs: str = "", ni: u64 = 0 }
+/// Closes off the bytes added since `from` as one view.
+priv fn GltfOut.view(mut g: GltfOut, from: u64, target: u64) -> u64 {
+    let n: u64 = g.bin.len() - from
+    while g.bin.len() % 4 != 0 { g.bin.push(0) }
+    if g.nv > 0 { g.views.push(",") }
+    g.views.push("{\"buffer\":0,\"byteOffset\":$from,\"byteLength\":$n")
+    if target > 0 { g.views.push(",\"target\":$target") }
+    g.views.push("}")
+    g.nv += 1
+    g.nv - 1
+}
+priv fn GltfOut.list(mut g: GltfOut, view: u64, kind: u64, n: u64, shape: str, more: str) -> u64 {
+    if g.na > 0 { g.accs.push(",") }
+    g.accs.push("{\"bufferView\":$view,\"componentType\":$kind,\"count\":$n,\"type\":\"$shape\"$more}")
+    g.na += 1
+    g.na - 1
+}
+priv fn GltfOut.floats(mut g: GltfOut, xs: [f32], wide: u64, shape: str, more: str) -> u64 {
+    let from: u64 = g.bin.len()
+    g.bin.reserve(xs.len() * 4)
+    for x in xs { g.bin.push_u32_le(x.to_bits()) }
+    let v: u64 = g.view(from, 34962)
+    g.list(v, 5126, xs.len() / wide, shape, more)
+}
+priv fn GltfOut.picture(mut g: GltfOut, name: str, png: [u8]) -> u64 {
+    let from: u64 = g.bin.len()
+    g.bin.push_bytes(png)
+    let v: u64 = g.view(from, 0)
+    if g.ni > 0 { g.images.push(","); g.texs.push(",") }
+    g.images.push("{\"name\":${gltf_text(name)},\"mimeType\":\"image/png\",\"bufferView\":$v}")
+    g.texs.push("{\"sampler\":0,\"source\":${g.ni}}")
+    g.ni += 1
+    g.ni - 1
+}
+
+/// One material for all parts, one node a part, the maps inside as PNG. Maps that say nothing are left out.
+pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
+    let g: GltfOut = GltfOut {}
+    let nodes: str = ""
+    let meshes: str = ""
+    let kids: str = ""
+    let n: u64 = 0
+    for p in parts {
+        if !p.whole() { continue }
+        let count: u64 = p.pos.len() / 3
+        let lo: V3 = v3(std.f32.MAX, std.f32.MAX, std.f32.MAX)
+        let hi: V3 = lo.scale(-1.0)
+        let pos: Vec<f32> = Vec.with_capacity(p.pos.len())
+        for i in 0..count {
+            let a: V3 = v3(p.pos[i * 3], p.pos[i * 3 + 1], p.pos[i * 3 + 2]).scale(how.scale)
+            gltf_put3(mut pos, a)
+            lo = lo.min(a)
+            hi = hi.max(a)
+        }
+        let more: str = ",\"min\":"
+        gltf_floats3(mut more, lo)
+        more.push(",\"max\":")
+        gltf_floats3(mut more, hi)
+        let ap: u64 = g.floats(pos, 3, "VEC3", more)
+        let an: u64 = g.floats(p.nor, 3, "VEC3", "")
+        let at: u64 = g.floats(p.tan, 4, "VEC4", "")
+        let au: u64 = g.floats(p.uv, 2, "VEC2", "")
+        let from: u64 = g.bin.len()
+        let small: bool = count <= 65535
+        for i in p.idx { if small { g.bin.push_u16_le(i.to_u16()) } else { g.bin.push_u32_le(i) } }
+        let view: u64 = g.view(from, 34963)
+        let ai: u64 = g.list(view, if small { 5123 } else { 5125 }, p.idx.len(), "SCALAR", "")
+        if n > 0 { nodes.push(","); meshes.push(","); kids.push(",") }
+        let name: str = gltf_text(if p.name.is_empty() { "Object" } else { p.name })
+        nodes.push("{\"name\":$name,\"mesh\":$n,\"translation\":")
+        gltf_floats3(mut nodes, p.pivot.scale(how.scale))
+        nodes.push("}")
+        meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TANGENT\":$at,\"TEXCOORD_0\":$au},\"indices\":$ai,\"material\":0,\"mode\":4}]}")
+        std.text.push_u64(mut kids, n)
+        n += 1
+    }
+    let j: str = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"blood-mesh\"},\"scene\":0,\"scenes\":[{\"name\":${gltf_text(how.name)}"
+    if n > 0 {
+        let (mat, used): (str, str) = gltf_material(mut g, maps, how)
+        j.push(",\"nodes\":[$kids]}],\"nodes\":[$nodes],\"meshes\":[$meshes],\"materials\":[$mat]")
+        if g.ni > 0 {
+            j.push(",\"textures\":[${g.texs}],\"images\":[${g.images}],\"samplers\":[{")
+            j.push(if how.smooth { "\"magFilter\":9729,\"minFilter\":9987" } else { "\"magFilter\":9728,\"minFilter\":9728" })
+            j.push(",\"wrapS\":10497,\"wrapT\":10497}]")
+        }
+        if !used.is_empty() { j.push(",\"extensionsUsed\":[$used]") }
+        j.push(",\"accessors\":[${g.accs}],\"bufferViews\":[${g.views}],\"buffers\":[{\"byteLength\":${g.bin.len()}}]}")
+    } else { j.push("}]}") }
+    while j.len() % 4 != 0 { j.push(" ") }
+    let o: Vec<u8> = Vec.with_capacity(j.len() + g.bin.len() + 28)
+    o.push_u32_le(0x46546c67)
+    o.push_u32_le(2)
+    o.push_u32_le((20 + j.len() + if n > 0 { g.bin.len() + 8 } else { 0 }).to_u32())
+    o.push_u32_le(j.len().to_u32())
+    o.push_u32_le(0x4e4f534a)
+    o.push_bytes(std.bytes.of_str(j))
+    if n > 0 {
+        o.push_u32_le(g.bin.len().to_u32())
+        o.push_u32_le(0x004e4942)
+        o.push_bytes(g.bin)
+    }
+    o
+}
+/// The material, and the names of the extensions it uses.
+priv fn gltf_material(mut g: GltfOut, m: Baked, how: SaveAs) -> (str, str) {
+    let k: GltfKeep = gltf_keep(m, how)
+    let j: str = "{\"name\":${gltf_text(how.material)},\"pbrMetallicRoughness\":{"
+    if k.color {
+        let png: Vec<u8> = gltf_png(m.side, gltf_mix(m.color, [0, 1, 2, if how.alpha == 0 { 4 } else { 3 }]))
+        if png.len() > 0 { let t: u64 = g.picture("${how.name}_color", png); j.push("\"baseColorTexture\":{\"index\":$t},") }
+    }
+    let after: str = ""
+    let png: Vec<u8> = if k.orm { gltf_png(m.side, gltf_mix(m.orm, [0, 1, 2, 4])) } else { [] }
+    if png.len() > 0 {
+        let t: u64 = g.picture("${how.name}_orm", png)
+        j.push("\"metallicRoughnessTexture\":{\"index\":$t},\"metallicFactor\":1,\"roughnessFactor\":1}")
+        if k.shade { after.push(",\"occlusionTexture\":{\"index\":$t}") }
+    } else {
+        j.push("\"metallicFactor\":")
+        gltf_float(mut j, (k.metal ?? 0).to_f32() / 255.0)
+        j.push(",\"roughnessFactor\":")
+        gltf_float(mut j, (k.rough ?? 255).to_f32() / 255.0)
+        j.push("}")
+    }
+    j.push(after)
+    if k.normal {
+        let png: Vec<u8> = gltf_png(m.side, gltf_mix(m.normal, [0, 1, 2, 4]))
+        if png.len() > 0 { let t: u64 = g.picture("${how.name}_normal", png); j.push(",\"normalTexture\":{\"index\":$t}") }
+    }
+    let used: str = ""
+    let ext: str = ""
+    if k.glow {
+        let png: Vec<u8> = gltf_png(m.side, gltf_mix(m.glow, [0, 1, 2, 4]))
+        if png.len() > 0 {
+            let t: u64 = g.picture("${how.name}_glow", png)
+            let s: f32 = std.f32.min(how.glow, 1.0)
+            j.push(",\"emissiveTexture\":{\"index\":$t},\"emissiveFactor\":")
+            gltf_floats3(mut j, v3(s, s, s))
+            if how.glow > 1.0 {
+                used.push("\"KHR_materials_emissive_strength\"")
+                ext.push("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":")
+                gltf_float(mut ext, how.glow)
+                ext.push("}")
+            }
+        }
+    }
+    let spec: str = ""
+    if k.spec {
+        let png: Vec<u8> = gltf_png(m.side, gltf_mix(m.spec, [4, 4, 4, 3]))
+        if png.len() > 0 { let t: u64 = g.picture("${how.name}_specular", png); spec.push("\"specularTexture\":{\"index\":$t}") }
+    } else if (k.strength ?? 255) != 255 {
+        spec.push("\"specularFactor\":")
+        gltf_float(mut spec, (k.strength ?? 255).to_f32() / 255.0)
+    }
+    if !spec.is_empty() {
+        if !used.is_empty() { used.push(","); ext.push(",") }
+        used.push("\"KHR_materials_specular\"")
+        ext.push("\"KHR_materials_specular\":{$spec}")
+    }
+    if !ext.is_empty() { j.push(",\"extensions\":{$ext}") }
+    if how.alpha == 1 { j.push(",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5") } else if how.alpha == 2 { j.push(",\"alphaMode\":\"BLEND\"") }
+    if how.two_sided { j.push(",\"doubleSided\":true") }
+    j.push("}")
+    (j, used)
+}
