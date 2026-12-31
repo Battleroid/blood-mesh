@@ -317,7 +317,7 @@ pub fn App.resize(mut a: App, side: u32) {
     a.settle()
     let old: Model = a.m.clone()
     a.flat.zoom *= a.s.side.to_f32() / side.to_f32()
-    let k: Kept = a.s.resize(side)
+    let k: Kept = a.s.resize(side, a.m)
     if a.auto_places && !a.painted() { let _ = a.m.unwrap(side, 2, true) }
     a.s.fit(a.m)
     a.dots = a.m.density(side)

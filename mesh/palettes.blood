@@ -143,6 +143,17 @@ pub fn palette_at(i: u64) -> Palette {
     for r in (if i < pal_ours_at() { pal_ramps(i) } else { pal_our_ramps(i - pal_ours_at()) }) { for k in 0..r.n { p.c.push(r.color(k)) } }
     p
 }
+/// Palettes of the project itself are numbered from here in `Tune.palette`, so that the built-in list can grow.
+pub const PAL_OWN: u32 = 100000
+/// The palette with a number as in `Tune.palette`. No colors if there is none.
+pub fn palette_of(k: u32, own: [Palette]) -> Palette {
+    if k == 0 { return Palette { name: "", c: [] } }
+    if k < PAL_OWN { return palette_at(k.to_u64() - 1) }
+    let i: u64 = (k - PAL_OWN).to_u64()
+    if i < own.len() { own[i].clone() } else { Palette { name: "", c: [] } }
+}
+/// A number from a file that was made when there were 46 built-in palettes and a project's own came right after them.
+pub fn pal_from_old(k: u32) -> u32 { if k > 46 && k < PAL_OWN { PAL_OWN + k - 47 } else { k } }
 pub fn palettes() -> Vec<Palette> { let o: Vec<Palette> = []; for i in 0..palette_count() { o.push(palette_at(i)) }; o }
 
 // Files.

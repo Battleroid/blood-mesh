@@ -21,7 +21,7 @@ priv fn pix_flat(w: u32, h: u32, c: [u8; 3]) -> Picture {
     p
 }
 priv fn pix_ink() -> Palette { Palette { name: "ink", c: [[0, 0, 0], [255, 255, 255]] } }
-priv fn pix_own() -> u32 { palette_count().to_u32() + 1 }
+priv fn pix_own() -> u32 { PAL_OWN }
 
 test "a plain tune changes nothing" {
     let t: Tune = Tune {}
@@ -62,7 +62,7 @@ test "every dot comes from the palette, whatever the dithering" {
     let p: Picture = pix_scene(48, 40, true)
     for palette in [3u32, 15] {
         let c: Vec<[u8; 3]> = palette_at(palette.to_u64() - 1).c
-        for dither in 0..=8u8 {
+        for dither in 0..=11u8 {
             let o: Picture = pixelize(p, Tune { palette, dither, spread: 1.0 }, [])
             for i in 0..o.px.len() / 4 { assert c.contains([o.px[i * 4], o.px[i * 4 + 1], o.px[i * 4 + 2]]) && (o.px[i * 4 + 3] == 0 || o.px[i * 4 + 3] == 255) }
         }
@@ -77,11 +77,11 @@ test "every dot comes from the palette, whatever the dithering" {
 test "gray in black and white keeps its brightness" {
     for g in [60u8, 128, 200] {
         let want: f32 = PIX_LIN[g.to_u64()]
-        for dither in [2u8, 3, 6, 7] {
+        for dither in [2u8, 3, 4, 6, 7, 8, 9, 10] {
             let o: Picture = pixelize(pix_flat(64, 64, [g, g, g]), Tune { palette: pix_own(), dither, spread: 1.0 }, [pix_ink()])
             let n: f32 = 0.0
             for i in 0..4096u64 { if o.px[i * 4] == 255 { n += 1.0 } }
-            assert std.f32.abs(n / 4096.0 - want) < (if dither == 2 { 0.04 } else { 0.02 })
+            assert std.f32.abs(n / 4096.0 - want) < (match dither { 2 | 9 => 0.04, 4 | 8 | 10 => 0.13, _ => 0.02 })
         }
     }
 }
@@ -176,4 +176,49 @@ test "odd pictures and settings never stop it" {
         let _ = pick_colors(p, r[19] % 300)
     }
     let _ = Tune {}.dot(Mapper {}, [1, 2, 3], 0, 0)
+}
+/// Four gray dots by four, a quarter of the way to white.
+priv fn pix_t_quarter(dither: u8, g: u8) -> Vec<bool> {
+    let o: Picture = pixelize(pix_flat(8, 8, [g, g, g]), Tune { palette: PAL_OWN, dither, spread: 1.0 }, [pix_ink()])
+    let v: Vec<bool> = []
+    for i in 0..64u64 { v.push(o.px[i * 4] == 255) }
+    v
+}
+test "lines run across, down and slanted, crosses are crosses" {
+    let (across, down, slant): (Vec<bool>, Vec<bool>, Vec<bool>) = (pix_t_quarter(4, 128), pix_t_quarter(8, 128), pix_t_quarter(10, 128))
+    let some: u64 = 0
+    for y in 0..7u64 { for x in 0..7u64 {
+        assert across[y * 8 + x] == across[y * 8 + x + 1] && down[y * 8 + x] == down[y * 8 + x + 8] && slant[y * 8 + x + 1] == slant[y * 8 + x + 8]
+        if slant[y * 8 + x] { some += 1 }
+    } }
+    assert some > 7 && some < 30
+    // The darkest gray that shows five dots of sixteen: a middle and its four neighbors.
+    for g in 60..200u8 {
+        let v: Vec<bool> = pix_t_quarter(9, g)
+        let n: u64 = 0
+        for x in v { if x { n += 1 } }
+        if n != 20 { continue }
+        assert v[4 * 8 + 4] && v[4 * 8 + 3] && v[4 * 8 + 5] && v[3 * 8 + 4] && v[5 * 8 + 4]
+        return
+    }
+    assert false
+}
+test "a color table comes after the sliders and before the palette" {
+    let p: Picture = pix_flat(4, 4, [200, 40, 40])
+    let turn: Lut = lut_make("", 9) { c => v3(c.z, c.x, c.y) }
+    turn.id = 7
+    let t: Tune = Tune { lut: LUT_OWN + 7 }
+    assert !t.plain()
+    for size in [0u32, 2] {
+        let o: Picture = pixelize(p, Tune { lut: LUT_OWN + 7, size }, [], [turn.clone()])
+        assert o.px[0] == 40 && (o.px[1].to_i32() - 200).abs() <= 1 && o.px[2] == 40
+    }
+    let half: Picture = pixelize(p, Tune { lut: LUT_OWN + 7, lut_mix: 0.5 }, [], [turn.clone()])
+    assert (half.px[0].to_i32() - 120).abs() <= 1 && (half.px[1].to_i32() - 120).abs() <= 1
+    let q: Picture = pixelize(p, Tune { lut: LUT_OWN + 7, palette: PAL_OWN }, [Palette { name: "", c: [[250, 0, 0], [0, 250, 0]] }], [turn.clone()])
+    assert q.px[0] == 0 && q.px[1] == 250
+    // One that isn't there changes nothing.
+    assert pixelize(p, Tune { lut: LUT_OWN + 8 }, [], [turn.clone()]).px == p.px
+    let m: Mapper = Mapper.make(t, [], [turn.clone()])
+    assert (t.dot(m, [200, 40, 40], 0, 0)[1].to_i32() - 200).abs() <= 1
 }

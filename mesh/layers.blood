@@ -35,9 +35,11 @@ pub struct Picture { pub id: u32 = 0, pub name: str = "", pub w: u32 = 0, pub h:
 pub struct Palette { pub name: str, pub c: Vec<[u8; 3]> }
 
 /// The pixelizer. Everything at its default leaves the picture as it is.
-/// `size`: dots along the longer side, 0 keeps the picture's own. `palette`: 0 none, otherwise 1 + its place in the list.
+/// `size`: dots along the longer side, 0 keeps the picture's own. On a pixelize layer it is how large a dot is, 0 and 1 change nothing.
+/// `palette`: 0 none, 1 + the place of a built-in one, or `PAL_OWN` + the place of one of the project's own.
 /// `colors`: 2 to 256 picks that many from the picture itself, 0 off (used when `palette` is 0).
-/// `dither`: 0 none, 1 Bayer 2, 2 Bayer 4, 3 Bayer 8, 4 lines, 5 checks, 6 noise, 7 spread (error diffusion). The rest: -1 to 1 around 0, `hue` in turns.
+/// `dither`: 0 none, 1 Bayer 2, 2 Bayer 4, 3 Bayer 8, 4 lines across, 5 checks, 6 noise, 7 spread (error diffusion), 8 lines down, 9 crosses, 10 slanted lines. The rest: -1 to 1 around 0, `hue` in turns.
+/// `lut`: a color table, see `LUT_OWN`, used `lut_mix` of the way, after the sliders and before the palette.
 @derive(Copy) pub struct Tune {
     pub size: u32 = 0
     pub palette: u32 = 0
@@ -55,6 +57,8 @@ pub struct Palette { pub name: str, pub c: Vec<[u8; 3]> }
     pub blur: f32 = 0.0
     pub sharp: f32 = 0.0
     pub seamless: bool = false
+    pub lut: u32 = 0
+    pub lut_mix: f32 = 1.0
 }
 
 /// One map of one layer: `parts` bytes for each dot. Empty `px`: nothing there.

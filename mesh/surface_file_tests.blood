@@ -85,3 +85,30 @@ test "damaged files are refused or read, never a trap" {
     }
     assert bad > 200
 }
+test "own palettes and color tables keep their numbers, old files are read right" {
+    let (_, s): (Model, Surface) = sfile_t_made()
+    s.own.push(Palette { name: "Other", c: [[9, 9, 9]] })
+    let l: Lut = look_at(2)
+    l.id = 4
+    s.luts = [l, Lut { id: 5, name: "gone", n: 2, c: Vec.filled(24, 1) }]
+    s.shown = [4]
+    let i: u64 = s.layers.len() - 1
+    s.layers[i].tune.palette = PAL_OWN + 1
+    s.layers[i].tune.lut = LUT_OWN + 4
+    s.layers[i].tune.lut_mix = 0.4
+    let a: Vec<u8> = []
+    s.write(mut a)
+    let at: u64 = 0
+    let t: Surface = Surface.read(a, mut at)?
+    assert t.layers[i].tune.palette == PAL_OWN + 1 && t.layers[i].tune.lut == LUT_OWN + 4 && t.layers[i].tune.lut_mix == 0.4 && t.luts.len() == 1 && t.luts[0].c == s.luts[0].c && t.shown == [4]
+    // The same without the mark, as files used to be.
+    s.layers[i].tune.palette = 48
+    let b: Vec<u8> = []
+    s.write(mut b)
+    let k: u64 = 0
+    while sfile_get(b, mut SfileCut { at: k, end: b.len() }, 0) != SF_OWNS { k += 1 }
+    b[k] = 'X'
+    at = 0
+    let q: Surface = Surface.read(b, mut at)?
+    assert q.layers[i].tune.palette == PAL_OWN + 1 && palette_of(PAL_OWN + 1, q.own).name == "Other" && pal_from_old(46) == 46 && pal_from_old(0) == 0
+}
