@@ -199,6 +199,9 @@ pub struct Ui {
     hot: u64 = 0
     last: u64 = 0
     last_r: Rect = Rect {}
+    /// For tests: every text on the screen with its place, `x y w h text` a line, while `trace` is on.
+    pub trace: bool = false
+    pub said: str = ""
     focus: u64 = 0
     ring: bool = false
     stops: Vec<(u64, u64)> = []
@@ -331,6 +334,7 @@ pub fn Ui.begin(mut u: Ui, w: f32, h: f32, dpr: f32, now: f64) {
     for b in u.blocks_was { if (b.whole || b.r.has(p.pos)) && b.level > u.over { u.over = b.level } }
     u.clips.clear(); u.clip = rect(0.0, 0.0, u.w, u.h)
     u.place.clear(); u.cols.clear(); u.col_n = 0
+    u.said = ""
     u.scope.clear(); u.section = 0
     u.hot = 0; u.stops.clear(); u.active_seen = false; u.edit.seen = false; u.bar_seen = false; u.tip_seen = false
     for i in 0..u.pops.len() { u.pops[i].seen = false }
@@ -720,9 +724,11 @@ pub fn Ui.checks(mut u: Ui, r: Rect, size: f32) {
 
 /// `align`: 0 left, 1 middle, 2 right. `color`: 0 is the theme's own. `even`: digits all equally wide. It is cut with an ellipsis where it does not fit.
 pub struct Type { pub size: f32 = 13.0, pub bold: bool = false, pub color: u32 = 0, pub align: u32 = 0, pub even: bool = false }
+pub fn Ui.note(mut u: Ui, r: Rect, s: str) { u.said = "${u.said}${r.x} ${r.y} ${r.w} ${r.h} $s\n" }
 /// One line of text in the middle of `r`'s height. Gives its width.
 pub fn Ui.text(mut u: Ui, r: Rect, s: str, o: Type = Type {}) -> f32 {
     if s.is_empty() || !u.seen(r) { return 0.0 }
+    if u.trace { u.note(r, s) }
     let w: f32 = u.measure(s, o)
     let x: f32 = if o.align == 1 { r.x + (r.w - w) * 0.5 } else if o.align == 2 { r.x + r.w - w } else { r.x }
     let (cap, _): (f32, f32) = u.letters.heights(o.bold)

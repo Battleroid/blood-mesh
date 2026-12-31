@@ -98,3 +98,6 @@ fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), t
     std.hot.box_put<App>(h, move a)
 }
 @export("bm_say") pub fn bm_say(h: u64, text: [u8]) { std.hot.with_box_mut<App, ()>(h) { a => a.u.toast(std.text.from_utf8_lossy(text)) } }
+/// For tests: turns on the list of all texts on the screen, and gives how long the last one is.
+@export("bm_trace") pub fn bm_trace(h: u64) -> u32 { std.hot.with_box_mut<App, u32>(h) { a => a.u.trace = true; a.u.said.len().to_u32() } }
+@export("bm_trace_take") pub fn bm_trace_take(h: u64, mut o: [u8]) { let a: App = std.hot.box_take<App>(h); give_bytes(std.bytes.of_str(a.u.said), mut o); std.hot.box_put<App>(h, move a) }

@@ -58,11 +58,13 @@ pub fn App.brush_now(a: App) -> Brush {
     else { b.tip = if a.pen < 8 { a.pen.to_u8() } else { 0 }; b.erase = a.pen == PEN_RUB }
     b
 }
+/// Where a new layer goes: over the one that is picked.
+pub fn App.above(a: App) -> u64 { if a.s.find(a.layer) is .Some(i) { i + 1 } else { a.s.layers.len() } }
 /// The layer that paint goes to. If the one that is picked can't take any, a new one is put above it, and `held` keeps the stack from before.
 pub fn App.canvas(mut a: App) -> u64 {
     a.held = []
     if a.s.find(a.layer) is .Some(i) { if a.s.layers[i].kind == PAINT || a.on_mask { return i } }
-    let at: u64 = a.s.find(a.layer) ?? (std.num.max(a.s.layers.len(), 1) - 1)
+    let at: u64 = a.above()
     a.held = [a.s.head()]
     let i: u64 = a.s.add(Layer { name: a.layer_name("Paint"), kind: PAINT }, at)
     a.layer = a.s.layers[i].id
@@ -508,11 +510,11 @@ pub fn App.picture_choice(mut a: App, name: str, mut id: u32, about: u32) -> boo
 pub fn App.ready_button(mut a: App, id: str, to: u8) {
     let name: str = "ready $id"
     if a.u.button(["Materials…", "Materials…", "Materials…", "Material…"][std.num.min(to.to_u64(), 3)], icon: ICON_SPHERE) { a.u.open_popup(name, a.u.last_place()) }
-    if a.u.popup(name, 372.0, 460.0, true) is .Some(r) {
+    if a.u.popup(name, 446.0, 520.0, true) is .Some(r) {
         a.u.column(r, name: name.clone(), pad: 10.0)
         let t: Vec<Tile> = []
         for i in 0..stuff_count() { t.push(ready_tile(i)) }
-        if a.u.tiles("tiles", t, NO_TILE, 62.0) is .Some(i) {
+        if a.u.tiles("tiles", t, NO_TILE, 78.0) is .Some(i) {
             let k: Ready = stuff_at(i)
             if to == 0 { a.brush.stuff = k.a; a.u.used_color(k.a.color) }
             else if to == 3 { a.add_layer(k.layer()) }
@@ -583,33 +585,39 @@ fn put_settings(mut l: Layer, move q: Layer) {
 }
 pub fn App.add_layer(mut a: App, move l: Layer) {
     let was: Head = a.s.head()
-    let at: u64 = a.s.find(a.layer) ?? (std.num.max(a.s.layers.len(), 1) - 1)
+    let at: u64 = a.above()
     l.name = a.layer_name(l.name)
+    let some: bool = a.on_faces() && l.kind != PIXELIZE && l.kind != PAINT
     let i: u64 = a.s.add(l, at)
     a.layer = a.s.layers[i].id
     a.on_mask = false
     a.did_layers("Add layer", was)
+    if some { a.settle(); let p: Patch = a.mask_faces(i); let n: u64 = a.undo.len(); if !p.none() && n > 0 { a.undo[n - 1].patch.push(p) }; a.s.touch_all() }
 }
+/// Faces are picked and can be seen to be: what is added goes only there.
+pub fn App.on_faces(a: App) -> bool { a.kind == FACES && (a.mode == MODEL || (a.mode == TEXTURE && a.pen == PEN_PLACES) || (a.mode == PAINTING && a.brush.only)) && a.any_picked() }
+/// Hides a layer everywhere but on the picked faces.
+pub fn App.mask_faces(mut a: App, i: u64) -> Patch { a.s.bucket(i, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, a.m, 0, 0, 0, 0) }
 /// A photo on the faces that are picked, or on everything.
 pub fn App.add_picture(mut a: App, move p: Picture) {
     let was: Head = a.s.head()
+    let some: bool = a.on_faces()
     p.id = 1
     for q in a.s.pictures { p.id = std.num.max(p.id, q.id + 1) }
     let id: u32 = p.id
-    let (lo, hi): (V3, V3) = a.bounds(a.mode != MODEL && a.kind == FACES && a.any_picked())
+    let (lo, hi): (V3, V3) = a.bounds(some)
     let size: f32 = std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z))
-    let l: Layer = Layer { name: a.layer_name(p.name), kind: PICTURE, picture: id, a: Stuff { on: 1 }, place: Place { size: std.f32.max(size, 0.01), mode: if a.kind == FACES && a.any_picked() { 3 } else { 0 } }, tune: Tune { size: 0, colors: 32, dither: 2, sharp: 0.25 } }
+    let l: Layer = Layer { name: a.layer_name(p.name), kind: PICTURE, picture: id, a: Stuff { on: 1 }, place: Place { size: std.f32.max(size, 0.01), mode: if some { 3 } else { 0 } }, tune: Tune { size: 0, colors: 32, dither: 2, sharp: 0.25 } }
     if l.place.mode == 3 { l.place.size = 1.0 }
     a.s.pictures.push(p)
-    let at: u64 = a.s.find(a.layer) ?? (std.num.max(a.s.layers.len(), 1) - 1)
+    let at: u64 = a.above()
     let i: u64 = a.s.add(l, at)
     a.layer = a.s.layers[i].id
     a.on_mask = false
     a.settle()
     let st: Step = Step { name: "Add picture" }
-    if a.kind == FACES && a.any_picked() {
-        // Only where the faces are.
-        let q: Patch = a.s.bucket(i, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, a.m, 0, 0, 0, 0)
+    if some {
+        let q: Patch = a.mask_faces(i)
         if !q.none() { st.patch.push(q) }
     }
     st.head.push(was)
@@ -629,7 +637,7 @@ pub fn App.layers_panel(mut a: App) {
             let i: u64 = n - 1 - k
             let l: view Layer = a.s.layers[i]
             let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 16.0)
-            rows.push(ListRow { name: l.name.clone(), image: if i < 256 { 21 } else { 0 }, icon: [ICON_PAINT_LAYER, ICON_FILL_LAYER, ICON_PICTURE_LAYER, ICON_PIXEL_LAYER][std.num.min(l.kind.to_u64(), 3)], shown: l.on, sel: l.id == a.layer, extra: if l.mask.px.len() > 0 || l.auto.kind > 0 { ICON_MASK } else { 0 }, extra_on: a.on_mask && l.id == a.layer, u0: x, v0: y, u1: x + 1.0 / 16.0, v1: y + 1.0 / 16.0 })
+            rows.push(ListRow { name: l.name.clone(), image: if i < 256 && l.kind != PIXELIZE { 21 } else { 0 }, icon: [ICON_PAINT_LAYER, ICON_FILL_LAYER, ICON_PICTURE_LAYER, ICON_PIXEL_LAYER][std.num.min(l.kind.to_u64(), 3)], shown: l.on, sel: l.id == a.layer, extra: if l.mask.px.len() > 0 || l.auto.kind > 0 { ICON_MASK } else { 0 }, extra_on: a.on_mask && l.id == a.layer, u0: x, v0: y, u1: x + 1.0 / 16.0, v1: y + 1.0 / 16.0 })
         }
         let e: ListEvent = a.u.list("layers", rows, tall: 32.0)
         if e.what != .None && e.i < n {
@@ -672,11 +680,11 @@ pub fn App.delete_layer(mut a: App) {
 }
 /// The materials that a new fill can be made of.
 pub fn App.new_fill(mut a: App) {
-    if a.u.popup("ready new", 372.0, 460.0, true) is .Some(r) {
+    if a.u.popup("ready new", 446.0, 520.0, true) is .Some(r) {
         a.u.column(r, name: "new fill", pad: 10.0)
         let t: Vec<Tile> = []
         for i in 0..stuff_count() { t.push(ready_tile(i)) }
-        if a.u.tiles("tiles", t, NO_TILE, 62.0) is .Some(i) { a.add_layer(stuff_at(i).layer()); a.u.close_popup("ready new") }
+        if a.u.tiles("tiles", t, NO_TILE, 78.0) is .Some(i) { a.add_layer(stuff_at(i).layer()); a.u.close_popup("ready new") }
         let _ = a.u.end_column()
         a.u.end_popup("ready new")
     }
@@ -690,6 +698,30 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         let k: u64 = l.blend.to_u64()
         if l.kind != PIXELIZE { if a.u.choice("Blend", blend_names(), mut k) { l.blend = k.to_u8(); c = c.or(DONE) } }
         c = c.or(a.u.slider("Opacity", mut l.opacity, reset: 1.0, mul: 100.0, unit: "%"))
+    }
+    if a.u.heading("Mask", l.auto.kind > 0 || a.s.layers[i].mask.px.len() > 0) {
+        let has: bool = a.s.layers[i].mask.px.len() > 0
+        a.u.split(2, 26.0)
+        if a.u.button("Paint mask", icon: ICON_MASK, on: a.on_mask) { a.on_mask = !a.on_mask }
+        if a.u.button("Selected faces", icon: ICON_FACE, off: a.kind != FACES || !a.any_picked()) { wants = 7 }
+        a.u.split(4, 26.0)
+        if a.u.button("None", tip: "Remove mask", off: !has) { wants = 3 }
+        if a.u.button("Hide", tip: "Hide everything") { wants = 4 }
+        if a.u.button("Show", tip: "Show everything") { wants = 5 }
+        if a.u.button("Invert", off: !has) { wants = 6 }
+        let k: u64 = l.auto.kind.to_u64()
+        if a.u.choice("By itself", auto_names(), mut k) { l.auto.kind = k.to_u8(); c = c.or(DONE) }
+        if l.auto.kind > 0 {
+            c = c.or(a.u.slider("Amount", mut l.auto.amount, reset: 0.5, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Soft", mut l.auto.soft, reset: 0.1, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Broken up", mut l.auto.rough, reset: 0.4, mul: 100.0, unit: "%"))
+            c = c.or(a.u.slider("Grain", mut l.auto.scale, lo: 0.02, hi: 4.0, reset: 0.5, curve: 3.0, unit: " m"))
+            let q: u64 = l.auto.pattern.to_u64()
+            if a.u.choice("Shape", pattern_names(), mut q) { l.auto.pattern = q.to_u8(); c = c.or(DONE) }
+            a.u.split(2)
+            c = c.or(when(a.u.checkbox("Turned over", mut l.auto.flip)))
+            if a.u.button("Another one", icon: ICON_DICE) { l.auto.seed = l.auto.seed.wrapping_add(1); c = c.or(DONE) }
+        }
     }
     if l.kind == FILL {
         if a.u.heading("Fill") {
@@ -739,30 +771,6 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         if a.u.heading("Other maps", false) { a.u.push_id(3); c = c.or(stuff_rows(mut a.u, mut l.a, pal)); a.u.pop_id() }
     }
     if l.kind == PIXELIZE && a.u.heading("Pixelizer") { c = c.or(a.tune_rows(mut l.tune, true)); if a.u.button("Colors from the texture", icon: ICON_PALETTE) { wants = 2 } }
-    if a.u.heading("Mask", l.auto.kind > 0 || a.s.layers[i].mask.px.len() > 0) {
-        let has: bool = a.s.layers[i].mask.px.len() > 0
-        a.u.split(2, 26.0)
-        if a.u.button("Paint mask", icon: ICON_MASK, on: a.on_mask) { a.on_mask = !a.on_mask }
-        if a.u.button("Selected faces", icon: ICON_FACE, off: a.kind != FACES || !a.any_picked()) { wants = 7 }
-        a.u.split(4, 26.0)
-        if a.u.button("None", tip: "Remove mask", off: !has) { wants = 3 }
-        if a.u.button("Hide", tip: "Hide everything") { wants = 4 }
-        if a.u.button("Show", tip: "Show everything") { wants = 5 }
-        if a.u.button("Invert", off: !has) { wants = 6 }
-        let k: u64 = l.auto.kind.to_u64()
-        if a.u.choice("By itself", auto_names(), mut k) { l.auto.kind = k.to_u8(); c = c.or(DONE) }
-        if l.auto.kind > 0 {
-            c = c.or(a.u.slider("Amount", mut l.auto.amount, reset: 0.5, mul: 100.0, unit: "%"))
-            c = c.or(a.u.slider("Soft", mut l.auto.soft, reset: 0.1, mul: 100.0, unit: "%"))
-            c = c.or(a.u.slider("Broken up", mut l.auto.rough, reset: 0.4, mul: 100.0, unit: "%"))
-            c = c.or(a.u.slider("Grain", mut l.auto.scale, lo: 0.02, hi: 4.0, reset: 0.5, curve: 3.0, unit: " m"))
-            let q: u64 = l.auto.pattern.to_u64()
-            if a.u.choice("Shape", pattern_names(), mut q) { l.auto.pattern = q.to_u8(); c = c.or(DONE) }
-            a.u.split(2)
-            c = c.or(when(a.u.checkbox("Turned over", mut l.auto.flip)))
-            if a.u.button("Another one", icon: ICON_DICE) { l.auto.seed = l.auto.seed.wrapping_add(1); c = c.or(DONE) }
-        }
-    }
     if wants == 1 { let p: Port = a.ports[0]; let s: Stage = a.stage; l.place.cam = p.cam.matrix(s, p.r.w / std.f32.max(p.r.h, 1.0)); l.place.eye = p.cam.eye() }
     if i >= a.s.layers.len() || a.s.layers[i].id != l.id { return }
     if wants == 2 {
@@ -778,8 +786,11 @@ pub fn App.layer_panel(mut a: App, i: u64) {
         return
     }
     if wants >= 3 {
-        let p: Patch = if wants == 7 { let _ = a.s.mask_all(i, 1); a.s.bucket(i, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, a.m, 0, 0, 0, 0) } else { a.s.mask_all(i, wants - 3) }
-        if !p.none() { a.did(Step { name: "Mask", patch: [p] }) }
+        let st: Step = Step { name: "Mask" }
+        let p: Patch = a.s.mask_all(i, if wants == 7 { 1 } else { wants - 3 })
+        if !p.none() { st.patch.push(p) }
+        if wants == 7 { let q: Patch = a.mask_faces(i); if !q.none() { st.patch.push(q) } }
+        if st.patch.len() > 0 { a.did(st) }
         a.s.touch_all()
         a.new_layers = true
         return

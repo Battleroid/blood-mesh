@@ -38,7 +38,7 @@ export class Desk {
 
   event(...e) { this.safe(() => this.x.bm_event(this.h, ...e)); }
   file(about, name, bytes) { this.safe(() => this.pass('bm_file', [this.words(name), bytes], about)); }
-  /** One frame of `w` by `h` interface pixels, drawn into `target`. True if another should follow. */
+  /** One frame of `w` by `h` interface pixels, drawn into `target`, or not at all without one. True if another should follow. */
   frame(w, h, dpr, now, target) {
     return this.safe(() => {
       const more = this.x.bm_frame(this.h, w, h, dpr, now); this.look(); const i = this.info, W = Math.round(w * dpr), H = Math.round(h * dpr), g = this.gpu;
@@ -49,8 +49,8 @@ export class Desk {
       for (let k = 0; k < n; k++) { const [index, vw, vh, first, count] = shots.subarray(k * 5); this.ui.images.set(10 + index, g.view(index, vw, vh)); views.push({ index, uniforms: told.slice(k * one, k * one + one), lines: [[first, count]] }); }
       for (let k = 0; k < i.uploads; k++) this.picture();
       if (i.letters_hi > i.letters_lo) this.ui.letters(this.take(Uint8Array, 'bm_bytes', i.letters_w * i.letters_h, 0), i.letters_w, i.letters_h, i.letters_lo, i.letters_hi);
-      const e = this.device.createCommandEncoder(); g.draw(e, views);
-      this.ui.draw(e, target, W, H, this.take(Float32Array, 'bm_floats', i.count * SHAPE, 0), i.count, [0, 0, 0, 1]); this.device.queue.submit([e.finish()]);
+      this.views = views;
+      if (target) { const e = this.device.createCommandEncoder(); g.draw(e, views); this.ui.draw(e, target, W, H, this.take(Float32Array, 'bm_floats', i.count * SHAPE, 0), i.count, [0, 0, 0, 1]); this.device.queue.submit([e.finish()]); }
       if (i.copy) this.copy(new TextDecoder().decode(this.take(Uint8Array, 'bm_bytes', i.copy, 1)));
       for (let k = 0; k < i.errands; k++) this.run();
       return more === 1;

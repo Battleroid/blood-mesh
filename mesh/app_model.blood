@@ -64,7 +64,7 @@ pub fn App.pick_all(mut a: App) {
 pub fn App.set_kind(mut a: App, k: u8) {
     if k == a.kind { return }
     for o in mut a.m.objs {
-        if a.kind == OBJECTS { if o.sel && k == FACES { o.select_all(FACES) } else { o.select_none() } }
+        if a.kind == OBJECTS { o.select_none() }
         else if k == OBJECTS { o.sel = o.selected_verts(a.kind).len() > 0; o.select_none() }
         else { o.convert(a.kind, k) }
     }
@@ -245,12 +245,13 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
         g.low = l; g.high = h; g.at = l.lerp(h, 0.5)
         g.shape = [a.m.clone()]
         if a.pick(i, at) is .Some(k) { g.hit = [k] }
-        if a.tool == TOOL_MOVE { g.what = DO_MOVE; g.axis = a.free_plane(i).to_u8() + 4; let on: V3 = if g.hit.len() > 0 { g.hit[0].p } else { g.at }; g.hit = [Hit { obj: q.0, face: q.1, t: if had && !add { 1.0 } else { 0.0 }, p: on, n: V3 {} }]; g.way = on_plane(on, axis(g.axis.to_u64() - 4), o, d) }
+        if a.tool == TOOL_MOVE { g.what = DO_MOVE; g.axis = a.free_plane(i).to_u8() + 4; let on: V3 = if g.hit.len() > 0 { g.hit[0].p } else { g.at }; g.hit = [Hit { obj: q.0, face: q.1, t: 0.0, p: on, n: V3 {} }]; g.way = on_plane(on, axis(g.axis.to_u64() - 4), o, d) }
         else if a.tool == TOOL_EXTRUDE && a.kind == FACES { g.what = DO_EXTRUDE; let n: V3 = a.m.objs[q.0].normal(q.1); g.way = n; g.at = if g.hit.len() > 0 && !g.hit[0].other { g.hit[0].p } else { a.m.objs[q.0].middle(q.1) }; g.start = along_line(g.at, n, o, d) }
         else if a.tool == TOOL_EXTRUDE { g.what = DO_EXTRUDE; g.axis = a.free_plane(i).to_u8() + 4; g.way = on_plane(g.at, axis(g.axis.to_u64() - 4), o, d) }
         else if a.tool == TOOL_INSET { g.what = DO_INSET }
         else if a.tool == TOOL_BEVEL { g.what = DO_BEVEL }
-        else { g.shape = []; g.what = DO_NOTHING }
+        else { g.shape = []; g.what = DO_NOTHING; if had && !add { a.pick_only(q) } }
+        if had && !add { g.solo = [q] }
         a.grip = g
         return
     }
@@ -258,6 +259,7 @@ pub fn App.model_press(mut a: App, i: u64, at: V2, mods: u32) {
     let boxed: bool = a.tool == TOOL_SELECT || mods & MOD_SHIFT != 0 || a.ports[i].side != 0
     a.grip = Grip { what: if boxed { DO_BOX } else { DO_ORBIT }, port: i, from: at, axis: 9 }
 }
+pub fn App.pick_only(mut a: App, q: (u64, u64)) { for x in mut a.m.objs { x.sel = false; x.select_none() }; a.set_picked(q, true); a.new_tint = true }
 /// A double click: everything connected, the whole loop, or all that lies flat with it.
 pub fn App.pick_more(mut a: App, q: (u64, u64)) {
     if a.kind == FACES { a.m.objs[q.0].linked(q.1) }
@@ -368,7 +370,7 @@ pub fn App.model_off(mut a: App, i: u64, at: V2) {
     if !a.grip.moved || a.grip.said.len() == 0 {
         a.m = was
         // A click on one of several picked things picks only that one.
-        if what == DO_MOVE && a.grip.hit.len() > 0 && a.grip.hit[0].t == 1.0 { let h: Hit = a.grip.hit[0]; for x in mut a.m.objs { x.sel = false; x.select_none() }; a.set_picked((h.obj, h.face), true) }
+        if !a.grip.moved && a.grip.solo.len() > 0 { let q: (u64, u64) = a.grip.solo[0]; a.pick_only(q) }
         a.new_shape = true
         return
     }
@@ -528,8 +530,12 @@ priv fn Fresh.obj(k: Fresh) -> Obj {
         1 => Obj.wedge(k.size), 2 => Obj.pyramid(k.size), 3 => Obj.cylinder(r, k.size.y, k.sides), 4 => Obj.cone(r, k.size.y, k.sides), 5 => Obj.tube(r, std.f32.max(r - k.wall, r * 0.02), k.size.y, k.sides),
         6 => Obj.ball(r, k.sides, k.rings), 7 => Obj.ring(std.f32.max(r - k.wall, 0.01), k.wall, k.rings, k.sides), 8 => Obj.plane(k.size), 9 => Obj.stairs(k.size, k.rings), 10 => Obj.arch(k.size, k.sides), _ => Obj.box(k.size),
     }
-    // Round shapes can be wider than deep.
-    if k.kind >= 3 && k.kind <= 7 && std.f32.abs(k.size.z - k.size.x) > 1e-5 && k.size.x > 1e-5 { o.transform(m4_scale(v3(1.0, 1.0, k.size.z / k.size.x), V3 {}), false) }
+    // Round shapes measure exactly what was asked for, from side to side, and can be wider than deep.
+    if k.kind >= 3 && k.kind <= 7 {
+        let (lo, hi): (V3, V3) = o.bounds()
+        let d: V3 = hi.sub(lo)
+        if d.x > 1e-6 && d.y > 1e-6 && d.z > 1e-6 { o.transform(m4_scale(v3(k.size.x / d.x, if k.kind == 6 { k.size.y / d.y } else { 1.0 }, k.size.z / d.z), v3(0.0, lo.y, 0.0)), false) }
+    }
     o
 }
 pub fn App.add_shape(mut a: App, kind: u8) {
@@ -612,7 +618,7 @@ pub fn App.fresh_panel(mut a: App) {
     let g: f32 = a.step()
     a.u.split(3)
     let c: Change = a.u.number("W", mut k.size.x, lo: 0.001, hi: 1000.0, step: g, drag: g * 0.1, digits: 3)
-    c = c.or(a.u.number("H", mut k.size.y, lo: if k.kind == 8 { 0.0 } else { 0.001 }, hi: 1000.0, step: g, drag: g * 0.1, digits: 3, off: k.kind == 6 || k.kind == 7 || k.kind == 8))
+    c = c.or(a.u.number("H", mut k.size.y, lo: if k.kind == 8 { 0.0 } else { 0.001 }, hi: 1000.0, step: g, drag: g * 0.1, digits: 3, off: k.kind == 7 || k.kind == 8))
     c = c.or(a.u.number("D", mut k.size.z, lo: 0.001, hi: 1000.0, step: g, drag: g * 0.1, digits: 3))
     if (k.kind >= 3 && k.kind <= 7) || k.kind == 10 { let s: f32 = k.sides.to_f32(); c = c.or(a.u.slider("Sides", mut s, lo: 3.0, hi: 32.0, step: 1.0, reset: 8.0)); k.sides = s.to_u32() }
     if k.kind == 6 || k.kind == 7 || k.kind == 9 { let s: f32 = k.rings.to_f32(); c = c.or(a.u.slider(if k.kind == 9 { "Steps" } else { "Rings" }, mut s, lo: if k.kind == 9 { 1.0 } else { 3.0 }, hi: 24.0, step: 1.0, reset: 6.0)); k.rings = s.to_u32() }

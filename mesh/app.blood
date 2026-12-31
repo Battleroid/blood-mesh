@@ -53,6 +53,8 @@ pub struct Grip {
     pub low: V3 = V3 {}
     pub high: V3 = V3 {}
     pub said: str = ""
+    /// What a click without a drag picks alone.
+    pub solo: Vec<(u64, u64)> = []
 }
 pub const DO_NOTHING: u8 = 0
 pub const DO_ORBIT: u8 = 1
@@ -217,7 +219,7 @@ pub fn App.did_shape(mut a: App, name: str, move was: Model) { a.did(Step { name
 pub fn App.shape_changed(mut a: App) { a.new_shape = true; a.new_tint = true; a.old_places = true }
 
 priv fn app_swap(mut a: App, mut s: Step, back: bool) {
-    if back { for p in mut s.patch { let _ = a.s.swap(mut p) } }
+    if back { for i in 0..s.patch.len() { let k: u64 = s.patch.len() - 1 - i; let _ = a.s.swap(mut s.patch[k]) } }
     for h in mut s.head { a.s.swap_head(mut h) }
     for k in mut s.kept { a.s.swap_kept(mut k) }
     if !back { for p in mut s.patch { let _ = a.s.swap(mut p) } }
@@ -296,6 +298,7 @@ pub fn App.resize(mut a: App, side: u32) {
     if side == a.s.side { return }
     a.settle()
     let old: Model = a.m.clone()
+    a.flat.zoom *= a.s.side.to_f32() / side.to_f32()
     let k: Kept = a.s.resize(side)
     if a.auto_places && !a.painted() { let _ = a.m.unwrap(side, 2, true) }
     a.s.fit(a.m)

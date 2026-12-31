@@ -70,6 +70,7 @@ pub fn Ui.heading_as(mut u: Ui, name: str, title: str, open: bool = true) -> boo
 /// Says what the widget just before it does, once the pointer has rested on it. `keys`: its shortcut.
 pub fn Ui.tip(mut u: Ui, name: str, keys: str = "") { let id: u64 = u.last; ui_tip(mut u, id, Rect {}, name, keys, false) }
 fn ui_tip(mut u: Ui, id: u64, r: Rect, name: str, keys: str, side: bool) {
+    if u.trace && !name.is_empty() && r.w > 0.0 { u.note(r, name) }
     if id == 0 || u.hot != id || name.is_empty() { return }
     u.tip_seen = true
     if u.tip_id != id { u.tip_id = id; u.tip_at = u.now + (if u.now - u.tip_warm < 400.0 { 0.0 } else { 500.0 }) }
@@ -420,13 +421,13 @@ fn ui_type_number(mut u: Ui, id: u64, r: Rect, name: str, mut v: f32, o: Span) -
 }
 /// `drag`: how much one pixel changes it. `lo`, `hi`, `step`, `digits`, `unit`: as for `Span`.
 pub struct Number { pub lo: f32 = -1e6, pub hi: f32 = 1e6, pub drag: f32 = 0.01, pub step: f32 = 0.0, pub reset: f32 = -1e30, pub digits: u64 = 2, pub unit: str = "", pub mul: f32 = 1.0, pub off: bool = false }
-/// A value without ends to show. Drag to change it, shift for small steps; a click types. Takes sums like 1/8 or 2*3.
+/// A value without ends to show. Drag to change it, shift for small steps; a click types, exactly. Takes sums like 1/8 or 2*3.
 pub fn Ui.number(mut u: Ui, name: str, mut v: f32, o: Number = Number {}) -> Change {
     let r: Rect = u.next(24.0)
     let id: u64 = u.id(name)
     let c: Change = Change {}
     if !(v >= o.lo && v <= o.hi) { v = ui_clamp(v, o.lo, o.hi) }
-    if u.edit.id == id { return ui_type_number(mut u, id, r, name, mut v, Span { lo: o.lo, hi: o.hi, step: o.step, mul: o.mul }) }
+    if u.edit.id == id { return ui_type_number(mut u, id, r, name, mut v, Span { lo: o.lo, hi: o.hi, mul: o.mul }) }
     let a: Act = u.act(id, r, o.off)
     if a.over || a.held { u.cursor = CURSOR_EW }
     let to: f32 = v

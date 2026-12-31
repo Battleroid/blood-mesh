@@ -205,7 +205,7 @@ pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     if most > 0 || got.looks.len() > 0 {
         let l: Layer = import_layer(a.s.chart, got, old, at)
         l.name = a.layer_name(if name.len() > 0 { name } else { "Imported" })
-        let i: u64 = a.s.add(l, if a.s.layers.len() > 0 { a.s.layers.len() - 1 } else { 0 })
+        let i: u64 = a.s.add(l, a.s.layers.len())
         a.layer = a.s.layers[i].id
     }
     for l in got.looks { if l.alpha > a.stand.k.alpha { a.stand.k.alpha = l.alpha }; if l.two_sided { a.stand.k.two_sided = true } }
@@ -356,7 +356,7 @@ priv fn ball(mut o: Vec<u8>, w: u64, x0: u64, y0: u64, size: u64, r: Ready) {
         let flat: f32 = 0.35 + 0.25 * n.y + 0.75 * std.f32.max(n.dot(v3(-0.55, 0.62, 0.56)), 0.0)
         let e: V3 = c.scale(flat * (1.0 - metal)).add(c.scale(shine * metal)).add(v3(1.0, 1.0, 1.0).scale(shine * f * (1.0 - metal)))
         if r.a.on & 64 != 0 { e = e.add(light_linear(r.a.glow)) }
-        put_dot(mut o, w, x0 + x, y0 + y, pix_bytes(e.min(v3(1.0, 1.0, 1.0))), edge)
+        put_dot(mut o, w, x0 + x, y0 + y, pix_bytes(e.scale(1.8).min(v3(1.0, 1.0, 1.0))), edge)
     } }
 }
 priv fn blend_byte(p: u8, q: u8, on: bool, t: f32) -> f32 { let a: f32 = p.to_f32() / 255.0; if on { a + (q.to_f32() / 255.0 - a) * t } else { a } }
@@ -427,19 +427,26 @@ pub fn App.layer_thumbs(mut a: App) {
         if l.kind == PICTURE { for p in a.s.pictures { if p.id == l.picture { put_picture(mut o, 512, x0, y0, 32, p) } } }
         else if l.kind == FILL { ball(mut o, 512, x0, y0, 32, Ready { name: "", a: l.a, b: l.b, pattern: l.pattern, scale: l.scale, relief: l.relief, balance: l.balance, crisp: l.crisp }) }
         else if l.kind == PAINT {
-            // The first map that has paint, as light and dark if it isn't a color.
-            for y in 0..32u64 { for x in 0..32u64 {
-                let k: u64 = (y * side / 32) * side + x * side / 32
-                for map in [COLOR, GLOW, ROUGH, METAL, SPEC, BUMP, NORMAL, SHADE, CLEAR] {
-                    if map >= l.planes.len() { continue }
-                    let n: u64 = PARTS[map]
-                    let p: view Vec<u8> = l.planes[map].px
+            // The first map that has paint, cut to where it is. As light and dark if it isn't a color.
+            for map in [COLOR, GLOW, ROUGH, METAL, SPEC, BUMP, NORMAL, SHADE, CLEAR] {
+                if map >= l.planes.len() || l.planes[map].px.len() == 0 { continue }
+                let n: u64 = PARTS[map]
+                let p: view Vec<u8> = l.planes[map].px
+                let (u0, v0, u1, v1): (u64, u64, u64, u64) = (side, side, 0, 0)
+                for y in 0..side { for x in 0..side { let k: u64 = (y * side + x + 1) * n - 1; if k < p.len() && p[k] > 0 { u0 = std.num.min(u0, x); v0 = std.num.min(v0, y); u1 = std.num.max(u1, x + 1); v1 = std.num.max(v1, y + 1) } } }
+                if u1 <= u0 { continue }
+                let wide: u64 = std.num.max(std.num.max(u1 - u0, v1 - v0), 8)
+                let (ox, oy): (u64, u64) = ((wide - std.num.min(u1 - u0, wide)) / 2, (wide - std.num.min(v1 - v0, wide)) / 2)
+                for y in 0..32u64 { for x in 0..32u64 {
+                    let (u, v): (u64, u64) = (u0 + x * wide / 32, v0 + y * wide / 32)
+                    if u < ox || v < oy || u - ox >= side || v - oy >= side { continue }
+                    let k: u64 = (v - oy) * side + u - ox
                     if p.len() < (k + 1) * n || p[k * n + n - 1] == 0 { continue }
                     let c: [u8; 3] = if n == 4 { [p[k * 4], p[k * 4 + 1], p[k * 4 + 2]] } else if n == 3 { [p[k * 3], p[k * 3 + 1], 255] } else { [p[k * 2], p[k * 2], p[k * 2]] }
                     put_dot(mut o, 512, x0 + x, y0 + y, c, p[k * n + n - 1].to_f32() / 255.0)
-                    break
-                }
-            } }
+                } }
+                break
+            }
         }
     }
     a.uploads.push(Upload { id: 21, w: 512, h: 512, px: o })

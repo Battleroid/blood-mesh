@@ -97,7 +97,7 @@ priv fn surf_room(mut s: Surface) {
 
 /// A number that no layer had yet, also none that was deleted.
 pub fn Surface.next_id(mut s: Surface) -> u32 { for l in s.layers { s.last = std.num.max(s.last, l.id) }; s.last = s.last.wrapping_add(1); s.last }
-/// Puts a layer on top of place `at`, gives it a number of its own, and says where it is.
+/// Puts a layer at place `at`, which moves those from there on up, gives it a number of its own, and says where it is.
 pub fn Surface.add(mut s: Surface, move l: Layer, at: u64) -> u64 {
     let i: u64 = std.num.min(at, s.layers.len())
     l.id = s.next_id()

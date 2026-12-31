@@ -33,10 +33,9 @@ pub fn App.bounds(a: App, picked: bool) -> (V3, V3) {
     }
     if lo.x > hi.x { (V3 {}, V3 {}) } else { (lo, hi) }
 }
-/// Shows the whole model, or what is picked. `now`: without a turn.
+/// Shows the whole model. `now`: without a turn.
 pub fn App.look_home(mut a: App, now: bool) {
-    let (lo, hi): (V3, V3) = a.bounds(a.mode == MODEL && a.kind != OBJECTS)
-    if hi.dist(lo) < 1e-4 { let (l, h): (V3, V3) = a.bounds(false); lo = l; hi = h }
+    let (lo, hi): (V3, V3) = a.bounds(false)
     if hi.dist(lo) < 1e-4 { lo = v3(-0.5, 0.0, -0.5); hi = v3(0.5, 1.0, 0.5) }
     for i in 0..a.ports.len() {
         let p: Port = a.ports[i]
@@ -150,8 +149,9 @@ pub fn App.views(mut a: App, whole: Rect) {
         a.u.fill(r, a.u.t.screen)
         a.u.image(r, 10 + i.to_u32(), opaque: true)
         a.u.clip_to(r)
-        if a.mode == MODEL && i == a.over[a.over.len() - 1] || i == 0 { a.view_bar(r, i == 0) }
-        if i == 0 { a.cube(rect(r.x + r.w - 92.0, r.y + 44.0, 84.0, 84.0)) }
+        if i == 0 && !(a.mode == PREVIEW && a.show == SHOW_SHEET) { a.view_bar(r, true) }
+        if a.mode == PREVIEW && a.show == SHOW_SHEET { for n in 0..9u64 { let _ = a.u.text(rect(r.x + (n % 3).to_f32() * r.w / 3.0 + 12.0, r.y + (n / 3).to_f32() * r.h / 3.0 + 10.0, 120.0, 20.0), SHOW_NAMES[n], color: 0xffffffd0, bold: true) } }
+        else if i == 0 { a.cube(rect(r.x + r.w - 92.0, r.y + 44.0, 84.0, 84.0)) }
         else { a.u.text(rect(r.x + 10.0, r.y + 6.0, 80.0, 20.0), ["", "Top", "Front", "Right"][i], size: 12.0, color: 0xffffff90) }
         a.u.push_id(i)
         let act: Act = a.u.area("view", r)
