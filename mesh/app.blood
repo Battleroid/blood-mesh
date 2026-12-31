@@ -397,9 +397,11 @@ pub fn App.top_bar(mut a: App, r: Rect) {
     a.u.at(b.cut_left(44.0))
     let view: Vec<Item> = [
         Item { name: "Whole model", icon: ICON_HOME, keys: "H" }, Item { name: "Four views", icon: ICON_FOUR_VIEWS, keys: "Q", on: a.four }, Item { name: "No perspective", keys: "P", on: a.ports[0].cam.flat },
-        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Swap texture and model", icon: ICON_MIRROR, keys: "N", on: a.swapped }, Item { name: "Preview's light while painting", icon: ICON_SUN, on: a.same_light }, Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
+        Item { name: "Edges", icon: ICON_WIREFRAME, keys: "Z", on: a.wire }, Item { name: "Swap texture and model", icon: ICON_MIRROR, keys: "N", on: a.swapped }, Item { name: "Preview's light while painting", icon: ICON_SUN, on: a.same_light },
+        Item { name: "Front", keys: "Shift 1", line: true }, Item { name: "Back", keys: "Shift 2" }, Item { name: "Right", keys: "Shift 3" }, Item { name: "Left", keys: "Shift 4" }, Item { name: "Top", keys: "Shift 5" }, Item { name: "Bottom", keys: "Shift 6" },
+        Item { name: "Night colors", icon: ICON_MOON, line: true, on: a.night }, Item { name: "Keys and mouse", icon: ICON_KEYBOARD },
     ]
-    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.swapped = !a.swapped }, 5 => { a.same_light = !a.same_light; a.new_sky = 2 }, 6 => { a.night = !a.night }, _ => { a.asking = 3 } } }
+    if a.u.menu("View", view) is .Some(i) { match i { 0 => a.look_home(false), 1 => { a.four = !a.four }, 2 => { a.ports[0].cam.flat = !a.ports[0].cam.flat }, 3 => { a.wire = !a.wire }, 4 => { a.swapped = !a.swapped }, 5 => { a.same_light = !a.same_light; a.new_sky = 2 }, 12 => { a.night = !a.night }, 13 => { a.asking = 3 }, _ => a.look_from((i - 6).to_u8()) } }
     let _ = b.cut_left(8.0)
     a.u.at(b.cut_right(96.0))
     if a.u.button("Export", icon: ICON_EXPORT, kind: 1, keys: "Ctrl E", tip: "Export GLB") { a.export(0) }
@@ -444,7 +446,7 @@ pub fn App.dialogs(mut a: App) {
 }
 
 const HELP: [(str, str); 21] = [
-    ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube"),
+    ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube, or Shift 1 to 6"),
     ("Pick more", "Shift and click"), ("Pick a box", "Shift and drag beside the model"), ("Objects, faces, edges, points", "1  2  3  4"), ("Snap to grid", "G"), ("Without snapping", "Hold Ctrl"),
     ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife", "C  K"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
     ("Model, texture, paint, preview", "F1  F2  F3  F4"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Swap texture and model", "N"), ("Save, export", "Ctrl S, Ctrl E"),
@@ -471,6 +473,7 @@ pub fn App.keys(mut a: App) {
     if a.u.use_key(KEY_DELETE) || a.u.use_key(KEY_BACK) { a.act(ACT_DELETE) }
     for i in 0..4u64 { if a.u.use_key(KEY_F1 + i.to_u32()) { a.go(i) } }
     if a.u.use_key(72) { a.look_home(false) }
+    for i in 0..6u64 { if a.u.use_key(49 + i.to_u32(), MOD_SHIFT) { a.look_from(i.to_u8()) } }
     if a.u.use_key(81) { a.four = !a.four }
     if a.u.use_key(80) { a.ports[0].cam.flat = !a.ports[0].cam.flat }
     if a.u.use_key(90) { a.wire = !a.wire }

@@ -15,6 +15,16 @@ pub fn Obj.bulge(mut o: Obj, height: f32, steps: u32) {
         if !o.f[f].sel || o.f[f].c.len() != 4 { continue }
         for c in 0..4u64 { edit_seam(mut o, mut q, o.f[f].c[c].v, o.f[f].c[(c + 1) % 4].v, at) }
     }
+    // The four long sides of an opening with round corners.
+    for f in 0..o.f.len() {
+        let m: u64 = o.f[f].c.len()
+        if !o.f[f].sel || m < 8 || m % 4 != 0 { continue }
+        let long: Vec<u64> = []
+        let all: f32 = 0.0
+        for c in 0..m { all += o.pos(o.f[f].c[c].v).dist(o.pos(o.f[f].c[(c + 1) % m].v)) }
+        for c in 0..m { if o.pos(o.f[f].c[c].v).dist(o.pos(o.f[f].c[(c + 1) % m].v)) > all * 0.1 { long.push(c) } }
+        if long.len() == 4 && long[1] - long[0] == m / 4 && long[2] - long[1] == m / 4 && long[3] - long[2] == m / 4 { for c in long { edit_seam(mut o, mut q, o.f[f].c[c].v, o.f[f].c[(c + 1) % m].v, at) } }
+    }
     edit_seam_cuts(mut o, q)
     let faces: Vec<Face> = []
     let k: u64 = n.to_u64()
@@ -111,6 +121,31 @@ priv fn form_side(p: V3, q: V3, up: V3, bow: f32, long: f32, t: f32) -> (V3, V3)
     let out: V3 = q.sub(p).cross(up).unit().scale(bow * long * 4.0)
     (p.lerp(q, t).along(out, t * (1.0 - t)), q.sub(p).along(out, 1.0 - 2.0 * t).unit())
 }
+/// The corners of an outline, where a row of short edges that turns little by little counts as one round corner: the first point of each, and how many it has.
+priv fn form_corners(o: Obj, c: [Corner], up: V3) -> Vec<(u64, u64)> {
+    let k: u64 = c.len()
+    let long: f32 = 0.0
+    for i in 0..k { long = std.f32.max(long, o.pos(c[i].v).dist(o.pos(c[(i + 1) % k].v))) }
+    // The edge after a point belongs to a round corner.
+    let soft: Vec<bool> = []
+    let way: Vec<V3> = []
+    for i in 0..k { way.push(o.pos(c[(i + 1) % k].v).sub(o.pos(c[i].v)).unit()) }
+    for i in 0..k {
+        let (a, b): (f32, f32) = (way[(i + k - 1) % k].dot(way[i]), way[i].dot(way[(i + 1) % k]))
+        soft.push(o.pos(c[i].v).dist(o.pos(c[(i + 1) % k].v)) < long * 0.25 && a > 0.64 && b > 0.64)
+    }
+    let r: Vec<(u64, u64)> = []
+    for i in 0..k {
+        if soft[(i + k - 1) % k] { continue }
+        let n: u64 = 1
+        while n < k && soft[(i + n - 1) % k] { n += 1 }
+        // Each part must turn enough to have a corner, and not so far that it is an end of its own.
+        let (x, y): (V3, V3) = (way[(i + k - 1) % k], way[(i + n - 1) % k])
+        if n == 1 || (up.dot(x.cross(y)) > 0.3 && x.dot(y) > -0.3) { r.push((i, n)) } else { for j in 0..n { r.push(((i + j) % k, 1)) } }
+    }
+    if r.len() < 3 { r = []; for i in 0..k { r.push((i, 1)) } }
+    r
+}
 /// Shrinks each selected face to an opening with round corners, `width` inside its outline and `depth` below it, with straight walls.
 /// `round`: how far the corners reach along the sides, in `steps` pieces each. `bow`: how much the sides curve, as a part of their length.
 pub fn Obj.opening(mut o: Obj, width: f32, depth: f32, round: f32, steps: u32, bow: f32) {
@@ -120,17 +155,25 @@ pub fn Obj.opening(mut o: Obj, width: f32, depth: f32, round: f32, steps: u32, b
     for f in 0..o.f.len() {
         if !o.f[f].sel { continue }
         let c: Vec<Corner> = o.f[f].c.clone()
-        let k: u64 = c.len()
         let up: V3 = o.normal(f)
         if up.len() < 0.5 { continue }
         let mid: V3 = o.middle(f)
+        let turns: Vec<(u64, u64)> = form_corners(o, c, up)
+        let k: u64 = turns.len()
+        // Where the sides next to each corner meet.
+        let out: Vec<V3> = []
+        for (i, n) in turns {
+            let (p, q): (V3, V3) = (o.pos(c[i].v), o.pos(c[(i + n - 1) % c.len()].v))
+            let (dx, dy): (V3, V3) = (p.sub(o.pos(c[(i + c.len() - 1) % c.len()].v)).unit(), o.pos(c[(i + n) % c.len()].v).sub(q).unit())
+            out.push(if n == 1 { p } else { p.along(dx, up.dot(q.sub(p).cross(dy)) / up.dot(dx.cross(dy))) })
+        }
         // The outline moved in, but never past the middle.
         let room: f32 = 1e30
-        for i in 0..k { let (p, q): (V3, V3) = (o.pos(c[i].v), o.pos(c[(i + 1) % k].v)); room = std.f32.min(room, up.cross(q.sub(p)).unit().dot(mid.sub(p))) }
+        for i in 0..k { let (p, q): (V3, V3) = (out[i], out[(i + 1) % k]); room = std.f32.min(room, up.cross(q.sub(p)).unit().dot(mid.sub(p))) }
         let in_: f32 = std.f32.clamp(edit_num(width), std.f32.max(room, 0.0) * 0.01, std.f32.max(room, 0.0) * 0.9)
         let at: Vec<V3> = []
         for i in 0..k {
-            let (a, p, q): (V3, V3, V3) = (o.pos(c[(i + k - 1) % k].v), o.pos(c[i].v), o.pos(c[(i + 1) % k].v))
+            let (a, p, q): (V3, V3, V3) = (out[(i + k - 1) % k], out[i], out[(i + 1) % k])
             at.push(p.along(edit_miter([up.cross(p.sub(a)).unit(), up.cross(q.sub(p)).unit()], 20.0), in_))
         }
         // Curved sides keep their middle, so the corners come in.
@@ -172,7 +215,11 @@ pub fn Obj.opening(mut o: Obj, width: f32, depth: f32, round: f32, steps: u32, b
         same.sel = false
         for i in 0..k {
             let j: u64 = (i + 1) % k
-            let q: Vec<Corner> = [c[i], c[j]]
+            // From the middle of one corner to the middle of the next.
+            let q: Vec<Corner> = []
+            let e: u64 = turns[i].0 + turns[i].1 / 2
+            let z: u64 = turns[j].0 + turns[j].1 / 2
+            loop { q.push(c[e % c.len()]); if e % c.len() == z % c.len() { break }; e += 1 }
             let from: u64 = half[i]
             let s: u64 = half[j] + if half[j] <= from { m } else { 0 }
             loop { q.push(ring[s % m]); if s == from { break }; s -= 1 }

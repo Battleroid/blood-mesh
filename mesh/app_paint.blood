@@ -640,6 +640,9 @@ pub fn App.mask_on(a: App, i: u64) -> Vec<bool> {
 /// Points a picture that goes straight through at the faces that are picked, and makes it as wide as they are.
 pub fn App.aim(a: App, mut p: Place) -> bool {
     if a.kind != FACES { return false }
+    a.aim_picked(mut p)
+}
+priv fn App.aim_picked(a: App, mut p: Place) -> bool {
     for o in a.m.objs {
         if o.hidden || o.selected_verts(FACES).len() == 0 { continue }
         let n: V3 = V3 {}
@@ -660,8 +663,43 @@ pub fn App.aim(a: App, mut p: Place) -> bool {
     }
     false
 }
-/// A photo on the faces that are picked, or on everything.
+/// The picked faces hang together and look about the same way, like curved glass: one picture goes on all of them.
+priv fn App.one_side(a: App) -> bool {
+    let n: u64 = 0
+    let one: bool = true
+    for o in a.m.objs {
+        let (sum, all): (V3, f32) = (V3 {}, 0.0)
+        let seen: Vec<bool> = Vec.filled(o.v.len(), false)
+        let left: Vec<u64> = []
+        for f in 0..o.f.len() { if o.f[f].sel && !o.hidden { let k: V3 = o.area2(f); sum = sum.add(k); all += k.len(); left.push(f) } }
+        if left.len() == 0 { continue }
+        n += 1
+        if left.len() < 2 || sum.len() < all * 0.8 { return false }
+        for c in o.f[left[0]].c { seen[c.v.to_u64()] = true }
+        loop {
+            let rest: Vec<u64> = []
+            for f in left { let near: bool = false; for c in o.f[f].c { if seen[c.v.to_u64()] { near = true } }; if near { for c in o.f[f].c { seen[c.v.to_u64()] = true } } else { rest.push(f) } }
+            if rest.len() == 0 { break }
+            if rest.len() == left.len() { one = false; break }
+            left = rest
+        }
+    }
+    n == 1 && one
+}
+/// A photo on the faces or the objects that are picked, or on everything.
 pub fn App.add_picture(mut a: App, move p: Picture) {
+    // Picked objects count as all of their faces.
+    let (some, all): (u64, u64) = (0, 0)
+    for o in a.m.objs { if !o.hidden { all += 1; if o.sel { some += 1 } } }
+    if a.kind != OBJECTS || a.mode != MODEL || some == 0 || some == all { a.lay_picture(p); return }
+    let was: Vec<Vec<bool>> = []
+    for o in mut a.m.objs { let l: Vec<bool> = []; for f in mut o.f { l.push(f.sel); f.sel = o.sel && !o.hidden }; was.push(l) }
+    a.kind = FACES
+    a.lay_picture(p)
+    for i in 0..a.m.objs.len() { for f in 0..a.m.objs[i].f.len() { a.m.objs[i].f[f].sel = was[i][f] } }
+    a.kind = OBJECTS
+}
+priv fn App.lay_picture(mut a: App, move p: Picture) {
     let was: Head = a.s.head()
     let some: bool = a.on_faces()
     p.id = 1
@@ -670,7 +708,7 @@ pub fn App.add_picture(mut a: App, move p: Picture) {
     let (lo, hi): (V3, V3) = a.bounds(some)
     let size: f32 = std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z))
     let l: Layer = Layer { name: a.layer_name(p.name), kind: PICTURE, picture: id, a: Stuff { on: 1 }, place: Place { size: std.f32.max(size, 0.01), mode: if some { 3 } else { 0 } }, tune: Tune { size: 0, colors: 32, dither: 2, sharp: 0.25 } }
-    if l.place.mode == 3 { l.place.size = 1.0 }
+    if l.place.mode == 3 { l.place.size = 1.0; if a.one_side() && a.aim_picked(mut l.place) { l.place.mode = 1 } }
     a.s.pictures.push(p)
     let at: u64 = a.above()
     let i: u64 = a.s.add(l, at)
