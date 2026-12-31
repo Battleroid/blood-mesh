@@ -152,7 +152,7 @@ pub struct App {
     pub plate: Vec<u8> = []
     pub now: f64 = 0.0
     pub was: f64 = 0.0
-    pub out: Out = Out {}
+    pub out: Out
 }
 
 pub const GRIDS: [f32; 7] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625]
@@ -160,7 +160,7 @@ pub const GRID_NAMES: [str; 7] = ["1 m", "1/2", "1/4", "1/8", "1/16", "1/32", "1
 pub fn App.step(a: App) -> f32 { GRIDS[std.num.min(a.grid, 6)] }
 
 pub fn App.new() -> App {
-    let a: App = App { u: Ui.new(), s: Surface.new(128) }
+    let a: App = App { u: Ui.new(), s: Surface.new(128), out: Out {} }
     for side in [0u8, 1 + LOOK_TOP, 1 + LOOK_FRONT, 1 + LOOK_RIGHT] { a.ports.push(Port { side }) }
     a.start()
     a
@@ -329,7 +329,8 @@ pub fn App.frame(mut a: App, w: f32, h: f32, dpr: f32, now: f64) -> bool {
 /// Shows the finished material in the light.
 pub fn App.lit(a: App) -> bool { a.mode != MODEL || a.work == SHOW_ALL }
 
-pub fn App.layout(mut a: App, all: Rect) {
+pub fn App.layout(mut a: App, whole: Rect) {
+    let all: Rect = whole
     a.top_bar(all.cut_top(44.0))
     a.over.clear()
     if a.mode != PREVIEW { a.tools(all.cut_left(72.0)) } else { a.shows(all.cut_left(148.0)) }

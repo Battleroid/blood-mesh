@@ -4,14 +4,14 @@ namespace mesh
 pub struct Bag { pub reading: bool = false, pub text: str = "", at: Map<str, str> = Map.new(), room: str = "" }
 pub fn Bag.of(text: str) -> Bag {
     let b: Bag = Bag { reading: true }
-    for l in text.split("\n") { if l.find("=") is .Some(i) { b.at.insert(l[..i].clone(), l[i + 1..].clone()) } }
+    for l in text.split("\n") { if (try l.find("=")) is .Ok(i) { b.at.insert(l[..i].clone(), l[i + 1..].clone()) } }
     b
 }
 /// The names that follow belong to `name`.
 pub fn Bag.inside(mut b: Bag, name: str) { b.room = name.clone() }
 pub fn Bag.word(mut b: Bag, name: str, mut v: str) {
     let k: str = "${b.room}.$name"
-    if b.reading { if b.at.get(k) is .Some(s) { v = s.clone() }; return }
+    if b.reading { if (try b.at.get(k)) is .Ok(s) { v = s.clone() }; return }
     let s: str = v.replace("\n", " ").replace("\r", " ")
     b.text = "${b.text}$k=$s\n"
 }

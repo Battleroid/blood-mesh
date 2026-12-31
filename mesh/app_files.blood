@@ -110,17 +110,18 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
 /// Takes in a file. `about`: what it was asked for.
 pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     a.drop_grip()
-    let end: str = std.text.ascii_lower_str(if name.rfind(".") is .Some(i) { name[i..].clone() } else { "" })
-    let base: str = if name.rfind(".") is .Some(i) { name[..i].clone() } else { name.clone() }
+    let dot: u64 = name.rfind(".") catch { _ => name.len() }
+    let end: str = std.text.ascii_lower_str(name[dot..].clone())
+    let base: str = name[..dot].clone()
     let what: u32 = about
     if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" { FOR_PALETTE } else { FOR_PICTURE } }
     if what == FOR_PROJECT || what == FOR_RESTORE {
-        (try a.load(bytes)) catch { e => { a.u.toast("$name: ${e.why}"); return } }
+        a.load(bytes) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project() }) } else { a.saved = false }
         return
     }
     if what == FOR_IMPORT {
-        let got: Loaded = (if end == ".obj" { ObjFile.read(bytes) } else { Glb.read(bytes) }) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
+        let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else { Glb.read(bytes)? } } catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         a.take_in(got, base)
         return
     }

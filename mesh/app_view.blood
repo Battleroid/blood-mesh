@@ -12,7 +12,6 @@ pub struct Out {
     pub shots: Vec<u32> = []
     pub sky: Vec<f32> = []
     pub sky_w: u32 = 0
-    pub map: (u32, u32, u32, u32) = (0, 0, 0, 0)
     pub slots: u32 = 0
 }
 
@@ -133,7 +132,8 @@ pub fn App.nearest(a: App, port: u64, at: V2, kind: u8, reach: f32) -> Option<(u
 
 // ---------- The views and what the mouse does in them ----------
 
-pub fn App.views(mut a: App, all: Rect) {
+pub fn App.views(mut a: App, whole: Rect) {
+    let all: Rect = whole
     if a.four && a.mode != PREVIEW {
         let top: Rect = all.cut_top(std.f32.floor(all.h * 0.5))
         let (l, r): (Rect, Rect) = (top.cut_left(std.f32.floor(top.w * 0.5)), top)

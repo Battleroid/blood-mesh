@@ -386,7 +386,7 @@ pub fn App.places_step(mut a: App, name: str, what: u8, d: V2) {
         let n: V2 = V2 {}
         let k: f32 = 0.0
         let (lo, hi): (V3, V3) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
-        for q in 0..o.f.len() { if o.f[q].sel { for c in o.f[q].c { n = n.add(c.uv); k += 1.0; let p: V3 = o.pos(c.v); let s: V3 = v3(p.dot(r), -p.dot(u), 0.0); lo = lo.min(s); hi = hi.max(s) } } }
+        for q in 0..o.f.len() { if o.f[q].sel { for j in 0..o.f[q].c.len() { let c: Corner = o.f[q].c[j]; n = n.add(c.uv); k += 1.0; let p: V3 = o.pos(c.v); let s: V3 = v3(p.dot(r), -p.dot(u), 0.0); lo = lo.min(s); hi = hi.max(s) } } }
         if k == 0.0 { continue }
         any = true
         n = n.scale(1.0 / k)
@@ -511,8 +511,8 @@ pub fn App.picture_choice(mut a: App, name: str, mut id: u32, about: u32) -> boo
 pub fn App.ready_button(mut a: App, id: str, to: u8) {
     let name: str = "ready $id"
     if a.u.button(["Materials…", "Materials…", "Materials…", "Material…"][std.num.min(to.to_u64(), 3)], icon: ICON_SPHERE) { a.u.open_popup(name, a.u.last_place()) }
-    if a.u.popup(name, 372.0, 460.0, side: true) is .Some(r) {
-        a.u.column(r, name: name, pad: 10.0)
+    if a.u.popup(name, 372.0, 460.0, true) is .Some(r) {
+        a.u.column(r, name: name.clone(), pad: 10.0)
         let t: Vec<Tile> = []
         for i in 0..stuff_count() { t.push(ready_tile(i)) }
         if a.u.tiles("tiles", t, NO_TILE, 62.0) is .Some(i) {
@@ -659,13 +659,13 @@ pub fn App.layers_panel(mut a: App) {
     for i in 0..wear_count() { wear.push(Item { name: wear_at(i).name }) }
     let none: u64 = NO_TILE
     a.u.split(1, 26.0)
-    if a.u.menu("Add wear", wear, icon: ICON_PLUS) is .Some(i) { a.add_layer(wear_at(i)) }
+    if a.u.menu("Add wear", wear, ICON_PLUS) is .Some(i) { a.add_layer(wear_at(i)) }
     a.new_fill()
     if a.s.find(a.layer) is .Some(i) { a.layer_panel(i) }
 }
 /// The materials that a new fill can be made of.
 pub fn App.new_fill(mut a: App) {
-    if a.u.popup("ready new", 372.0, 460.0, side: true) is .Some(r) {
+    if a.u.popup("ready new", 372.0, 460.0, true) is .Some(r) {
         a.u.column(r, name: "new fill", pad: 10.0)
         let t: Vec<Tile> = []
         for i in 0..stuff_count() { t.push(ready_tile(i)) }

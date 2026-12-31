@@ -6,7 +6,7 @@ namespace mesh
 
 /// A lamp. `at`: where, in model sizes from the middle, x right, y up, z to the front. `power`: on a white surface one model size away.
 /// `size`: how wide it glows, in model sizes. `cone`: degrees around `aim` it shines into, 180 is all around. `follow`: sits at the camera, `at` is then sideways, up and back from it.
-@derive(Copy) pub struct Lamp {
+@derive(Copy, Eq) pub struct Lamp {
     pub on: bool = false
     pub at: V3 = V3 { x: 0.0, y: 1.5, z: 1.5 }
     pub color: [u8; 3] = [255, 255, 255]
@@ -22,7 +22,7 @@ namespace mesh
 /// `picture`: the id of the picture in use, 0 none. `picture_boost`: how much brighter than white the whites of an ordinary photo are.
 /// `curve`: 0 true colors, 1 film, 2 none. `back`: 0 two colors, 1 one color, 2 the surroundings, 3 stars, 4 see-through. `floor`: 0 none, 1 shadows only, 2 lit ground.
 /// `flicker`: how much the lamps waver.
-@derive(Copy) pub struct Lights {
+@derive(Copy, Eq) pub struct Lights {
     pub sun_on: bool = true
     pub sun_turn: f32 = 35.0
     pub sun_height: f32 = 45.0
