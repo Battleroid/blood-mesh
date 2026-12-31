@@ -1,0 +1,328 @@
+namespace mesh
+priv fn wrap_try_obj(id: u32, p: [V3], faces: [[u32; 4]]) -> Obj {
+    let o: Obj = Obj { id, name: "t" }
+    for a in p { o.v.push(Vert { p: a }) }
+    for f in faces {
+        let c: Vec<Corner> = []
+        for i in 0..4u64 { if i == 0 || f[i] != f[i - 1] { c.push(Corner { v: f[i] }) } }
+        o.f.push(Face { c })
+    }
+    o
+}
+priv fn wrap_try_box(a: f32, b: f32, c: f32) -> Obj {
+    wrap_try_obj(1, [v3(0.0, 0.0, 0.0), v3(a, 0.0, 0.0), v3(a, b, 0.0), v3(0.0, b, 0.0), v3(0.0, 0.0, c), v3(a, 0.0, c), v3(a, b, c), v3(0.0, b, c)],
+        [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [3, 7, 6, 2], [0, 4, 7, 3], [1, 2, 6, 5]])
+}
+/// Sides first, then the lower and the upper cap.
+priv fn wrap_try_tube(n: u64, r: f32, h: f32) -> Obj {
+    let o: Obj = Obj { id: 2, name: "tube" }
+    let low: Vec<Corner> = []
+    let top: Vec<Corner> = []
+    for i in 0..n {
+        let (s, c): (f32, f32) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / n.to_f32())
+        o.v.push(Vert { p: v3(r * s, 0.0, r * c) })
+        o.v.push(Vert { p: v3(r * s, h, r * c) })
+        let a: u32 = i.to_u32() * 2
+        let b: u32 = ((i + 1) % n).to_u32() * 2
+        o.f.push(Face { c: [Corner { v: a }, Corner { v: b }, Corner { v: b + 1 }, Corner { v: a + 1 }] })
+        top.push(Corner { v: a + 1 })
+        low.push(Corner { v: ((n - i) % n).to_u32() * 2 })
+    }
+    o.f.push(Face { c: low })
+    o.f.push(Face { c: top })
+    o
+}
+priv fn wrap_try_at(n: u64, m: u64, ring: bool, j: u64, i: u64) -> u32 { (if ring { (j % m) * n + i % n } else if j == 0 { 0 } else if j == m { m * n } else { j * n + i % n }).to_u32() }
+/// Rings of quads around `y`, triangles at the poles. `hole` above 0 makes it a ring instead.
+priv fn wrap_try_ball(n: u64, m: u64, hole: f32) -> Obj {
+    let o: Obj = Obj { id: 3, name: "ball" }
+    let ring: bool = hole > 0.0
+    for j in 0..m + 1 {
+        let (s, c): (f32, f32) = std.f32.sin_cos(j.to_f32() * (if ring { std.f32.TAU } else { std.f32.PI }) / m.to_f32())
+        for i in 0..n {
+            let (a, b): (f32, f32) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / n.to_f32())
+            let r: f32 = hole + s * 0.5
+            o.v.push(Vert { p: v3(r * a, c * 0.5, r * b) })
+        }
+    }
+    for j in 0..m {
+        for i in 0..n {
+            let (a, b, c, d): (u32, u32, u32, u32) = (wrap_try_at(n, m, ring, j + 1, i), wrap_try_at(n, m, ring, j + 1, i + 1), wrap_try_at(n, m, ring, j, i + 1), wrap_try_at(n, m, ring, j, i))
+            if c == d { o.f.push(Face { c: [Corner { v: a }, Corner { v: b }, Corner { v: c }] }) }
+            else if a == b { o.f.push(Face { c: [Corner { v: a }, Corner { v: c }, Corner { v: d }] }) }
+            else { o.f.push(Face { c: [Corner { v: a }, Corner { v: b }, Corner { v: c }, Corner { v: d }] }) }
+        }
+    }
+    o
+}
+/// Uneven ground of `n` by `n` quads.
+priv fn wrap_try_hills(n: u64, bump: f32) -> Obj {
+    let r: std.rand.Rng = std.rand.seeded(3)
+    let o: Obj = Obj { id: 4, name: "hills" }
+    let k: u32 = n.to_u32() + 1
+    for j in 0..n + 1 { for i in 0..n + 1 { o.v.push(Vert { p: v3(i.to_f32(), r.range_f32(0.0, 1.0) * bump, j.to_f32()) }) } }
+    for j in 0..k - 1 { for i in 0..k - 1 { let a: u32 = j * k + i; o.f.push(Face { c: [Corner { v: a }, Corner { v: a + k }, Corner { v: a + k + 1 }, Corner { v: a + 1 }] }) } }
+    o
+}
+priv fn wrap_try_model(move o: Obj) -> Model { let m: Model = Model {}; m.objs.push(o); m }
+/// Everything is mapped, inside the texture, free of overlaps, and islands keep their distance.
+priv fn wrap_expect(m: Model, side: u32, gap: u32) {
+    let s: f32 = side.to_f32()
+    for o in m.objs { for f in o.f { assert f.mapped; for c in f.c { assert c.uv.x >= 0.0 && c.uv.x <= 1.0 && c.uv.y >= 0.0 && c.uv.y <= 1.0 } } }
+    let c: Chart = Chart.make(m, side)
+    // Points inside every triangle must not be inside a triangle of another face.
+    let hits: u64 = 0
+    for t in c.tris {
+        for w in [v3(0.34, 0.33, 0.33), v3(0.8, 0.1, 0.1), v3(0.1, 0.8, 0.1), v3(0.1, 0.1, 0.8), v3(0.48, 0.48, 0.04), v3(0.04, 0.48, 0.48), v3(0.48, 0.04, 0.48)] {
+            let q: V2 = t.uv[0].scale(w.x).add(t.uv[1].scale(w.y)).add(t.uv[2].scale(w.z))
+            for u in c.tris {
+                if u.face == t.face && u.obj == t.obj { continue }
+                let near: f32 = 1e9
+                let turn: f32 = if u.uv[1].sub(u.uv[0]).cross(u.uv[2].sub(u.uv[0])) < 0.0 { -1.0 } else { 1.0 }
+                for k in 0..3u64 { let e: V2 = u.uv[(k + 1) % 3].sub(u.uv[k]); near = std.f32.min(near, e.cross(q.sub(u.uv[k])) * turn / std.f32.max(e.len(), 1e-9) * s) }
+                if near > 0.1 { hits += 1 }
+            }
+        }
+    }
+    assert hits == 0
+    let n: i64 = side.to_i64()
+    let g: i64 = gap.to_i64()
+    let close: u64 = 0
+    for y in 0..n { for x in 0..n {
+        let a: u32 = c.face[(y * n + x).to_u64()]
+        if a == 0 { continue }
+        for j in y..std.num.min(y + g + 1, n) { for i in std.num.max(x - g, 0)..std.num.min(x + g + 1, n) {
+            let b: u32 = c.face[(j * n + i).to_u64()]
+            if b != 0 && c.tris[b.to_u64() - 1].island != c.tris[a.to_u64() - 1].island { close += 1 }
+        } }
+    } }
+    assert close == 0
+}
+priv fn wrap_try_islands(m: Model) -> u64 { let s: std.Set<u32> = std.Set.new(); for o in m.objs { for f in o.f { let _ = s.insert(f.island) } }; s.len() }
+priv fn wrap_try_whole(x: f32) -> bool { std.f32.abs(x - std.f32.round(x)) < 0.0005 }
+
+test "a box gets six exact rectangles on whole dots" {
+    for size in [v3(1.0, 1.0, 1.0), v3(4.0, 2.0, 0.5), v3(0.3, 0.7, 1.9), v3(0.1, 3.0, 0.1), v3(5.0, 0.02, 5.0), v3(1e-4, 2e-4, 1e-4), v3(3e7, 1e7, 2e7)] {
+        for side in [32u32, 64, 128, 1024] {
+            let m: Model = wrap_try_model(wrap_try_box(size.x, size.y, size.z))
+            assert m.unwrap(side, 2, true) > 0.0
+            wrap_expect(m, side, 2)
+            let s: f32 = side.to_f32()
+            for f in m.objs[0].f {
+                for i in 0..4u64 {
+                    let a: V2 = f.c[i].uv.scale(s)
+                    let b: V2 = f.c[(i + 1) % 4].uv.scale(s)
+                    assert wrap_try_whole(a.x) && wrap_try_whole(a.y)
+                    assert (a.x == b.x) != (a.y == b.y)
+                }
+                // Not mirrored: corners run counterclockwise as seen, v grows downward.
+                assert f.c[1].uv.sub(f.c[0].uv).cross(f.c[2].uv.sub(f.c[0].uv)) < 0.0
+            }
+        }
+    }
+}
+test "a cube is a strip of four and two squares, sides up" {
+    let m: Model = wrap_try_model(wrap_try_box(1.0, 1.0, 1.0))
+    assert m.unwrap(64, 1, true) == 16.0
+    assert m.density(64) == 16.0
+    assert wrap_try_islands(m) == 3
+    let most: u64 = 0
+    for f in 0..6u64 { most = std.num.max(most, m.island_faces(0, f).len()) }
+    assert most == 4
+}
+test "the sides of a tube are one strip" {
+    let m: Model = wrap_try_model(wrap_try_tube(8, 0.5, 1.0))
+    let d: f32 = m.unwrap(128, 2, true)
+    assert d > 30.0
+    wrap_expect(m, 128, 2)
+    assert m.island_faces(0, 0).len() == 8 && m.island_faces(0, 8).len() == 1 && m.island_faces(0, 9).len() == 1
+    // All eight are equally wide, and up is up.
+    for f in 0..8u64 {
+        let w: f32 = std.f32.abs(m.objs[0].f[f].c[1].uv.x - m.objs[0].f[f].c[0].uv.x)
+        assert w == std.f32.abs(m.objs[0].f[0].c[1].uv.x - m.objs[0].f[0].c[0].uv.x) && wrap_try_whole(w * 128.0)
+        assert m.objs[0].f[f].c[2].uv.y < m.objs[0].f[f].c[1].uv.y
+    }
+}
+/// The least and the most dots per meter of the faces, by area.
+priv fn wrap_try_spread(m: Model, side: u32) -> (f32, f32) {
+    let lo: f32 = 1e30
+    let hi: f32 = 0.0
+    for o in m.objs {
+        for f in 0..o.f.len() {
+            let a: f32 = 0.0
+            for i in 1..o.f[f].c.len() - 1 { a += o.f[f].c[i].uv.sub(o.f[f].c[0].uv).cross(o.f[f].c[i + 1].uv.sub(o.f[f].c[0].uv)) }
+            let d: f32 = std.f32.sqrt(std.f32.abs(a) / o.area2(f).len()) * side.to_f32()
+            lo = std.f32.min(lo, d)
+            hi = std.f32.max(hi, d)
+        }
+    }
+    (lo, hi)
+}
+priv fn wrap_try_mix() -> Model {
+    let m: Model = Model {}
+    m.objs.push(wrap_try_box(1.0, 1.0, 1.0))
+    m.objs.push(wrap_try_box(4.0, 2.0, 0.5))
+    m.objs.push(wrap_try_tube(8, 0.5, 1.0))
+    m.objs.push(wrap_try_ball(12, 8, 0.0))
+    m.objs.push(wrap_try_ball(12, 8, 1.2))
+    m
+}
+test "dots are the same size everywhere" {
+    let m: Model = wrap_try_mix()
+    let d: f32 = m.unwrap(1024, 2, true)
+    let (lo, hi): (f32, f32) = wrap_try_spread(m, 1024)
+    assert lo > d * 0.85 && hi < d * 1.15
+    assert std.f32.abs(m.density(1024) - d) < d * 0.02
+}
+test "islands never overlap and keep their distance" {
+    let all: Vec<Model> = [wrap_try_mix(), wrap_try_model(wrap_try_ball(12, 8, 0.0)), wrap_try_model(wrap_try_ball(12, 8, 1.2)), wrap_try_model(wrap_try_ball(7, 5, 0.6)), wrap_try_model(wrap_try_tube(24, 2.0, 0.3)), wrap_try_model(wrap_try_tube(3, 0.2, 4.0)), wrap_try_model(wrap_try_hills(10, 0.4)), wrap_try_model(wrap_try_hills(10, 2.0)), wrap_try_model(wrap_try_ball(20, 6, 0.3))]
+    for i in 0..all.len() {
+        for side in [128u32, 512] {
+            let gap: u32 = if side == 128 { 1 } else { 4 }
+            assert all[i].unwrap(side, gap, true) > 0.0
+            wrap_expect(all[i], side, gap)
+        }
+    }
+    // A ball is a few pieces, not dozens.
+    assert wrap_try_islands(all[1]) <= 4
+}
+test "cuts are kept" {
+    let o: Obj = wrap_try_tube(8, 0.5, 1.0)
+    o.cuts = [edge_key(2, 3), edge_key(10, 11)]
+    let m: Model = wrap_try_model(move o)
+    let _ = m.unwrap(128, 1, true)
+    assert m.island_faces(0, 1).len() == 4 && m.island_faces(0, 5).len() == 4 && m.island_faces(0, 0).len() == 4
+}
+test "new faces find room and the others stay" {
+    let m: Model = wrap_try_model(wrap_try_box(1.0, 1.0, 1.0))
+    let d: f32 = m.unwrap(128, 2, true)
+    let old: Vec<Corner> = []
+    for f in m.objs[0].f { old.append_copy(f.c) }
+    assert m.unwrap(128, 2, false) == d
+    m.objs.push(wrap_try_box(0.5, 0.5, 0.5))
+    assert m.unwrap(128, 2, false) == d
+    wrap_expect(m, 128, 2)
+    assert wrap_try_islands(m) == 6
+    let (lo, hi): (f32, f32) = wrap_try_spread(m, 128)
+    assert lo == d && hi == d
+    // Too much for the room left: nothing changes.
+    m.objs.push(wrap_try_box(3.0, 3.0, 3.0))
+    assert m.unwrap(128, 2, false) == 0.0
+    assert !m.objs[2].f[0].mapped && m.objs[1].f[0].mapped
+    let i: u64 = 0
+    for f in m.objs[0].f { for c in f.c { assert c.uv.x == old[i].uv.x && c.uv.y == old[i].uv.y; i += 1 } }
+    assert m.unwrap(128, 2, true) > 0.0
+    wrap_expect(m, 128, 2)
+}
+test "the same shape is always unwrapped the same way" {
+    let a: Model = wrap_try_mix()
+    let b: Model = wrap_try_mix()
+    assert a.unwrap(256, 2, true) == b.unwrap(256, 2, true)
+    for o in 0..a.objs.len() { for f in 0..a.objs[o].f.len() { for c in 0..a.objs[o].f[f].c.len() { let p: V2 = a.objs[o].f[f].c[c].uv; let q: V2 = b.objs[o].f[f].c[c].uv; assert p.x == q.x && p.y == q.y } } }
+}
+test "nothing and flat faces do not matter" {
+    let m: Model = Model {}
+    assert m.unwrap(64, 1, true) == 0.0 && m.unwrap(64, 1, false) == 0.0 && m.density(64) == 0.0
+    m.objs.push(Obj { id: 1, name: "none" })
+    assert m.unwrap(64, 1, true) == 0.0
+    // A point, a line, a two-cornered and an empty face, and one good one.
+    let o: Obj = wrap_try_obj(2, [v3(1.0, 1.0, 1.0), v3(1.0, 1.0, 1.0), v3(2.0, 1.0, 1.0), v3(3.0, 1.0, 1.0), v3(1.0, 4.0, 1.0)], [[0, 1, 0, 1], [0, 2, 3, 3], [0, 3, 4, 4]])
+    o.f.push(Face { c: [Corner { v: 0 }, Corner { v: 3 }] })
+    o.f.push(Face { c: [] })
+    m.objs.push(move o)
+    for side in [0u32, 1, 2, 32, 100, 2048] { for gap in [0u32, 1, 99999] {
+        assert m.unwrap(side, gap, true) > 0.0
+        for f in m.objs[1].f { assert f.mapped; for c in f.c { assert c.uv.x >= 0.0 && c.uv.x <= 1.0 && c.uv.y >= 0.0 && c.uv.y <= 1.0 } }
+    } }
+    assert m.island_faces(9, 0).len() == 0 && m.island_faces(1, 99).len() == 0
+}
+test "more faces than dots still all get a place" {
+    let m: Model = Model {}
+    for i in 0..60u64 { m.objs.push(wrap_try_box(1.0 + i.to_f32() * 0.1, 1.0, 0.1)) }
+    assert m.unwrap(16, 2, true) > 0.0
+    for o in m.objs { for f in o.f { assert f.mapped; for c in f.c { assert c.uv.x >= 0.0 && c.uv.x <= 1.0 && c.uv.y >= 0.0 && c.uv.y <= 1.0 } } }
+}
+test "messy shapes get a place and trap nothing" {
+    let r: std.rand.Rng = std.rand.seeded(7)
+    for round in 0..150u64 {
+        let m: Model = Model {}
+        for k in 0..r.below(3) + 1 {
+            let o: Obj = Obj { id: k.to_u32(), name: "mess" }
+            let size: f32 = [1.0f32, 1e-7, 1e12, 0.01, 1e30][r.below(5)]
+            let n: u64 = r.below(12) + 1
+            for _ in 0..n {
+                let p: V3 = v3(r.range_f32(-size, size), r.range_f32(-size, size), r.range_f32(-size, size))
+                // Often on a grid, so that spots, lines and planes are shared.
+                if round % 2 == 0 { p = v3(std.f32.round(p.x / size * 2.0) * size, std.f32.round(p.y / size * 2.0) * size, std.f32.round(p.z / size) * size) }
+                o.v.push(Vert { p })
+            }
+            for _ in 0..r.below(14) {
+                let c: Vec<Corner> = []
+                for _ in 0..r.below(8) { c.push(Corner { v: r.below(n).to_u32(), uv: v2(r.range_f32(-1.0, 2.0), r.range_f32(-1.0, 2.0)) }) }
+                o.f.push(Face { c, sel: r.below(2) == 0, mapped: r.below(3) == 0, island: r.below(4).to_u32() })
+            }
+            for _ in 0..r.below(4) { o.cuts.push(edge_key(r.below(n).to_u32(), r.below(n).to_u32())) }
+            m.objs.push(move o)
+        }
+        let side: u32 = [32u32, 64, 96, 128][r.below(4)]
+        let c: Chart = Chart.make(m, side)
+        let _ = m.unwrap(side, 2, false)
+        let d: f32 = m.unwrap(side, r.below(4).to_u32(), true)
+        assert std.f32.is_finite(d)
+        for o in m.objs { for f in o.f { assert f.mapped; for c in f.c { assert c.uv.x >= 0.0 && c.uv.x <= 1.0 && c.uv.y >= 0.0 && c.uv.y <= 1.0 } } }
+        let e: Chart = Chart.make(m, side)
+        assert c.moved(e).len() == e.face.len() && e.pad(3).len() == e.face.len()
+        for i in 0..e.face.len() / 7 { let p: V3 = e.point(i * 7); assert std.f32.is_finite(p.x + e.normal(i * 7).x) }
+        for t in e.tris { let (u, v): (V3, V3) = Chart.tangent(t); assert std.f32.is_finite(u.x + v.x) }
+        for k in 0..m.objs.len() {
+            m.objs[k].uv_turn(-3, side)
+            m.objs[k].uv_flip(true)
+            m.objs[k].uv_scale(v2(-2.0, 0.0), V2 {})
+            m.objs[k].uv_snap(0)
+            m.objs[k].fit()
+            for f in m.objs[k].f { if f.sel { for c in f.c { assert c.uv.x >= 0.0 && c.uv.x <= 1.0 && c.uv.y >= 0.0 && c.uv.y <= 1.0 } } }
+        }
+    }
+}
+
+priv fn wrap_try_same(a: V2, x: f32, y: f32) -> bool { std.f32.abs(a.x - x) < 1e-5 && std.f32.abs(a.y - y) < 1e-5 }
+test "a face fills the texture, up side up" {
+    let o: Obj = wrap_try_box(3.0, 1.0, 2.0)
+    for f in 0..6u64 { o.f[f].sel = f != 0 }
+    o.fit()
+    // The front: its first corner is at the lower left.
+    assert wrap_try_same(o.f[1].c[0].uv, 0.0, 1.0) && wrap_try_same(o.f[1].c[1].uv, 1.0, 1.0) && wrap_try_same(o.f[1].c[2].uv, 1.0, 0.0) && wrap_try_same(o.f[1].c[3].uv, 0.0, 0.0)
+    assert !o.f[0].mapped && o.f[1].island != o.f[2].island
+}
+test "faces are laid along two axes" {
+    let o: Obj = wrap_try_box(3.0, 1.0, 2.0)
+    o.f[1].sel = true
+    o.f[5].sel = true
+    o.project(v3(1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), 0.25)
+    assert wrap_try_same(o.f[1].c[0].uv, 0.0, 0.25) && wrap_try_same(o.f[1].c[2].uv, 0.75, 0.0)
+    assert o.f[1].mapped && o.f[1].island == o.f[5].island && o.f[1].island != 0
+}
+test "islands turn and flip on whole dots" {
+    let o: Obj = wrap_try_box(3.0, 1.0, 2.0)
+    o.f[1].sel = true
+    o.project(v3(1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), 0.0625)
+    o.uv_move(v2(0.25, 0.5))
+    // 3 by 1 dots at 4, 8 on a texture of 16.
+    let a: Vec<Corner> = o.f[1].c.clone()
+    o.uv_turn(1, 16)
+    for c in o.f[1].c { assert wrap_try_whole(c.uv.x * 16.0) && wrap_try_whole(c.uv.y * 16.0) }
+    // The upper left corner is now the upper right one.
+    assert o.f[1].c[3].uv.x > o.f[1].c[0].uv.x && o.f[1].c[3].uv.y == o.f[1].c[0].uv.y && o.f[1].c[2].uv.y > o.f[1].c[3].uv.y
+    o.uv_turn(3, 16)
+    for i in 0..4u64 { assert wrap_try_same(o.f[1].c[i].uv, a[i].uv.x, a[i].uv.y) }
+    o.uv_turn(2, 16)
+    assert wrap_try_same(o.f[1].c[0].uv, a[2].uv.x, a[2].uv.y)
+    o.uv_flip(true)
+    o.uv_flip(false)
+    for i in 0..4u64 { assert wrap_try_same(o.f[1].c[i].uv, a[i].uv.x, a[i].uv.y) }
+    o.uv_scale(v2(2.0, 1.0), v2(0.25, 0.5))
+    assert wrap_try_same(o.f[1].c[2].uv, 0.625, 0.5)
+    o.uv_move(v2(0.01, -0.01))
+    o.uv_snap(16)
+    assert wrap_try_same(o.f[1].c[2].uv, 0.625, 0.5)
+}

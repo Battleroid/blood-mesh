@@ -1,0 +1,125 @@
+namespace mesh
+test "every face owns dots, and they show it" {
+    let m: Model = wrap_try_mix()
+    let _ = m.unwrap(256, 2, true)
+    let c: Chart = Chart.make(m, 256)
+    let dots: Vec<u64> = Vec.filled(c.tris.len(), 0)
+    for i in 0..c.face.len() {
+        if c.face[i] == 0 { continue }
+        let t: Tri = c.tris[c.face[i].to_u64() - 1]
+        dots[c.face[i].to_u64() - 1] += 1
+        assert (i % 256).to_u32() >= t.x0 && (i % 256).to_u32() < t.x1 && (i / 256).to_u32() >= t.y0 && (i / 256).to_u32() < t.y1
+        // The spot is on the triangle's plane.
+        assert std.f32.abs(c.point(i).sub(t.p[0]).dot(t.n)) < 1e-4
+        assert c.normal(i).dot(m.objs[t.obj.to_u64()].normal(t.face.to_u64())) > 0.999
+    }
+    for o in 0..m.objs.len() { for f in 0..m.objs[o].f.len() {
+        let (from, to): (u64, u64) = c.of(o, f)
+        let sum: u64 = 0
+        for t in from..to { assert c.tris[t].obj.to_u64() == o && c.tris[t].face.to_u64() == f; sum += dots[t] }
+        assert to > from && sum > 0
+    } }
+    assert c.of(99, 0).1 == 0 && c.of(4, 100000).1 == 0
+}
+/// A square of 1 meter facing z, its upper left corner at a dot, 8 dots wide.
+priv fn chart_try_square(x: f32, y: f32) -> Obj {
+    let o: Obj = Obj { id: 1, name: "square" }
+    for p in [v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0)] { o.v.push(Vert { p }) }
+    let c: Vec<Corner> = []
+    for i in 0..4u32 { c.push(Corner { v: i, uv: v2((x + (if i > 1 { 8.0 } else { 0.0 })) / 32.0, (y + (if i == 1 || i == 2 { 8.0 } else { 0.0 })) / 32.0) }) }
+    o.f.push(Face { c, sel: true, mapped: true, island: 1 })
+    o
+}
+test "a dot knows its spot and its directions" {
+    let c: Chart = Chart.make(wrap_try_model(chart_try_square(4.0, 6.0)), 32)
+    let n: u64 = 0
+    for f in c.face { if f != 0 { n += 1 } }
+    assert n == 64
+    let p: V3 = c.point(7 * 32 + 6)
+    assert p.dist(v3(2.5 / 8.0, 1.0 - 1.5 / 8.0, 0.0)) < 1e-5
+    let (u, v): (V3, V3) = Chart.tangent(c.tris[0])
+    assert u.dist(v3(1.0, 0.0, 0.0)) < 1e-5 && v.dist(v3(0.0, -1.0, 0.0)) < 1e-5
+    assert c.point(0).len() == 0.0 && c.point(999999).len() == 0.0 && c.normal(0).len() == 0.0
+}
+test "thin and tiny faces still get dots" {
+    let o: Obj = chart_try_square(4.0, 6.0)
+    // A tenth of a dot high, between two middles, and one smaller than a dot.
+    for y in [20.1f32, 25.2] {
+        let c: Vec<Corner> = []
+        for i in 0..4u32 { c.push(Corner { v: i, uv: v2((3.1 + (if i > 1 { if y > 21.0 { 0.2 } else { 9.0 } } else { 0.0 })) / 32.0, (y + (if i == 1 || i == 2 { 0.1 } else { 0.0 })) / 32.0) }) }
+        o.f.push(Face { c, mapped: true, island: 2 })
+    }
+    let c: Chart = Chart.make(wrap_try_model(move o), 32)
+    let n: [u64; 3] = [0, 0, 0]
+    for f in c.face { if f != 0 { n[c.tris[f.to_u64() - 1].face.to_u64()] += 1 } }
+    assert n[0] == 64 && n[1] == 10 && n[2] == 1
+}
+test "the gaps take the nearest color" {
+    let m: Model = wrap_try_mix()
+    let _ = m.unwrap(64, 2, true)
+    let c: Chart = Chart.make(m, 64)
+    for reach in [0u32, 1, 3, 100] {
+        let p: Vec<u32> = c.pad(reach)
+        for i in 0..c.face.len() {
+            if c.face[i] != 0 { assert p[i].to_u64() == i; continue }
+            if reach > 3 && i % 37 != 0 { continue }
+            // Compared with looking at all dots around.
+            let (x, y): (i64, i64) = ((i % 64).to_i64(), (i / 64).to_i64())
+            let r: i64 = reach.to_i64()
+            let best: i64 = 1 << 40
+            for b in std.num.max(y - r, 0)..std.num.min(y + r + 1, 64) { for a in std.num.max(x - r, 0)..std.num.min(x + r + 1, 64) { if c.face[(b * 64 + a).to_u64()] != 0 { best = std.num.min(best, (a - x) * (a - x) + (b - y) * (b - y)) } } }
+            let (a, b): (i64, i64) = ((p[i] % 64).to_i64(), (p[i] / 64).to_i64())
+            if best == 1 << 40 { assert p[i].to_u64() == i } else { assert c.face[p[i].to_u64()] != 0 && (a - x) * (a - x) + (b - y) * (b - y) == best }
+        }
+    }
+}
+/// Every owned dot of `b` takes one of `a`, and each of those is taken once.
+priv fn chart_expect_copy(a: Chart, b: Chart) {
+    let t: Vec<u32> = a.moved(b)
+    let used: Vec<u32> = Vec.filled(a.face.len(), 0)
+    for i in 0..t.len() {
+        assert (t[i] == 0) == (b.face[i] == 0)
+        if t[i] != 0 { used[t[i].to_u64() - 1] += 1; assert a.point(t[i].to_u64() - 1).dist(b.point(i)) < 0.002 }
+    }
+    for i in 0..used.len() { assert used[i] == (if a.face[i] != 0 { 1 } else { 0 }) }
+}
+test "paint moves with its island as an exact copy" {
+    let shapes: Vec<Obj> = [wrap_try_box(1.0, 1.5, 0.7), wrap_try_tube(9, 0.5, 1.0), wrap_try_ball(9, 6, 0.0)]
+    for k in 0..shapes.len() {
+        let m: Model = wrap_try_model(shapes[k].clone())
+        let _ = m.unwrap(64, 1, true)
+        let a: Chart = Chart.make(m, 64)
+        chart_expect_copy(a, a)
+        // Everything to the lower right of a texture twice as wide, then turned.
+        for o in 0..m.objs[0].f.len() { m.objs[0].f[o].sel = true }
+        m.objs[0].uv_scale(v2(0.5, 0.5), V2 {})
+        let b: Chart = Chart.make(m, 128)
+        chart_expect_copy(a, b)
+        m.objs[0].uv_move(v2(37.0 / 128.0, 11.0 / 128.0))
+        let c: Chart = Chart.make(m, 128)
+        chart_expect_copy(b, c)
+        for q in 1..4i32 { m.objs[0].uv_turn(1, 128); let d: Chart = Chart.make(m, 128); chart_expect_copy(c, d); chart_expect_copy(d, b); assert q > 0 }
+    }
+}
+test "paint finds its spot after everything is packed anew" {
+    let m: Model = wrap_try_mix()
+    let _ = m.unwrap(256, 2, true)
+    let a: Chart = Chart.make(m, 256)
+    m.objs.push(wrap_try_box(3.0, 3.0, 3.0))
+    let d: f32 = m.unwrap(256, 2, true)
+    let b: Chart = Chart.make(m, 256)
+    let t: Vec<u32> = a.moved(b)
+    let far: u64 = 0
+    for i in 0..t.len() {
+        if b.face[i] == 0 { assert t[i] == 0; continue }
+        if b.tris[b.face[i].to_u64() - 1].obj == 5 { assert t[i] == 0; continue }
+        assert t[i] != 0
+        if a.point(t[i].to_u64() - 1).dist(b.point(i)) > 2.5 / d { far += 1 }
+    }
+    assert far == 0
+}
+test "a chart of nothing" {
+    let c: Chart = Chart.make(Model {}, 32)
+    assert c.face.len() == 1024 && c.tris.len() == 0 && c.pad(4)[77] == 77 && c.moved(c)[5] == 0
+    assert Chart.make(Model {}, 0).side == 1
+}
