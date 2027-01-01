@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // What the surface is made of: a stack of layers, each with a value and a coverage for every map.
 
 // The maps. A plane holds `PARTS[map]` bytes for each dot, the last of them how much it covers.

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Gives every face a place on the texture: cuts the surface into islands, folds them flat like paper and packs them.
 
 /// Bends below this many degrees are folded flat wherever they fit.

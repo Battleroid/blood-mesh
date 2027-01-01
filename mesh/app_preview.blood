@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Looking at the finished model: every map alone or all together, in any light.
 
 const VIEW_ICONS: [u32; 10] = [ICON_SPHERE, ICON_PALETTE, ICON_ROTATE, ICON_SPRAY, ICON_WELD, ICON_STAR, ICON_PYRAMID, ICON_LAYERS, ICON_BULB, ICON_GRID]

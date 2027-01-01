@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 test "every icon has strokes inside its square" {
     for i in 1..=ICONS {
         let s: Vec<IconStroke> = icon_strokes(i)

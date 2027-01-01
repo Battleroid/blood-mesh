@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The widgets. Each takes the next row of the column it is in, or the place given with `at`.
 
 /// What became of a value. `start`: about to change, still as it was. `live`: changed in this frame. `done`: this change is over. One step may be all three at once.

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Puts the pictures of a file side by side on one texture, dot for dot.
 
 /// A piece of the texture. `look`: whose picture it is, or `SHEET_PLAIN` for all faces without one. `u`, `v`: the whole numbers its places start from.

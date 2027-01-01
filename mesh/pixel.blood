@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The pixelizer: a photo goes in, a small console texture comes out.
 
 // Color spaces. Bytes are sRGB, light is added up in linear, colors are compared in OKLab.

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Steps that can still be adjusted after they were done, shapes set on a face, and cables.
 
 pub const OP_EXTRUDE: u8 = 1

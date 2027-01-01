@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn gltf_t_face(mut o: Obj, vs: [u32], uv: [V2], n: u32) {
     let c: Vec<Corner> = []
     for i in 0..vs.len() { c.push(Corner { v: vs[i], uv: uv[i] }) }

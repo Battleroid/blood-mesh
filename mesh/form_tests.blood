@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 /// Sound, closed, with its outside out.
 priv fn assert_block(o: Obj) { assert_sound(o); assert shape_closed(o); assert shape_volume(o) > 0.0 }
 priv fn form_all_edges(mut o: Obj) { o.select_none(); o.select_all(EDGES) }

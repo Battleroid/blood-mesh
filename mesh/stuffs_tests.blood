@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 test "every ready material and wear is sound" {
     let names: Set<str> = Set.new()

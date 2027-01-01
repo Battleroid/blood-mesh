@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Points, directions and matrices.
 
 @derive(Copy) pub struct V2 { pub x: f32 = 0.0, pub y: f32 = 0.0 }

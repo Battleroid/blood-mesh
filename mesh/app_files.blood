@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Files in and out, the copy that is kept in case the page closes, and the small pictures in lists.
 
 const PROJECT: str = "BMESH 1\n"

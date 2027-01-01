@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Parts that hang on other parts, and the points they turn around.
 
 /// Where the object with this id is.

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Shapes ready to be drawn or saved, and writing them as GLB.
 
 /// The finished maps, `side` x `side`, four bytes a dot. `orm`: red ambient light, green roughness, blue metal. `spec`: alpha is specular strength (rgb 255).

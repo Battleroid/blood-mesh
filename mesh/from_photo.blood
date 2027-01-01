@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Guesses about a surface from a photo of it, and making the photo itself work as a texture.
 
 /// How bright each dot looks, 0..1, and the same without light and shade wider than `far` of the picture. Clear dots are level.

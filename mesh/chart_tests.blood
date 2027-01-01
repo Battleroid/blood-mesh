@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 test "every face owns dots, and they show it" {
     let m: Model = wrap_try_mix()
     let _ = m.unwrap(256, 2, true)

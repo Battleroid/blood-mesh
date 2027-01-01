@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Ready-made materials and layers of wear. Colors are a little stronger and patterns a little larger than life, since they have to read from few dots.
 
 /// A material by name. As a fill it uses everything, as a brush only `a`.
