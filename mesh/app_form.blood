@@ -9,11 +9,16 @@ pub const OP_BULGE: u8 = 5
 pub const OP_REPEAT: u8 = 6
 /// `n`: the axis, `a`: degrees, `gap`: the middle, `b`: 1 for the picked parts of objects, 0 for whole objects.
 pub const OP_TURN: u8 = 7
-const OP_NAMES: [str; 8] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bulge", "Repeat", "Turn"]
+/// `a`: how much of the way, see `slide_edges`.
+pub const OP_SLIDE: u8 = 8
+/// `n`: how often, `a`: how round, `b`: 1 for the picked faces, 0 for whole objects.
+pub const OP_SMOOTH: u8 = 9
+const OP_NAMES: [str; 10] = ["", "Extrude", "Inset", "Bevel", "Round edges", "Bulge", "Repeat", "Turn", "Slide", "Smooth"]
 
 /// Does the step on everything that is picked.
 priv fn Fresh.run(k: Fresh, mut m: Model) {
     if k.op == OP_TURN && k.b == 0.0 { m.carry(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap)); return }
+    let lead: FlowLead = FlowLead {}
     for o in mut m.objs {
         if o.hidden || o.locked { continue }
         let round: bool = false
@@ -23,19 +28,32 @@ priv fn Fresh.run(k: Fresh, mut m: Model) {
             OP_BEVEL => { if edit_any_face(o) || o.marks.len() > 0 { o.round_edges(k.a, k.n); round = k.n > 1 } }
             OP_ROUND => { if o.sel { o.pick_sharp(30.0); o.round_edges(k.a, k.n); o.select_none(); round = k.n > 1 } }
             OP_BULGE => { if edit_any_face(o) { o.bulge(k.a, k.n); round = true } }
-            OP_TURN => { if k.b != 0.0 && o.selected_verts(0).len() > 0 { o.transform(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap), k.b != 0.0) } }
+            OP_TURN => { if k.b != 0.0 && o.selected_verts(0).len() > 0 { if k.soft > 0.0 { o.turn_soft(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap, k.soft) } else { o.transform(m4_turn(axis(k.n.to_u64()), k.a * std.f32.PI / 180.0, k.gap), true) } } }
+            OP_SLIDE => { if o.marks.len() > 0 { let _ = o.slide_edges(k.a, mut lead) } }
+            OP_SMOOTH => { if k.b != 0.0 { if edit_any_face(o) { o.smooth_over(k.n, k.a); round = true } } else if o.sel { o.select_all(FACES); o.smooth_over(k.n, k.a); o.select_none(); round = true } }
             OP_REPEAT => { if o.sel { o.repeat(k.many, k.gap); o.select_none() } }
             _ => {}
         }
         if round && o.smooth == 0.0 { o.smooth = 50.0 }
     }
 }
+/// How often everything that is picked can be smoothed.
+pub fn Model.smooth_room(m: Model, faces: bool) -> u32 {
+    let k: u32 = SMOOTH_STEPS
+    for o in m.objs {
+        if o.hidden || o.locked || !(if faces { edit_any_face(o) } else { o.sel }) { continue }
+        let x: Obj = o.clone()
+        if !faces { x.select_all(FACES) }
+        k = std.num.min(k, x.smooth_room())
+    }
+    k
+}
 /// Starts a step that has a panel of its own.
 pub fn App.step_now(mut a: App, k: Fresh) {
     let was: Model = a.m.clone()
     k.run(mut a.m)
     a.fix()
-    a.did_shape(OP_NAMES[std.num.min(k.op.to_u64(), 7)], was)
+    a.did_shape(OP_NAMES[std.num.min(k.op.to_u64(), 9)], was)
     a.fresh = k
 }
 /// The numbers of the step that was just done. Changing one does the step again.
@@ -44,7 +62,7 @@ pub fn App.step_panel(mut a: App) {
     let n: u64 = a.undo.len()
     if n == 0 || a.undo[n - 1].shape.len() == 0 || a.undo[n - 1].kept.len() > 0 { a.fresh = Fresh {}; return }
     a.u.push_id(78)
-    let open: bool = a.u.heading(OP_NAMES[std.num.min(k.op.to_u64(), 7)])
+    let open: bool = a.u.heading(OP_NAMES[std.num.min(k.op.to_u64(), 9)])
     a.u.pop_id()
     if !open { return }
     let g: f32 = a.step()
@@ -64,6 +82,13 @@ pub fn App.step_panel(mut a: App) {
         if k.gap.x > 0.0 || k.gap.y > 0.0 { let s: f32 = k.n.to_f32(); c = c.or(a.u.slider("Steps", mut s, lo: 1.0, hi: 8.0, step: 1.0, reset: 4.0)); k.n = std.f32.round(s).to_u32() }
     } else if k.op == OP_TURN {
         c = a.u.number(["Around X", "Around Y", "Around Z"][std.num.min(k.n.to_u64(), 2)], mut k.a, step: 5.0, drag: 0.5, digits: 1, unit: "°")
+    } else if k.op == OP_SLIDE {
+        c = a.u.slider("Way", mut k.a, lo: -SLIDE_MOST, hi: SLIDE_MOST, reset: 0.0, mul: 100.0, unit: "%")
+    } else if k.op == OP_SMOOTH {
+        let s: f32 = k.n.to_f32()
+        c = a.u.slider("Steps", mut s, lo: 1.0, hi: std.num.max(a.undo[n - 1].shape[0].smooth_room(k.b != 0.0), 2).to_f32(), step: 1.0, reset: 1.0)
+        k.n = std.f32.round(s).to_u32()
+        c = c.or(a.u.slider("Roundness", mut k.a, lo: 0.0, hi: 1.0, reset: 1.0, mul: 100.0, unit: "%"))
     } else if k.op == OP_REPEAT {
         for j in 0..3u64 {
             a.u.split(2)

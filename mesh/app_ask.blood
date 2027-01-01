@@ -168,7 +168,7 @@ priv fn App.ask_look(mut a: App, v: std.json.Value) -> str fails { AskError } {
 
 // ---------- Modeling ----------
 
-priv const ASK_MODEL: [str; 37] = ["add", "cable", "extrude", "inset", "bevel", "round", "bulge", "cut", "split", "triangles", "flip", "outward", "delete", "detach", "join", "bridge", "fill", "dissolve", "merge", "weld", "move", "scale", "turn", "repeat", "duplicate", "mirror", "smooth", "rename", "hide", "show", "attach", "ground", "middle", "detail", "seam", "pick", "pivot"]
+priv const ASK_MODEL: [str; 39] = ["add", "cable", "extrude", "inset", "bevel", "round", "bulge", "cut", "split", "triangles", "flip", "outward", "delete", "detach", "join", "bridge", "fill", "dissolve", "merge", "weld", "move", "scale", "turn", "repeat", "duplicate", "mirror", "smooth", "rename", "hide", "show", "attach", "ground", "middle", "detail", "seam", "pick", "pivot", "slide", "subdivide"]
 
 priv fn App.ask_model(mut a: App, v: std.json.Value) -> str fails { AskError } {
     ask_known(v, ["do", "steps"])?
@@ -196,6 +196,7 @@ priv fn App.ask_step(mut a: App, v: std.json.Value) fails { AskError } {
     let what: str = ASK_MODEL[k].clone()
     let (lo0, hi0): (V3, V3) = a.bounds(false)
     let whole: f32 = std.f32.max(hi0.dist(lo0), 0.1)
+    a.ask_reach = 0.0
     match what {
         "add" => { ask_step_names(v, ["shape", "name", "size", "at", "toward", "sides", "rings", "wall"])?; a.ask_add(v)? }
         "cable" => { ask_known(v, ["do", "name", "points", "thick", "sides", "steps", "coils", "wide"])?; a.ask_cable(v)? }
@@ -248,7 +249,16 @@ priv fn App.ask_step(mut a: App, v: std.json.Value) fails { AskError } {
         "ground" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.act(ACT_GROUND) }
         "middle" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.act(ACT_MIDDLE) }
         "pivot" => { ask_step_names(v, ["at"])?; a.ask_pick(v)?; let (lo, hi): (V3, V3) = a.bounds(true); a.set_pivot(ask_v3(v, "at")? ?? lo.lerp(hi, 0.5)) }
-        "move" | "scale" | "turn" => { ask_step_names(v, ["by", "to", "axis", "degrees", "around", "size"])?; a.ask_pick(v)?; a.ask_carry(v, what)? }
+        "move" | "scale" | "turn" => { ask_step_names(v, ["by", "to", "axis", "degrees", "around", "size", "soft"])?; a.ask_pick(v)?; a.ask_reach = ask_num(v, "soft", 0.0, 1000.0)? ?? 0.0; a.ask_carry(v, what)? }
+        "slide" => { ask_step_names(v, ["by", "toward"])?; a.ask_pick(v)?; a.ask_kind(EDGES, what)?; a.ask_slide(v)? }
+        "subdivide" => {
+            ask_step_names(v, ["steps", "by"])?
+            a.ask_pick(v)?
+            if a.kind != OBJECTS && a.kind != FACES { fail AskError { why: "\"subdivide\" works on parts and faces." } }
+            let n: u32 = (ask_num(v, "steps", 1.0, 4.0)? ?? 1.0).to_u32()
+            if a.m.smooth_room(a.kind == FACES) < n { fail AskError { why: "That would be too many faces." } }
+            a.step_now(Fresh { op: OP_SMOOTH, a: ask_num(v, "by", 0.0, 1.0)? ?? 1.0, b: if a.kind == FACES { 1.0 } else { 0.0 }, n })
+        }
         "repeat" => {
             ask_step_names(v, ["many", "gap"])?
             a.ask_pick(v)?
@@ -333,6 +343,24 @@ priv fn App.ask_cut(mut a: App, v: std.json.Value) fails { AskError } {
     if m == n { a.m = was; fail AskError { why: "The cut doesn't meet any face." } }
     a.did_shape("Knife", was)
 }
+/// Slides the picked edges toward a side.
+priv fn App.ask_slide(mut a: App, v: std.json.Value) fails { AskError } {
+    let by: f32 = ask_num(v, "by", -SLIDE_MOST, SLIDE_MOST)? ?? 0.5
+    let way: Option<u64> = ask_choice(v, "toward", ASK_SIDES)?
+    let lead: FlowLead = FlowLead {}
+    let (sum, all): (V3, f32) = (V3 {}, 0.0)
+    for o in a.m.objs {
+        if o.hidden || o.locked || o.marks.len() == 0 { continue }
+        for r in o.rails(mut lead) { let p: V3 = o.pos(r.v); let d: V3 = (if r.left.h0 == EDIT_NONE { p } else { r.left.to }).sub(if r.right.h0 == EDIT_NONE { p } else { r.right.to }); sum = sum.add(d); all += d.len() }
+    }
+    if all < 1e-9 { fail AskError { why: "These edges can't slide. Pick a single loop, with \"whole\": \"loop\"." } }
+    if way is .Some(k) {
+        let d: f32 = sum.dot(ask_way(k))
+        if std.f32.abs(d) < all * 0.05 { fail AskError { why: "These edges don't slide toward the ${ASK_SIDES[k]}. Leave out \"toward\" and use \"by\" above or below 0." } }
+        if d < 0.0 { by = -by }
+    }
+    a.step_now(Fresh { op: OP_SLIDE, a: by })
+}
 /// Moving, scaling and turning.
 priv fn App.ask_carry(mut a: App, v: std.json.Value, what: str) fails { AskError } {
     let (lo, hi): (V3, V3) = a.bounds(true)
@@ -342,7 +370,7 @@ priv fn App.ask_carry(mut a: App, v: std.json.Value, what: str) fails { AskError
     if what == "turn" {
         let .Some(k) = ask_choice(v, "axis", ["x", "y", "z"])? else { fail AskError { why: "\"turn\" needs \"axis\", x, y or z, and \"degrees\"." } }
         let .Some(d) = ask_num(v, "degrees", -3600.0, 3600.0)? else { fail AskError { why: "\"turn\" needs \"degrees\"." } }
-        a.step_now(Fresh { op: OP_TURN, n: k.to_u32(), a: d, b: if whole { 0.0 } else { 1.0 }, gap: ask_v3(v, "around")? ?? (if whole { a.m.hub() ?? mid } else { mid }) })
+        a.step_now(Fresh { op: OP_TURN, n: k.to_u32(), a: d, b: if whole { 0.0 } else { 1.0 }, gap: ask_v3(v, "around")? ?? (if whole { a.m.hub() ?? mid } else { mid }), soft: a.reach_now() })
         return
     }
     let m: M4 = m4_move(V3 {})

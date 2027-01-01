@@ -33,7 +33,8 @@ const PICK = `What a step works on:
 "part": a name or a list of names. "picked": what the person has picked in the page. Left out: everything.
 "faces": "front", "back", "left", "right", "top", "bottom", "around" (all upright ones), "all", "picked", "last" (what the last step left picked, such as the new faces after an inset) or a list of numbers from "look".
 "edges": "sharp", "x", "y", "z" (the ones along that axis), "all", "picked" or "last". "points": "all", "picked", "last" or numbers.
-"near": [x, y, z] or a list of such points keeps the nearest of them. "within": [[x, y, z], [x, y, z]] keeps what has its middle in that box.`;
+"near": [x, y, z] or a list of such points keeps the nearest of them. "within": [[x, y, z], [x, y, z]] keeps what has its middle in that box.
+"whole": "loop" or "ring" goes on from those edges: end to end around the part, or side by side.`;
 const part = { description: 'A name, a list of names, or "picked" for what the person has picked', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] };
 const faces = { description: 'front, back, left, right, top, bottom, around, all, picked, last, or a list of numbers', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'integer' } }] };
 const near = { description: 'The faces nearest to these points: [x, y, z] or a list', type: 'array' }, within = { description: 'Faces with their middle in this box: [[x, y, z], [x, y, z]]', type: 'array' };
@@ -59,15 +60,16 @@ Steps (numbers in meters and degrees):
 add: shape (Box, Wedge, Pyramid, Cylinder, Cone, Tube, Ball, Ring, Plane, Stairs, Arch), name, size [w, h, d], at [x, y, z], toward (the side its top points to, "up" is top), sides, rings, wall. With part and faces it stands on them.
 cable: points [[x, y, z], ...], thick, sides, steps, coils, wide, name.
 extrude (faces): by, size (of the end, 1 is the same). inset (faces): by (the rim), depth, round (corners), bow (0 to 0.1, curved sides), steps. bulge (faces): by, steps. bevel (edges or faces): by, steps. round (parts, all sharp edges): by, steps.
+slide (edges, usually a whole loop): by (-0.98 to 0.98, how much of the way to the next edges), toward (a side such as "top"). Points stay on the faces beside them. subdivide (parts or faces): steps (1 to 4, each makes 4 times as many faces), by (0 to 1, how round).
 cut: axis and where (one place or a list), or through [x, y, z] and facing [x, y, z]. Cuts picked faces or whole parts.
-move: by or to. scale: by (number or [x, y, z]) or size [w, h, d], around. turn: axis, degrees, around. "to" is the middle of the underside for parts, otherwise the middle.
+move: by or to. scale: by (number or [x, y, z]) or size [w, h, d], around. turn: axis, degrees, around. "to" is the middle of the underside for parts, otherwise the middle. soft (faces, edges, points): meters around them that go along, less and less.
 duplicate (parts): by, name. repeat (parts): many [x, y, z], gap [x, y, z]. mirror (part): across x, y, z or off, at (0 is the middle).
 smooth (part): degrees up to which faces share their shading, 0 is flat, 40 is usual for round things. detail (part or faces): level quarter, half, normal, double, 4 times, how many dots it gets on the texture.
 rename: name. hide, show, join, ground, middle, outward (parts). detach (faces): name. attach (part): to, at (the point it turns around). pivot: at.
 delete, split, triangles, flip, bridge, fill, dissolve, merge, weld, seam (edges, the texture is cut there), pick (only picks, for "last").`, { steps, picture }, ['steps']),
   tool('texture', 'Texture', `Changes how it looks. The texture is a stack of layers over every map: color, roughness, metal, shine, glow, height, see-through. Each step is {"do": ...}. If one fails, the ones before it stay.
 
-${PICK.split('\n').filter((l) => !l.startsWith('"edges"')).join('\n')}
+${PICK.split('\n').filter((l) => !l.startsWith('"edges"') && !l.startsWith('"whole"')).join('\n')}
 A new layer shows only on the part or faces that are named, or everywhere.
 
 Values: color and glow "#rrggbb", roughness, metal, shine, see_through 0 to 1, height -1 to 1 (0 is level). false switches one off.

@@ -1,0 +1,365 @@
+namespace blood_mesh
+// Steps that follow the shape: edges that slide along it, points that go along with what is moved, smoothing.
+
+// ---- Sliding edges ----
+
+/// One way a point can slide: the place at its end, and the corners of the faces it slides on. Without corners it can't go that way.
+@derive(Copy) pub struct FlowSide { pub to: V3 = V3 {}, pub h0: u32 = EDIT_NONE, pub h1: u32 = EDIT_NONE }
+/// A point of the selected edges, one of its corners, and where it can slide.
+@derive(Copy) pub struct Rail { pub v: u32, pub id: u32, pub left: FlowSide = FlowSide {}, pub right: FlowSide = FlowSide {} }
+/// Which way is left for the first row of edges, so that all others go along: a direction, or outward and inward if the row runs around something flat.
+@derive(Copy) pub struct FlowLead { pub way: V3 = V3 {}, pub out: f32 = 0.0, pub round: bool = false, pub set: bool = false }
+pub const SLIDE_MOST: f32 = 0.98
+
+/// The edges around a point, clockwise, and the corner between each and the next. `open`: the last and the first have nothing between them.
+priv struct FlowStar { e: Vec<u64> = [], c: Vec<u64> = [], open: bool = false }
+priv fn flow_star(o: Obj, t: Topo, w: EditWheel, id: u64) -> FlowStar {
+    let (fan, open): (Vec<u64>, bool) = edit_fan(w, id)
+    let s: FlowStar = FlowStar { open }
+    if open { s.e.push(edit_before(o, t, w, fan[0])) }
+    for i in 0..fan.len() { s.e.push(t.of[fan[i]].to_u64()); s.c.push(fan[if open { i } else { (i + 1) % fan.len() }]) }
+    s
+}
+/// The way into the gap after edge `i` that has `n` edges in it.
+priv fn flow_side(o: Obj, t: Topo, w: EditWheel, s: FlowStar, v: u32, i: u64, n: u64) -> FlowSide {
+    let m: u64 = s.e.len()
+    if n % 2 == 0 {
+        // Across the face in the middle: to the corner on its other side, or to the middle of what is there.
+        let h: u64 = s.c[(i + n / 2) % m]
+        let f: u64 = w.face[h].to_u64()
+        let k: u64 = o.f[f].c.len()
+        let c: u64 = h - t.first[f].to_u64()
+        let (lo, hi): (u64, u64) = if k == 3 { (1, 2) } else { (2, k - 2) }
+        let p: V3 = V3 {}
+        for j in lo..=hi { p = p.along(o.pos(o.f[f].c[(c + j) % k].v), 1.0 / (hi - lo + 1).to_f32()) }
+        return FlowSide { to: p, h0: h.to_u32() }
+    }
+    flow_edge(o, t, s, v, (i + (n + 1) / 2) % m)
+}
+/// The way along edge `i`.
+priv fn flow_edge(o: Obj, t: Topo, s: FlowStar, v: u32, i: u64) -> FlowSide {
+    let m: u64 = s.e.len()
+    let x: Edge = t.e[s.e[i]]
+    let r: FlowSide = FlowSide { to: o.pos(if x.a == v { x.b } else { x.a }) }
+    if !s.open || i > 0 { r.h0 = s.c[(i + m - 1) % m].to_u32() }
+    if !s.open || i + 1 < m { r.h1 = s.c[i].to_u32() }
+    if r.h0 == EDIT_NONE { r.h0 = r.h1 }
+    r
+}
+/// Where the selected edges can slide. Points where three or more of them meet stay, and so do points where faces don't fit together.
+priv fn flow_rails(o: Obj, t: Topo, w: EditWheel, mut lead: FlowLead) -> Vec<Rail> {
+    let set: Set<u64> = edit_set(o.marks)
+    let n: u64 = o.v.len()
+    // The selected edges on each point, and how many corners it has.
+    let on: Vec<Vec<u64>> = []
+    for _v in o.v { on.push([]) }
+    let corners: Vec<u32> = Vec.filled(n, 0)
+    let first: Vec<u32> = Vec.filled(n, EDIT_NONE)
+    for f in 0..o.f.len() { for c in 0..o.f[f].c.len() { let v: u64 = o.f[f].c[c].v.to_u64(); corners[v] += 1; first[v] = t.first[f] + c.to_u32() } }
+    for e in 0..t.e.len() { let x: Edge = t.e[e]; if set.contains(edge_key(x.a, x.b)) { on[x.a.to_u64()].push(e); on[x.b.to_u64()].push(e) } }
+    // Gives the edges of each row one direction. 1: from a to b, 2: from b to a.
+    let way: Vec<u8> = Vec.filled(t.e.len(), 0)
+    let all: Vec<Rail> = []
+    for s in 0..t.e.len() {
+        if way[s] != 0 || !set.contains(edge_key(t.e[s].a, t.e[s].b)) { continue }
+        way[s] = 1
+        let todo: Vec<u64> = [s]
+        let row: Vec<Rail> = []
+        let seen: Set<u64> = Set.new()
+        while (try todo.pop()).ok() is .Some(e) {
+            for v in [t.e[e].a, t.e[e].b] {
+                let here: u64 = on[v.to_u64()].len()
+                if here > 2 || !seen.insert(v.to_u64()) { continue }
+                let arrives: bool = (t.e[e].b == v) == (way[e] == 1)
+                let other: u64 = e
+                if here == 2 {
+                    other = if on[v.to_u64()][0] == e { on[v.to_u64()][1] } else { on[v.to_u64()][0] }
+                    if way[other] == 0 { way[other] = if (t.e[other].a == v) == arrives { 1 } else { 2 }; todo.push(other) }
+                }
+                let star: FlowStar = flow_star(o, t, w, first[v.to_u64()].to_u64())
+                if star.c.len() != corners[v.to_u64()].to_u64() { continue }
+                let m: u64 = star.e.len()
+                let r: Rail = Rail { v, id: first[v.to_u64()] }
+                let i: u64 = 0
+                while i < m && star.e[i] != e { i += 1 }
+                let j: u64 = 0
+                while j < m && star.e[j] != other { j += 1 }
+                if i == m || j == m { continue }
+                // `after`: what lies clockwise of the edge at hand, `before`: the other way.
+                let (after, before): (FlowSide, FlowSide) = (FlowSide {}, FlowSide {})
+                if here == 2 {
+                    if !star.open || i < j { after = flow_side(o, t, w, star, v, i, (j + m - i - 1) % m) }
+                    if !star.open || j < i { before = flow_side(o, t, w, star, v, j, (i + m - j - 1) % m) }
+                } else if star.open {
+                    // Along the border, so that the outline stays.
+                    if i == 0 { after = flow_edge(o, t, star, v, 1) } else if i + 1 == m { before = flow_edge(o, t, star, v, m - 2) }
+                    else { after = flow_edge(o, t, star, v, m - 1); before = flow_edge(o, t, star, v, 0) }
+                } else if m >= 3 { after = flow_edge(o, t, star, v, (i + 1) % m); before = flow_edge(o, t, star, v, (i + m - 1) % m) }
+                if arrives { r.left = after; r.right = before } else { r.left = before; r.right = after }
+                row.push(r)
+            }
+        }
+        flow_agree(o, mut row, mut lead)
+        all.append_copy(row)
+    }
+    all
+}
+/// Swaps left and right of a row if it goes against the first one.
+priv fn flow_agree(o: Obj, mut row: Vec<Rail>, mut lead: FlowLead) {
+    let mid: V3 = V3 {}
+    for r in row { mid = mid.along(o.pos(r.v), 1.0 / row.len().to_f32()) }
+    let (sum, all, out): (V3, f32, f32) = (V3 {}, 0.0, 0.0)
+    for r in row {
+        let p: V3 = o.pos(r.v)
+        let d: V3 = (if r.left.h0 == EDIT_NONE { p } else { r.left.to }).sub(if r.right.h0 == EDIT_NONE { p } else { r.right.to })
+        sum = sum.add(d)
+        all += d.len()
+        out += d.dot(p.sub(mid).unit())
+    }
+    if all < 1e-9 { return }
+    if !lead.set { lead = FlowLead { way: sum, out, round: sum.len() < all * 0.3, set: true }; return }
+    if if lead.round { out * lead.out < 0.0 } else { sum.dot(lead.way) < 0.0 } { for r in mut row { let l: FlowSide = r.left; r.left = r.right; r.right = l } }
+}
+/// Where the selected edges can slide. `lead` goes from object to object, so that they all slide the same way.
+pub fn Obj.rails(o: Obj, mut lead: FlowLead) -> Vec<Rail> {
+    let t: Topo = Topo.make(o)
+    flow_rails(o, t, edit_wheel(o, t), mut lead)
+}
+/// Whether a point lies on the mirror.
+priv fn flow_on_mirror(o: Obj, p: V3) -> bool { o.mirror > 0 && o.mirror < 4 && std.f32.abs(p.at(o.mirror.to_u64() - 1) - edit_num(o.pivot.at(o.mirror.to_u64() - 1))) < 1e-4 }
+/// Slides the selected edges along the faces beside them. `t`: how much of the way to the next edges, to the left above 0 and to the right below.
+/// Paint stays where it is, except beyond a cut in the texture. Returns whether anything can slide.
+pub fn Obj.slide_edges(mut o: Obj, t: f32, mut lead: FlowLead) -> bool {
+    edit_ready(mut o)
+    let topo: Topo = Topo.make(o)
+    let w: EditWheel = edit_wheel(o, topo)
+    let rails: Vec<Rail> = flow_rails(o, topo, w, mut lead)
+    let s: f32 = std.f32.clamp(edit_num(t), -SLIDE_MOST, SLIDE_MOST)
+    let any: bool = false
+    let to: Vec<(u32, V3)> = []
+    let uvs: Vec<(u64, u64, V2)> = []
+    for r in rails {
+        let q: FlowSide = if s > 0.0 { r.left } else { r.right }
+        if r.left.h0 != EDIT_NONE || r.right.h0 != EDIT_NONE { any = true }
+        if q.h0 == EDIT_NONE || s == 0.0 { continue }
+        let was: V3 = o.pos(r.v)
+        let p: V3 = was.lerp(q.to, std.f32.abs(s))
+        if flow_on_mirror(o, was) { let k: u64 = o.mirror.to_u64() - 1; p = p.with(k, was.at(k)) }
+        to.push((r.v, p))
+        // The faces it slides on know the new place on the texture, and the others take it from them if they are joined there.
+        let fresh: Vec<(u32, V2, V2)> = []
+        for h in [q.h0, q.h1] {
+            if h == EDIT_NONE { continue }
+            let f: u64 = w.face[h.to_u64()].to_u64()
+            if !o.f[f].mapped { continue }
+            let tris: Vec<u32> = []
+            o.triangles(f, mut tris)
+            fresh.push((o.f[f].island, o.f[f].c[h.to_u64() - topo.first[f].to_u64()].uv, edit_uv(o, f, tris, p)))
+        }
+        for id in edit_fan(w, r.id.to_u64()).0 {
+            let f: u64 = w.face[id].to_u64()
+            let c: u64 = id - topo.first[f].to_u64()
+            if !o.f[f].mapped { continue }
+            for x in fresh { if x.0 == o.f[f].island && x.1.sub(o.f[f].c[c].uv).len() < 1e-5 { uvs.push((f, c, x.2)); break } }
+        }
+    }
+    for x in to { o.v[x.0.to_u64()].p = edit_point(x.1) }
+    for x in uvs { o.f[x.0].c[x.1].uv = x.2 }
+    if to.len() > 0 { o.wire = [] }
+    any
+}
+/// Adds the rings that the selected edges belong to: the edges side by side, as a loop cut would split them.
+pub fn Obj.pick_rings(mut o: Obj) {
+    let t: Topo = Topo.make(o)
+    let all: Set<u64> = Set.new()
+    for m in o.marks { if all.contains(m) { continue }; for e in edit_ring(o, t, m).e { let _ = all.insert(edge_key(t.e[e].a, t.e[e].b)) } }
+    for m in all.items_view() { o.marks.push(m) }
+    o.marks = edit_sorted(o.marks.clone())
+}
+
+// ---- Points that go along ----
+
+/// How much each point goes along with what is picked: 1 for what is picked itself, then less and less, and nothing from `reach` on.
+/// Only points of the same connected piece go along.
+pub fn Obj.pull(o: Obj, reach: f32) -> Vec<f32> {
+    let on: Vec<bool> = edit_touched(o, 0)
+    let r: Vec<f32> = []
+    for x in on { r.push(if x { 1.0 } else { 0.0 }) }
+    if !(reach > 0.0) { return r }
+    let g: Vec<u32> = edit_parts(o)
+    // What is picked in each piece, sorted along x, so that only what is near has to be looked at.
+    let near: Vec<Vec<u32>> = []
+    for _v in o.v { near.push([]) }
+    for i in 0..on.len() { if on[i] { near[edit_root(mut g, i)].push(i.to_u32()) } }
+    for l in mut near { if l.len() > 1 { l.sort_by { a, b => edit_order(o.pos(a).x, o.pos(b).x) } } }
+    for i in 0..on.len() {
+        if on[i] { continue }
+        let l: view Vec<u32> = near[edit_root(mut g, i)]
+        if l.len() == 0 { continue }
+        let p: V3 = o.v[i].p
+        let (lo, hi): (u64, u64) = (0, l.len())
+        while lo < hi { let m: u64 = (lo + hi) / 2; if o.pos(l[m]).x < p.x { lo = m + 1 } else { hi = m } }
+        let best: f32 = reach
+        for k in lo..l.len() { let q: V3 = o.pos(l[k]); if q.x - p.x >= best { break }; best = std.f32.min(best, q.dist(p)) }
+        for k in 0..lo { let q: V3 = o.pos(l[lo - 1 - k]); if p.x - q.x >= best { break }; best = std.f32.min(best, q.dist(p)) }
+        let t: f32 = 1.0 - best / reach
+        r[i] = t * t * (3.0 - 2.0 * t)
+    }
+    r
+}
+/// Puts each point where it goes. Points that only go along stay on the mirror if they are on it.
+priv fn flow_put(mut o: Obj, pull: Vec<f32>, to: Vec<V3>) {
+    for i in 0..pull.len() {
+        if pull[i] <= 0.0 { continue }
+        let (was, p): (V3, V3) = (o.v[i].p, to[i])
+        if pull[i] < 1.0 && flow_on_mirror(o, was) { let k: u64 = o.mirror.to_u64() - 1; p = p.with(k, was.at(k)) }
+        o.v[i].p = edit_point(p)
+    }
+    o.wire = []
+}
+/// Moves or scales what is picked, and what is within `reach` of it goes along.
+pub fn Obj.move_soft(mut o: Obj, m: M4, reach: f32) {
+    edit_ready(mut o)
+    for x in m.m { if !std.f32.is_finite(x) { return } }
+    let pull: Vec<f32> = o.pull(reach)
+    let to: Vec<V3> = []
+    for i in 0..pull.len() { to.push(o.v[i].p.lerp(m.apply(o.v[i].p).0, pull[i])) }
+    flow_put(mut o, pull, to)
+}
+/// Turns what is picked around `at`, and what is within `reach` of it goes along, by a smaller angle.
+pub fn Obj.turn_soft(mut o: Obj, k: V3, t: f32, at: V3, reach: f32) {
+    edit_ready(mut o)
+    if !std.f32.is_finite(t) { return }
+    let pull: Vec<f32> = o.pull(reach)
+    let to: Vec<V3> = []
+    for i in 0..pull.len() { to.push(at.add(o.v[i].p.sub(at).turn(k, t * pull[i]))) }
+    flow_put(mut o, pull, to)
+}
+
+// ---- Smoothing ----
+
+/// Smoothing stops before an object has more faces than this.
+pub const SMOOTH_MOST: u64 = 20000
+pub const SMOOTH_STEPS: u32 = 4
+/// How often the selected faces can be smoothed.
+pub fn Obj.smooth_room(o: Obj) -> u32 {
+    let (rest, n): (u64, u64) = (0, 0)
+    for f in o.f { if f.sel { n += f.c.len() } else { rest += 1 } }
+    let k: u32 = 0
+    while k < SMOOTH_STEPS && n > 0 && rest + n <= SMOOTH_MOST { n *= 4; k += 1 }
+    k
+}
+/// Smooths the selected faces: each becomes a quad for each of its corners, and the points move to where the shape is round. `amount`: 0 leaves the shape as it is, 1 is fully round.
+/// Edges that are marked sharp stay sharp, and so do the outline of what is selected and the corners of open borders. The pieces stay selected.
+pub fn Obj.smooth_over(mut o: Obj, steps: u32, amount: f32) {
+    edit_ready(mut o)
+    let n: u32 = std.num.min(steps, o.smooth_room())
+    if n == 0 { return }
+    // A mirrored object is smoothed whole, so that it is round across the mirror too. Then its own half is kept.
+    let half: u64 = std.u64.MAX
+    let split: bool = false
+    if o.mirror > 0 && o.mirror < 4 { for v in o.v { if !flow_on_mirror(o, v.p) { split = true; break } } }
+    if split {
+        let all: Obj = o.mirrored()
+        half = all.f.len() / 2
+        o.v = all.v
+        o.f = all.f
+        o.cuts = all.cuts
+        o.sharp = all.sharp
+        o.soft = all.soft
+    }
+    for _ in 0..n { flow_smooth(mut o, std.f32.clamp(edit_num(amount), 0.0, 1.0), mut half) }
+    if split { o.f.truncate(half) }
+    edit_faces_only(mut o)
+    o.tidy()
+}
+/// Whether lines from the face's middle to its corners stay inside it.
+priv fn flow_open(o: Obj, f: u64) -> bool {
+    let k: u64 = o.f[f].c.len()
+    if k < 4 { return true }
+    let m: V3 = o.middle(f)
+    let n: V3 = o.normal(f)
+    for i in 0..k { if o.pos(o.f[f].c[i].v).sub(m).cross(o.pos(o.f[f].c[(i + 1) % k].v).sub(m)).dot(n) < 0.0 { return false } }
+    true
+}
+/// Smooths once. `half`: how many of the faces are the object's own.
+priv fn flow_smooth(mut o: Obj, amount: f32, mut half: u64) {
+    // Hollow faces become triangles, so that nothing folds over.
+    let faces: Vec<Face> = []
+    let own: u64 = 0
+    for f in 0..o.f.len() {
+        if f == half { own = faces.len() }
+        if !o.f[f].sel || flow_open(o, f) { faces.push(edit_face(o.f[f], o.f[f].c.clone())); continue }
+        let tris: Vec<u32> = []
+        o.triangles(f, mut tris)
+        for i in 0..tris.len() / 3 { faces.push(edit_face(o.f[f], [o.f[f].c[tris[i * 3].to_u64()], o.f[f].c[tris[i * 3 + 1].to_u64()], o.f[f].c[tris[i * 3 + 2].to_u64()]])) }
+    }
+    if half < o.f.len() { half = own }
+    o.f = faces
+    let t: Topo = Topo.make(o)
+    let sharp: Set<u64> = edit_set(o.sharp)
+    let n: u64 = o.v.len()
+    let mid: Vec<V3> = []
+    let used: Vec<bool> = Vec.filled(t.e.len(), false)
+    let stay: Vec<bool> = Vec.filled(n, false)
+    // For each point: its faces, its edges and its sharp edges, summed up and counted.
+    let (fs, es, cs): (Vec<V3>, Vec<V3>, Vec<V3>) = (Vec.filled(n, V3 {}), Vec.filled(n, V3 {}), Vec.filled(n, V3 {}))
+    let (fn_, en, cn): (Vec<u32>, Vec<u32>, Vec<u32>) = (Vec.filled(n, 0), Vec.filled(n, 0), Vec.filled(n, 0))
+    for f in 0..o.f.len() {
+        mid.push(o.middle(f))
+        for c in 0..o.f[f].c.len() {
+            let v: u64 = o.f[f].c[c].v.to_u64()
+            if !o.f[f].sel { stay[v] = true; continue }
+            used[t.edge(f, c)] = true
+            fs[v] = fs[v].add(mid[f])
+            fn_[v] += 1
+        }
+    }
+    let at: Vec<V3> = []
+    for e in 0..t.e.len() {
+        let x: Edge = t.e[e]
+        let (a, b): (u64, u64) = (x.a.to_u64(), x.b.to_u64())
+        let p: V3 = o.v[a].p.lerp(o.v[b].p, 0.5)
+        at.push(p)
+        if !used[e] { continue }
+        let good: bool = edit_good(o, t, e)
+        if !good && x.n != 1 { stay[a] = true; stay[b] = true }
+        es[a] = es[a].add(p); es[b] = es[b].add(p)
+        en[a] += 1; en[b] += 1
+        if !good || sharp.contains(edge_key(x.a, x.b)) || !o.f[x.f0.to_u64()].sel || !o.f[x.f1.to_u64()].sel {
+            cs[a] = cs[a].add(o.v[b].p); cs[b] = cs[b].add(o.v[a].p)
+            cn[a] += 1; cn[b] += 1
+        } else { at[e] = p.lerp(mid[x.f0.to_u64()].lerp(mid[x.f1.to_u64()], 0.5), 0.5) }
+    }
+    let to: Vec<V3> = []
+    for v in 0..n {
+        let p: V3 = o.v[v].p
+        // A corner that only one face has keeps its place on an open border.
+        if stay[v] || fn_[v] == 0 || en[v] == 0 || cn[v] > 2 || cn[v] == 2 && fn_[v] == 1 { to.push(p); continue }
+        if cn[v] == 2 { to.push(p.scale(0.75).along(cs[v], 0.125)); continue }
+        let k: f32 = en[v].to_f32()
+        to.push(p.scale((k - 3.0) / k).along(fs[v], 1.0 / (k * fn_[v].to_f32())).along(es[v], 2.0 / (k * k)))
+    }
+    let q: EditSeams = edit_seams(o, 1)
+    for e in 0..t.e.len() {
+        if !used[e] { continue }
+        edit_seam(mut o, mut q, t.e[e].a, t.e[e].b, [0.5])
+        let i: u64 = o.v.len() - 1
+        o.v[i].p = edit_point(o.v[i].p.lerp(at[e], amount))
+    }
+    edit_seam_cuts(mut o, q)
+    let fresh: Vec<Face> = []
+    for f in 0..o.f.len() {
+        if f == half { own = fresh.len() }
+        let r: Vec<Corner> = edit_outline(o, q, f)
+        let k: u64 = r.len()
+        if !o.f[f].sel { fresh.push(edit_face(o.f[f], r)); continue }
+        let uv: V2 = V2 {}
+        for c in o.f[f].c { uv = uv.add(c.uv.scale(2.0 / k.to_f32())) }
+        let m: Corner = Corner { v: edit_vert(mut o, mid[f]), uv }
+        for i in 0..k / 2 { fresh.push(edit_face(o.f[f], [r[i * 2], r[i * 2 + 1], m, r[(i * 2 + k - 1) % k]])) }
+    }
+    if half < o.f.len() { half = own }
+    o.f = fresh
+    for v in 0..n { o.v[v].p = edit_point(o.v[v].p.lerp(to[v], amount)) }
+}
