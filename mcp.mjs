@@ -86,7 +86,7 @@ async function build(path) {
 const say = (a) => [{ type: 'text', text: a.text || 'Done.' }];
 const see = (p, least) => ({ type: 'image', data: png(p, least).toString('base64'), mimeType: 'image/png' });
 const DO = {
-  async look({ names, ...v }) { return say(await ask(names ? { do: 'names' } : { do: 'look', ...v })); },
+  async look({ names, guide, ...v }) { if (guide) return [{ type: 'text', text: GUIDE }]; return say(await ask(names ? { do: 'names' } : { do: 'look', ...v })); },
   async picture(v) { const a = await ask({ do: 'picture', ...v }); return [see(a.picture, v.flat ? 640 : 0), ...a.text ? say(a) : []]; },
   async model({ steps, picture }) { return after(await ask({ do: 'model', steps }), picture); },
   async texture({ steps, picture }) {

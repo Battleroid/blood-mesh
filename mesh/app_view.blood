@@ -373,6 +373,8 @@ pub fn App.build(mut a: App, dpr: f32) {
         a.new_sky = 0
     }
 }
+/// For changes between two frames: what the mouse meets belongs to the new shape at once.
+pub fn App.see(mut a: App) { if a.new_shape { a.near = []; a.near_hit = []; a.ahead = []; a.build_sight() } }
 /// Triangles for picking, and every object's edges.
 pub fn App.build_sight(mut a: App) {
     a.sight = []

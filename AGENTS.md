@@ -13,6 +13,7 @@ A low-poly modeling, texturing and painting tool in the browser. All logic and t
 | `node make.mjs` | builds `web/mesh.wasm`. It is committed, so build before you commit |
 | `node make.mjs formats` | builds `web/formats.wasm`, only needed after a change in `formats/` |
 | `node serve.mjs` | the tool at http://localhost:8080 |
+| `node mcp.mjs` | the same, and lets Claude work in the page. Claude starts it |
 
 The scripts in `tests/app` use the program like a person: they press what is on the screen and type into fields. They need the npm package `webgpu`; `TOOLS=folder` says where its `node_modules` is. Each takes under a minute.
 
@@ -25,7 +26,9 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 | `packed.mjs [folder]` | packed GLBs, KTX2 pictures, the smaller export and the check for errors |
 | `files.mjs` | saves, opens, exports, takes in, and hands in broken files |
 | `fuzz.mjs [seed] [seconds]` | random input, undone and redone |
-| `page.mjs` | the page itself, with a stand-in for the browser |
+| `page.mjs` | the page itself, with a stand-in for the browser, `stand.mjs` |
+| `claude.mjs [seed]` | Claude at work in the page, through a real MCP client. Needs `@modelcontextprotocol/client` too, and tries Bob if it is there |
+| `live.mjs [address]` | keeps the page open without a browser, to try Claude's tools |
 | `speed.mjs` | how long a frame takes |
 
 `tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js. `tests/glb/draco.mjs` opens smaller GLBs with Google's decoder and compares them. `tests/packed` has our phone plain, as we pack it, and packed by gltfpack 1.3. `tests/fbx/make.py` makes the FBX files with Blender, `tests/fbx/check.mjs` compares them with the GLBs of the same scenes. `tests/gif/ball.gif` is our own.

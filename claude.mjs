@@ -7,7 +7,7 @@ export const ABOUT = `blood-mesh is a program for low poly models and their text
 - 1 unit is 1 meter. x goes to the right, y up, z to the front. "at" is the middle of a part's underside.
 - Every change is a step that "undo" takes back, and the person can undo it with Ctrl Z. Steps of the person are theirs: ask before you undo one.
 - Keep to low poly and few dots: a texture of 128 or 256 is plenty for most things.
-- To make a whole thing with the person, part by part, follow the prompt "make". In short: the shape first, show it, then ask about each part's look before you texture it.
+- To make a whole thing with the person, call "look" with "guide": true first. It says how to go about it, part by part. In short: the shape first, show it, then ask about each part's look before you texture it.
 - For anything with curves, hollows or many parts, write a script for Bob (.pipe) and bring it in with "import_model". If Bob isn't installed, the "model" tool can do most of it.`;
 
 /** The prompt "make". */
@@ -48,8 +48,8 @@ const steps = { type: 'array', minItems: 1, items: { type: 'object', properties:
 const tool = (name, title, description, properties, required = [], hints = {}) => ({ name, title, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, annotations: { title, openWorldHint: false, destructiveHint: false, readOnlyHint: false, ...hints } });
 
 export const TOOLS = [
-  tool('look', 'Look', 'Says what is there: the parts with their size and place, the layers of the texture, what the person has open and picked, and the last steps. With "part" also its faces: number, direction, middle, size in meters and in dots of the texture. With "names" the materials, wear, patterns, palettes, LUTs and lights there are.',
-    { part, faces, near, within, names: { type: 'boolean' } }, [], { readOnlyHint: true }),
+  tool('look', 'Look', 'Says what is there: the parts with their size and place, the layers of the texture, what the person has open and picked, and the last steps. With "part" also its faces: number, direction, middle, size in meters and in dots of the texture. With "names" the materials, wear, patterns, palettes, LUTs and lights there are. With "guide" how to make a whole thing together with the person: read it before you start on one.',
+    { part, faces, near, within, names: { type: 'boolean' }, guide: { type: 'boolean' } }, [], { readOnlyHint: true }),
   tool('picture', 'Picture', 'A picture of the model, of one part, straight at some faces, or of the flat texture. The person\'s own view doesn\'t move. Use "from" to look from a side, and "map" for a single map or the bare shape.', shot, [], { readOnlyHint: true }),
   tool('model', 'Model', `Changes the shape, step by step. Each step is {"do": ..., what it works on, and its numbers}. If one fails, the ones before it stay.
 

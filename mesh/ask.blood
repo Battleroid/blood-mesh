@@ -25,7 +25,7 @@ fn ask_yes(v: std.json.Value, key: str, or: bool) -> bool { if v.get_view(key) i
 fn ask_choice(v: std.json.Value, key: str, all: [str]) -> Option<u64> fails { AskError } {
     if !ask_has(v, key) { return .None }
     let .Some(s) = ask_word(v, key) else { fail AskError { why: "\"$key\" has to be one of: ${ask_names(all)}." } }
-    let .Some(i) = ask_find(all, s) else { fail AskError { why: "\"$s\" isn't a $key. There are: ${ask_names(all)}." } }
+    let .Some(i) = ask_find(all, s) else { fail AskError { why: "\"$s\" isn't known for \"$key\". There are: ${ask_names(all)}." } }
     .Some(i)
 }
 fn ask_num(v: std.json.Value, key: str, lo: f32, hi: f32) -> Option<f32> fails { AskError } {

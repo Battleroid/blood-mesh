@@ -41,11 +41,23 @@ JavaScript keeps, in IndexedDB, the project after each change, the loaded and fa
 | `gltf` `gltf_read` `gltf_packed` `shade_read` `import_sheet` `obj_file` `fbx_read` | model files |
 | `font` `icons` `ui` | letters, icons, the interface kit |
 | `words` | letters made of dots, for textures |
+| `ask` `app_ask` `app_ask_paint` | what Claude can do |
 | `app*` | the program itself. `app_colors`: palettes and LUTs, `app_loose`: pictures without a model |
 
 ## The second program
 
 `formats/` turns KTX2 pictures into dots and finds errors in GLB files. It is a program of its own, `web/formats.wasm`, and the page loads it the first time it is needed. Before JavaScript hands over a GLB, it hands over each KTX2 picture in it as dots (`FOR_KTX`), named by size and by where in the file it starts. After saving a GLB it hands back the codes of its errors (`FOR_CHECK`), and `fault_words` says them in plain words.
+
+## Claude
+
+`mcp.mjs` speaks MCP with Claude over stdin and stdout, and `claude.mjs` has what Claude is told: the tools, their fields, and the prompt that goes part by part. `serve.mjs` passes each request on to the page that was in front last. The page fetches them (`web/claude.js`), and `Desk.ask` hands them to `bm_ask` as JSON, with the bytes of a file if there is one.
+
+`App.ask` does the work between two frames, straight on the model and the layers, never through the mouse. Its answer starts with `+` done, `-` can't be done, or `~` the person is in the middle of something, and then the page tries again for a while. A first line with `@` is for the page: `@shot` a picture to draw, `@map` a part of a flat map, `@changes` what was saved.
+
+- Every change goes through `App.did`, which marks the step as asked for. Undo stops at a step of the person.
+- What the person has open and picked is put back afterwards, also in the steps that undo brings back.
+- Names that aren't known are refused with a list of those that are, so that Claude finds its way by itself.
+- The server listens on this computer only. A page has to come from it, by `Host` and `Origin`, and a program has to send a header that other websites can't.
 
 ## Rules
 

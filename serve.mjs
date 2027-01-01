@@ -1,5 +1,5 @@
 // Serves the page on this computer: node serve.mjs [port]. Also passes on what Claude asks for to the page that is open, see mcp.mjs.
-import { createServer } from 'node:http'; import { randomUUID } from 'node:crypto'; import { readFile } from 'node:fs/promises'; import { extname, join, normalize } from 'node:path'; import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs'; import { createServer } from 'node:http'; import { randomUUID } from 'node:crypto'; import { readFile } from 'node:fs/promises'; import { extname, join, normalize } from 'node:path'; import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pack, unpack } from './web/claude.js';
 const root = fileURLToPath(new URL('web/', import.meta.url)), types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.wgsl': 'text/plain', '.ttf': 'font/ttf', '.svg': 'image/svg+xml' };
 const MOST = 1 << 29, HOLD = 20_000;
@@ -59,4 +59,11 @@ export function serve(port) {
   return new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', () => ok(server)); });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) { const port = +(process.argv[2] ?? 8080); await serve(port); console.log(`http://localhost:${port}`); }
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) { 
+  const port = +(process.argv[2] ?? 8080);
+  try { await serve(port); console.log(`http://localhost:${port}`); } catch (e) {
+    // Claude may have started it already.
+    if (e.code !== 'EADDRINUSE') throw e; const r = await fetch(`http://127.0.0.1:${port}/claude/hello`, { headers: { 'x-blood-mesh': '1' } }).catch(() => null);
+    console.log(r?.ok ? `blood-mesh runs already: http://localhost:${port}` : `Another program uses port ${port}. Try: node serve.mjs ${port + 1}`); process.exitCode = r?.ok ? 0 : 1;
+  }
+}
