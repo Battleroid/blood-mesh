@@ -7,7 +7,8 @@ pub const PALETTE_FILES: str = ".hex,.gpl,.pal,.txt,.ase,.act,.zip,.png,.gif,.jp
 pub fn palettes_in(bytes: [u8], name: str, end: str) -> Vec<Palette> {
     let o: Vec<Palette> = []
     if end != ".zip" { if pal_file(bytes, name, end) is .Some(p) { o.push(p) }; return o }
-    let z: zip.Archive = zip.Archive.from_bytes(bytes) catch { _ => return o }
+    // Paths only give names here, so a zip with \ or .. in one opens too.
+    let z: zip.Archive = zip.Archive.from_bytes_with(bytes, zip.Options { validate_paths: false }) catch { _ => return o }
     let names: Vec<str> = []
     for e in z.entries() { names.push(e.path.clone()) }
     let left: u64 = 200_000_000
