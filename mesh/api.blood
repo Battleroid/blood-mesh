@@ -119,6 +119,12 @@ fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), t
     let g: Bag = Bag {}
     a.stand.l.bag(mut g)
     a.stand.k.bag(mut g)
+    let (at, top): (u32, u32) = (a.loose_at, a.loose_top)
+    a.loose_at = 0
+    a.loose_top = 0
+    a.write_loose(mut b, false)
+    a.loose_at = at
+    a.loose_top = top
     let k: [u32; 5] = [digest(b[..n]), digest(b[n..]), digest(std.bytes.of_str(g.text)), a.undo.len().to_u32(), a.redo.len().to_u32()]
     give_words(k, mut o)
     std.hot.box_put<App>(h, move a)

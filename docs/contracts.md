@@ -21,7 +21,11 @@ JavaScript calls `bm_event` for input, then `bm_frame`. Blood runs the interface
 | Up to four views: camera, look, rectangle | `web/gpu.js`, each into its own texture |
 | The interface, as rectangles, letters, lines and images | `web/ui.js`, `ui.wgsl`, last, onto the canvas |
 
-Images that the interface can show, by number: 0 none, 1 letters, 2 color map, 3 normal map, 4 ambient/rough/metal map, 5 specular map, 6 glow map, 10 to 13 the views, 20 and up pictures and swatches that Blood uploads.
+Images that the interface can show, by number: 0 none, 1 letters, 2 color map, 3 normal map, 4 ambient/rough/metal map, 5 specular map, 6 glow map, 10 to 13 the views, 20 and up pictures and swatches that Blood uploads: 20 materials, 21 layers, 22 lights, 24 textures, 25 the picture being cut, 26 LUTs, 27 to 29 a loose picture before, after, and the small ones in the list.
+
+## What the browser keeps
+
+JavaScript keeps, in IndexedDB, the project after each change, the loaded and favorite palettes, and every loose picture by its number. Loose pictures are stored once and not with each copy of the project. Saving to a file puts them in.
 
 ## Files
 
@@ -31,13 +35,13 @@ Images that the interface can show, by number: 0 none, 1 letters, 2 color map, 3
 | `shapes` `edit` | ready-made shapes, modeling steps |
 | `unwrap` `chart` | places on the texture, which dot belongs to which triangle |
 | `layers` `surface` `brush` `bake` | the layer stack, painting, masks, finished maps |
-| `pixel` `palettes` `pattern` `from_photo` | the pixelizer, colors, procedural detail, maps out of photos |
+| `pixel` `palettes*` `palette_files` `lut` `pattern` `from_photo` | the pixelizer, palettes and their files, LUTs, procedural detail, maps out of photos |
 | `light` `shot` | lighting setups, what a view's shaders are told |
 | `form` `hang` | rounding, bulging, cables; parts that hang on others, pivots |
-| `gltf` `gltf_read` `shade_read` `import_sheet` `obj_file` | model files |
+| `gltf` `gltf_read` `shade_read` `import_sheet` `obj_file` `fbx_read` | model files |
 | `font` `icons` `ui` | letters, icons, the interface kit |
 | `words` | letters made of dots, for textures |
-| `app*` | the program itself |
+| `app*` | the program itself. `app_colors`: palettes and LUTs, `app_loose`: pictures without a model |
 
 ## Rules
 

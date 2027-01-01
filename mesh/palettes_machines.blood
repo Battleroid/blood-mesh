@@ -1,0 +1,171 @@
+namespace blood_mesh
+// The colors of old machines, worked out from how each one makes color. docs/palettes.md says where the facts come from.
+
+priv const PAL_MACHINES: [str; 32] = [
+    "Commodore 64", "Commodore VIC-20", "Commodore Plus/4", "NES", "Atari 2600", "MSX and ColecoVision", "Apple II", "Apple II high-res", "TRS-80 Color",
+    "ZX Spectrum", "BBC Micro", "CGA 16", "CGA cyan and magenta", "CGA cyan and red", "CGA green and red", "EGA 64", "VGA 256",
+    "Amstrad CPC", "Master System", "MSX2 256", "SAM Coupe", "Archimedes 256", "Atari ST", "Macintosh 256", "Windows 16", "Terminal 240", "PICO-8",
+    "Green terminal", "Blue-green terminal", "Amber terminal", "White terminal", "Warm white terminal",
+]
+
+priv fn pal_byte(x: f32) -> u8 { (pix_fit(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+priv fn pal_bytes(r: f32, g: f32, b: f32) -> [u8; 3] { [pal_byte(r), pal_byte(g), pal_byte(b)] }
+/// Levels counted from 0 to `top`.
+priv fn pal_level(r: u64, g: u64, b: u64, top: u64) -> [u8; 3] { let t: f32 = top.to_f32(); pal_bytes(r.to_f32() / t, g.to_f32() / t, b.to_f32() / t) }
+/// A TV's color from its brightness and how far red and blue are from it.
+priv fn pal_tv(y: f32, red: f32, blue: f32) -> [u8; 3] { pal_bytes(y + red, y - (0.299 * red + 0.114 * blue) / 0.587, y + blue) }
+/// The same from the color signal: `deg` is its phase, 0 blue and 90 red, `a` its height next to white's.
+priv fn pal_phase(y: f32, deg: f32, a: f32) -> [u8; 3] {
+    let (sn, cs): (f32, f32) = std.f32.sin_cos(deg * std.f32.PI / 180.0)
+    pal_tv(y, 1.14 * a * sn, 2.032 * a * cs)
+}
+
+// Commodore's chips. Brightness in 32nds, then the phase in steps of 22.5 degrees, or NO for gray.
+priv const PAL_NO: u8 = 99
+priv const PAL_C64: [[u8; 2]; 16] = [[0, 99], [32, 99], [10, 5], [20, 13], [12, 2], [16, 10], [8, 0], [24, 8], [12, 6], [8, 7], [16, 5], [10, 99], [15, 99], [24, 10], [15, 0], [20, 99]]
+priv const PAL_VIC20: [[u8; 2]; 16] = [[0, 99], [32, 99], [8, 5], [24, 13], [16, 2], [16, 10], [8, 0], [24, 8], [16, 6], [24, 6], [16, 5], [32, 13], [24, 2], [24, 10], [16, 0], [32, 8]]
+priv const PAL_TED: [u8; 15] = [99, 5, 13, 2, 10, 0, 8, 6, 7, 9, 4, 12, 14, 1, 11]
+priv fn pal_step(y: f32, step: u8, a: f32) -> [u8; 3] { pal_phase(y, step.to_f32() * 22.5, if step == PAL_NO { 0.0 } else { a }) }
+
+/// One of the NES's 64 numbers. It has no color signal of its own: it switches between two voltages, 12 ways to be early or late.
+priv fn pal_nes(n: u64) -> [u8; 3] {
+    let hue: u64 = n % 16
+    if hue > 13 { return [0, 0, 0] }
+    // Volts. White is the highest, black is hue 13 of the second row.
+    let low: [f32; 4] = [0.228, 0.312, 0.552, 0.880]
+    let high: [f32; 4] = [0.616, 0.840, 1.100, 1.100]
+    let row: u64 = n / 16 % 4
+    let (y, u, v): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for t in 0..12u64 {
+        let up: bool = hue == 0 || (hue < 13 && (hue + t) % 12 < 6)
+        let s: f32 = ((if up { high[row] } else { low[row] }) - 0.312) / (1.100 - 0.312)
+        // The burst is a wave like hue 8's and means yellow, 180 degrees. The middle of its high half is at t = 6.5.
+        let (sn, cs): (f32, f32) = std.f32.sin_cos((t.to_f32() - 6.5) * std.f32.PI / 6.0)
+        y += s / 12.0
+        u -= s * cs / 6.0
+        v += s * sn / 6.0
+    }
+    // Three quarters of the color, so that fewer are cut off.
+    pal_tv(y, 1.14 * 0.75 * v, 2.032 * 0.75 * u)
+}
+
+// The TMS9918A data sheet: brightness, red less brightness, blue less brightness, in hundredths of a volt. No color is 47.
+priv const PAL_TMS: [[u8; 3]; 15] = [[0, 47, 47], [53, 7, 20], [67, 17, 27], [40, 40, 100], [53, 43, 93], [47, 83, 30], [73, 0, 70], [53, 93, 27], [67, 93, 27], [73, 57, 7], [80, 57, 17], [47, 13, 23], [53, 73, 67], [80, 47, 47], [100, 47, 47]]
+// The MC6847 data sheet: brightness upside down in hundredths of a volt (72 black, 42 white), then red and blue in half volts (3 is none).
+priv const PAL_6847: [[u8; 3]; 9] = [[72, 3, 3], [54, 2, 2], [42, 3, 2], [65, 3, 4], [65, 4, 3], [42, 3, 3], [54, 2, 3], [54, 4, 4], [54, 4, 2]]
+
+/// Four dots of the Apple II, on or off, take as long as one wave of the color signal. So a pattern of them is a color.
+priv fn pal_apple(n: u64) -> [u8; 3] {
+    let (y, i, q): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let a: f32 = 1.0 / std.f32.PI
+    for k in 0..4u64 {
+        if n >> k & 1 == 0 { continue }
+        y += 0.25
+        i += if k == 0 || k == 3 { a } else { 0.0 - a }
+        q += if k < 2 { a } else { 0.0 - a }
+    }
+    pal_bytes(y + 0.956 * i + 0.619 * q, y - 0.272 * i - 0.647 * q, y - 1.106 * i + 1.703 * q)
+}
+/// The PC's 16 text colors. Dark yellow is made brown by the screen.
+priv fn pal_cga(n: u64) -> [u8; 3] {
+    let up: u64 = n >> 3 & 1
+    pal_level((n >> 2 & 1) * 2 + up, if n == 6 { 1 } else { (n >> 1 & 1) * 2 + up }, (n & 1) * 2 + up, 3)
+}
+// VGA's grays, and the five steps of its nine rings of hues, 0 to 63.
+priv const PAL_VGA_GRAY: [u8; 16] = [0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63]
+priv const PAL_VGA_RING: [[u8; 5]; 9] = [[0, 16, 31, 47, 63], [31, 39, 47, 55, 63], [45, 49, 54, 58, 63], [0, 7, 14, 21, 28], [14, 17, 21, 24, 28], [20, 22, 24, 26, 28], [0, 4, 8, 12, 16], [8, 10, 12, 14, 16], [11, 12, 13, 15, 16]]
+/// How far up a channel is, 0 to 4, at a place in a ring of 24 hues. It rises over 4 places, stays for 8, falls over 4.
+priv fn pal_ring(at: u64) -> u64 { let k: u64 = at % 24; if k < 4 { k } else if k <= 12 { 4 } else if k < 16 { 16 - k } else { 0 } }
+priv fn pal_vga(n: u64) -> [u8; 3] {
+    if n < 16 { return pal_cga(n) }
+    if n < 32 { let g: u64 = PAL_VGA_GRAY[n - 16].to_u64(); return pal_level(g, g, g, 63) }
+    if n > 247 { return [0, 0, 0] }
+    let k: u64 = n - 32
+    let s: [u8; 5] = PAL_VGA_RING[k / 24]
+    pal_level(s[pal_ring(k)].to_u64(), s[pal_ring(k + 16)].to_u64(), s[pal_ring(k + 8)].to_u64(), 63)
+}
+/// Atari ST and PICO-8, a byte for each channel. The ST's are 3 bits each.
+priv const PAL_ST: [u32; 16] = [0x777, 0x700, 0x070, 0x770, 0x007, 0x707, 0x077, 0x555, 0x333, 0x733, 0x373, 0x773, 0x337, 0x737, 0x377, 0x000]
+priv const PAL_PICO8: [u32; 16] = [0x000000, 0x1d2b53, 0x7e2553, 0x008751, 0xab5236, 0x5f574f, 0xc2c3c7, 0xfff1e8, 0xff004d, 0xffa300, 0xffec27, 0x00e436, 0x29adff, 0x83769c, 0xff77a8, 0xffccaa]
+
+/// 16 steps of a screen that glows in one color. `x`, `y`: the color as CIE 1931 counts it.
+priv fn pal_glow(x: f32, y: f32) -> Vec<[u8; 3]> {
+    let (a, b): (f32, f32) = (x / y, (1.0 - x - y) / y)
+    let c: V3 = pix_lab(v3(3.2406 * a - 1.5372 - 0.4986 * b, 1.8758 - 0.9689 * a + 0.0415 * b, 0.0557 * a - 0.204 + 1.057 * b))
+    let o: Vec<[u8; 3]> = []
+    for i in 0..16u64 {
+        let l: f32 = 0.14 + 0.76 * i.to_f32() / 15.0
+        // The same color at any brightness, but less of it until a screen can show it.
+        let k: f32 = l / c.x
+        for _ in 0..60u64 {
+            let q: V3 = pix_unlab(v3(l, c.y * k, c.z * k))
+            if std.f32.min(q.x, std.f32.min(q.y, q.z)) > -0.0005 && std.f32.max(q.x, std.f32.max(q.y, q.z)) < 1.001 { break }
+            k *= 0.95
+        }
+        let q: V3 = pix_unlab(v3(l, c.y * k, c.z * k))
+        o.push(pix_bytes(v3(pix_gam(q.x), pix_gam(q.y), pix_gam(q.z))))
+    }
+    o
+}
+
+/// The colors of `PAL_MACHINES[k]`. Some come twice, as on the machine.
+priv fn pal_machine(k: u64) -> Vec<[u8; 3]> {
+    let o: Vec<[u8; 3]> = []
+    match k {
+        0 => { for c in PAL_C64 { o.push(pal_step(c[0].to_f32() / 32.0, c[1], 0.15)) } }
+        1 => { for c in PAL_VIC20 { o.push(pal_step(c[0].to_f32() / 32.0, c[1], 0.19)) } }
+        2 => { o.push([0, 0, 0]); for s in PAL_TED { for y in 1..=8u64 { o.push(pal_step(y.to_f32() / 8.0, s, 0.13)) } } }
+        3 => { for n in 0..64u64 { o.push(pal_nes(n)) } }
+        // 15 hues a little over 26 degrees apart, from the burst on, and gray.
+        4 => { for h in 0..16u64 { for y in 0..8u64 { o.push(pal_phase(y.to_f32() / 7.0, 180.0 - 26.2 * (h.to_f32() - 1.0), if h == 0 { 0.0 } else { 0.2 })) } } }
+        5 => { for c in PAL_TMS { o.push(pal_tv(c[0].to_f32() / 100.0, (c[1].to_f32() - 47.0) / 100.0, (c[2].to_f32() - 47.0) / 100.0)) } }
+        6 => { for n in 0..16u64 { o.push(pal_apple(n)) } }
+        7 => { for n in [0u64, 3, 12, 6, 9, 15] { o.push(pal_apple(n)) } }
+        8 => { for c in PAL_6847 { o.push(pal_tv((72.0 - c[0].to_f32()) / 30.0, (c[1].to_f32() - 3.0) * 0.6, (c[2].to_f32() - 3.0) * 0.6)) } }
+        // Bits: blue, red, green, bright. The plain ones have 85% of the voltage.
+        9 => { for n in 0..16u64 { let a: f32 = if n < 8 { 0.85 } else { 1.0 }; o.push(pal_bytes((n >> 1 & 1).to_f32() * a, (n >> 2 & 1).to_f32() * a, (n & 1).to_f32() * a)) } }
+        10 => { for n in 0..8u64 { o.push(pal_level(n & 1, n >> 1 & 1, n >> 2 & 1, 1)) } }
+        11 => { for n in 0..16u64 { o.push(pal_cga(n)) } }
+        12 => { for n in [0u64, 11, 13, 15] { o.push(pal_cga(n)) } }
+        13 => { for n in [0u64, 3, 4, 7] { o.push(pal_cga(n)) } }
+        14 => { for n in [0u64, 10, 12, 14] { o.push(pal_cga(n)) } }
+        // Bits: red, green, blue at a third, then at two thirds.
+        15 => { for n in 0..64u64 { o.push(pal_level((n >> 2 & 1) * 2 + (n >> 5 & 1), (n >> 1 & 1) * 2 + (n >> 4 & 1), (n & 1) * 2 + (n >> 3 & 1), 3)) } }
+        16 => { for n in 0..256u64 { o.push(pal_vga(n)) } }
+        17 => { for n in 0..27u64 { o.push(pal_level(n / 3 % 3, n / 9, n % 3, 2)) } }
+        // The first step of blue is higher than that of red and green.
+        18 => { for n in 0..64u64 { let b: f32 = [0.0f32, 0.4, 2.0 / 3.0, 1.0][n >> 4]; o.push(pal_bytes((n & 3).to_f32() / 3.0, (n >> 2 & 3).to_f32() / 3.0, b)) } }
+        19 => { for n in 0..256u64 { o.push(pal_bytes((n >> 2 & 7).to_f32() / 7.0, (n >> 5).to_f32() / 7.0, (n & 3).to_f32() / 3.0)) } }
+        // Two bits for each channel, and one that lifts all three by half a step.
+        20 => { for n in 0..128u64 {
+            let up: u64 = n >> 3 & 1
+            o.push(pal_level((n >> 5 & 1) * 4 + (n >> 1 & 1) * 2 + up, (n >> 6) * 4 + (n >> 2 & 1) * 2 + up, (n >> 4 & 1) * 4 + (n & 1) * 2 + up, 7))
+        } }
+        // The high two bits of each channel, and the low two shared by all.
+        21 => { for n in 0..256u64 { let t: u64 = n & 3; o.push(pal_level((n >> 4 & 1) * 8 + (n >> 2 & 1) * 4 + t, (n >> 5 & 3) * 4 + t, (n >> 7) * 8 + (n >> 3 & 1) * 4 + t, 15)) } }
+        22 => { for c in PAL_ST { let v: u64 = c.to_u64(); o.push(pal_level(v >> 8, v >> 4 & 15, v & 15, 7)) } }
+        // Six levels of each channel, then the ten that are missing for red, green, blue and gray.
+        23 => {
+            for n in 0..215u64 { let m: u64 = 215 - n; o.push(pal_level(m / 36, m / 6 % 6, m % 6, 5)) }
+            for c in 0..4u64 { for l in [14u64, 13, 11, 10, 8, 7, 5, 4, 2, 1] { o.push(pal_level(if c == 0 || c == 3 { l } else { 0 }, if c == 1 || c == 3 { l } else { 0 }, if c > 1 { l } else { 0 }, 15)) } }
+            o.push([0, 0, 0])
+        }
+        24 => { for n in 0..16u64 {
+            let v: u8 = if n > 8 { 255 } else { 128 }
+            o.push(if n == 7 { [192, 192, 192] } else if n == 8 { [128, 128, 128] } else { [if n & 1 > 0 { v } else { 0 }, if n & 2 > 0 { v } else { 0 }, if n & 4 > 0 { v } else { 0 }] })
+        } }
+        25 => {
+            let l: [u8; 6] = [0, 95, 135, 175, 215, 255]
+            for n in 0..216u64 { o.push([l[n / 36], l[n / 6 % 6], l[n % 6]]) }
+            for n in 0..24u8 { let g: u8 = n * 10 + 8; o.push([g, g, g]) }
+        }
+        26 => { for c in PAL_PICO8 { o.push([(c >> 16).to_u8(), (c >> 8 & 255).to_u8(), (c & 255).to_u8()]) } }
+        27 => { o = pal_glow(0.218, 0.712) }
+        28 => { o = pal_glow(0.245, 0.523) }
+        29 => { o = pal_glow(0.529, 0.458) }
+        30 => { o = pal_glow(0.27, 0.3) }
+        31 => { o = pal_glow(0.333, 0.347) }
+        _ => {}
+    }
+    o
+}

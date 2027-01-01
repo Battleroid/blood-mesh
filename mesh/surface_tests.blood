@@ -123,7 +123,7 @@ priv fn surf_t_rich(m: Model, side: u32) -> Surface {
     let _ = s.add(Layer { kind: FILL, a: Stuff { on: 7, color: [90, 40, 20] }, auto: Auto { kind: 1, amount: 0.5 } }, 9)
     let _ = s.add(Layer {}, 9)
     let _ = s.add(Layer { kind: FILL, blend: 1, a: Stuff { on: 1, color: [90, 90, 120] }, auto: Auto { kind: 7, amount: 0.4 } }, 9)
-    let _ = s.add(Layer { kind: PIXELIZE, tune: Tune { palette: 3, dither: 2, size: side / 2 } }, 9)
+    let _ = s.add(Layer { kind: PIXELIZE, tune: Tune { palette: 3, dither: 2, size: 2 } }, 9)
     s
 }
 test "a changed rectangle gives the same as doing everything" {
@@ -428,4 +428,42 @@ test "the color below a layer is there without it" {
     assert pick_colors(p, 4).c.len() == 1
     surf_t_all(mut s)
     assert surf_t_color(s, i) == [90, 90, 90]
+}
+test "the size of a pixelize layer is the size of its dots" {
+    for size in [1u32, 2, 4, 8, 16] {
+        let (m, s): (Model, Surface) = surf_t_box(256)
+        s.pictures.push(surf_t_photo(256, 256))
+        let _ = s.add(Layer { kind: PICTURE, picture: 5, place: Place { mode: 2 }, tune: Tune {} }, 0)
+        let _ = s.add(Layer { kind: PIXELIZE, tune: Tune { size } }, 1)
+        surf_t_all(mut s)
+        let k: u64 = size.to_u64()
+        let seen: u64 = 0
+        let same: bool = true
+        for y in 4..12u64 { for x in 4..12u64 {
+            let (at, i): (u64, u64) = (y * 16 * 256 + x * 16, y * 16 * 256 + x * 16 + (k - 1) * 257)
+            if surf_isle(s, at) == 0 || surf_isle(s, at) != surf_isle(s, i) || surf_isle(s, at) != surf_isle(s, at + k * 257) { continue }
+            seen += 1
+            assert surf_t_color(s, at) == surf_t_color(s, i)
+            if surf_t_color(s, at) != surf_t_color(s, at + k * 257) { same = false }
+        } }
+        assert seen > 10 && !same && m.objs.len() == 1
+    }
+}
+test "a smaller texture leaves no gap at the border of a face" {
+    for to in [128u32, 64, 100, 512] {
+        let (m, s): (Model, Surface) = surf_t_box(256)
+        let _ = s.add(surf_t_fill([250, 20, 20], 1), 0)
+        for f in 0..m.objs[0].f.len() { m.objs[0].f[f].sel = f == 1 || f == 4 }
+        let _ = s.bucket(0, Brush { on_mask: true, stuff: Stuff { on: 511 } }, 5, m, 0, 0, 0, 0)
+        let _ = s.resize(to, m)
+        s.fit(m)
+        let n: u64 = 0
+        for i in 0..s.chart.face.len() {
+            if s.chart.face[i] == 0 { continue }
+            let f: u32 = s.chart.tris[s.chart.face[i].to_u64() - 1].face
+            assert (s.layers[0].mask.px[i] == 255) == (f == 1 || f == 4)
+            n += 1
+        }
+        assert n > 1000
+    }
 }

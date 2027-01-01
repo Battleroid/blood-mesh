@@ -48,6 +48,9 @@ pub struct Surface {
     pub layers: Vec<Layer> = []
     pub pictures: Vec<Picture> = []
     pub own: Vec<Palette> = []
+    /// Color tables that were loaded. They are never taken out, `shown` says by number which ones the project has.
+    pub luts: Vec<Lut> = []
+    pub shown: Vec<u32> = []
     pub base: Stuff = Stuff { on: 511 }
     pub relief: f32 = 1.5
     pub shaded: bool = false
@@ -270,14 +273,13 @@ pub fn Surface.bake(mut s: Surface, rays: u64) -> bool {
 priv fn surf_hash(mut h: u32, x: u32) { h = (h ^ x).wrapping_mul(0x01000193); h = h ^ (h >> 15) }
 /// All of a tune that matters for a picture, and the palette it uses.
 priv fn surf_tune_key(t: Tune, own: [Palette], mut k: Vec<u32>) {
-    k.push(t.size); k.push(t.palette); k.push(t.colors); k.push(t.dither.to_u32())
-    for x in [t.strength, t.spread, t.exposure, t.bright, t.contrast, t.saturation, t.hue, t.tinted, t.blur, t.sharp] { k.push(x.to_bits()) }
+    k.push(t.size); k.push(t.palette); k.push(t.colors); k.push(t.dither.to_u32()); k.push(t.lut)
+    for x in [t.strength, t.spread, t.exposure, t.bright, t.contrast, t.saturation, t.hue, t.tinted, t.blur, t.sharp, t.lut_mix] { k.push(x.to_bits()) }
     k.push((t.tint[0].to_u32() << 16) | (t.tint[1].to_u32() << 8) | t.tint[2].to_u32())
     k.push(if t.seamless { 1 } else { 0 })
-    let i: u64 = t.palette.to_u64()
-    if i > palette_count() && i - palette_count() - 1 < own.len() {
+    if t.palette >= PAL_OWN && (t.palette - PAL_OWN).to_u64() < own.len() {
         let h: u32 = 0x811c9dc5
-        for c in own[i - palette_count() - 1].c { surf_hash(mut h, (c[0].to_u32() << 16) | (c[1].to_u32() << 8) | c[2].to_u32()) }
+        for c in own[(t.palette - PAL_OWN).to_u64()].c { surf_hash(mut h, (c[0].to_u32() << 16) | (c[1].to_u32() << 8) | c[2].to_u32()) }
         k.push(h)
     }
 }
@@ -304,7 +306,7 @@ priv fn surf_sync(mut s: Surface) {
             if l.kind == PIXELIZE {
                 let k: Vec<u32> = []
                 surf_tune_key(l.tune, s.own, mut k)
-                if k != m.map_key { m.map_key = move k; m.map = Mapper.make(l.tune, s.own) }
+                if k != m.map_key { m.map_key = move k; m.map = Mapper.make(l.tune, s.own, s.luts) }
             }
         }
         s.made.push(move m)
@@ -329,7 +331,7 @@ priv fn surf_picture(s: Surface, l: Layer, mut m: SurfMade) {
     surf_tune_key(t, s.own, mut k)
     if k != m.pic_key {
         m.pic_key = move k
-        m.pic = pixelize(m.big, t, s.own)
+        m.pic = pixelize(m.big, t, s.own, s.luts)
         // Height comes from the small picture, so dents and dots line up. Colors and dither would only add noise to it.
         let plain: Picture = pixelize(m.big, Tune { size: t.size, seamless: t.seamless }, [])
         m.high = photo_height(plain)
@@ -690,12 +692,7 @@ priv fn surf_lay_picture(l: Layer, m: SurfMade, n: u64, who: [u32], mut acc: Vec
     }
 }
 /// How many dots across become one. Always 1, 2, 4 and so on up to 32, so blocks never cross a square of work.
-priv fn surf_block(side: u32, size: u32) -> u32 {
-    if size == 0 { return 1 }
-    let b: u32 = 1
-    while b < 32 && b * 2 * size <= side + side / 4 { b *= 2 }
-    b
-}
+priv fn surf_block(side: u32, size: u32) -> u32 { std.num.clamp(size, 1, std.num.max(std.num.min(side, 64), 1)) }
 /// Of a tune this uses the colors, the palette and dither, dot by dot, and `size` as blocks. Blur, sharpening and matching edges are for pictures.
 priv fn surf_lay_pixels(s: Surface, l: Layer, m: SurfMade, who: [u32], mut acc: Vec<SurfDot>, cov: [f32]) {
     let block: u32 = surf_block(s.side, l.tune.size)
@@ -728,7 +725,7 @@ priv fn surf_lay_pixels(s: Surface, l: Layer, m: SurfMade, who: [u32], mut acc: 
         acc[j].c = surf_mix3(l.blend, c, surf_col(o), cov[j])
     }
 }
-priv fn surf_tones(t: Tune) -> bool { t.exposure != 0.0 || t.bright != 0.0 || t.contrast != 0.0 || t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0 }
+priv fn surf_tones(t: Tune) -> bool { t.exposure != 0.0 || t.bright != 0.0 || t.contrast != 0.0 || t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0 || (t.lut > 0 && t.lut_mix > 0.0) }
 /// The island of dot `i`, 0 for none.
 @inline priv fn surf_isle(s: Surface, i: u64) -> u32 { let own: u32 = s.chart.face[i]; if own == 0 { 0 } else { s.geo.flat[own.to_u64() - 1].isle } }
 
@@ -873,14 +870,14 @@ pub fn Surface.below(mut s: Surface, at: u64) -> Picture {
 /// The stack without its paint: every layer's settings and their order, and the settings of the whole surface. Pictures are not part of it.
 /// Before a change take `head`, afterwards keep it. `swap_head` goes back, and turns the head into the way forward again.
 /// Paint is never copied: layers that are in both keep it where it is, a layer that is only in one takes it along.
-pub struct Head { pub layers: Vec<Layer>, pub own: Vec<Palette>, pub base: Stuff, pub relief: f32, pub shaded: bool, pub floor: bool }
+pub struct Head { pub layers: Vec<Layer>, pub own: Vec<Palette>, pub shown: Vec<u32>, pub base: Stuff, pub relief: f32, pub shaded: bool, pub floor: bool }
 /// A layer's settings alone.
 pub fn Layer.settings(l: Layer) -> Layer {
     Layer { id: l.id, name: l.name.clone(), kind: l.kind, on: l.on, opacity: l.opacity, blend: l.blend, a: l.a, b: l.b, pattern: l.pattern, scale: l.scale, seed: l.seed, balance: l.balance, crisp: l.crisp, relief: l.relief,
         picture: l.picture, place: l.place, tune: l.tune, bumpy: l.bumpy, roughly: l.roughly, even: l.even, shine: l.shine, auto: l.auto }
 }
 pub fn Surface.head(s: Surface) -> Head {
-    let h: Head = Head { layers: [], own: s.own.clone(), base: s.base, relief: s.relief, shaded: s.shaded, floor: s.floor }
+    let h: Head = Head { layers: [], own: s.own.clone(), shown: s.shown.clone(), base: s.base, relief: s.relief, shaded: s.shaded, floor: s.floor }
     for l in s.layers { h.layers.push(l.settings()) }
     h
 }
@@ -913,6 +910,7 @@ pub fn Surface.swap_head(mut s: Surface, mut h: Head) {
     s.layers = move next
     h.layers = move was
     std.mem.swap(mut s.own, mut h.own)
+    std.mem.swap(mut s.shown, mut h.shown)
     let (b, r, d, f): (Stuff, f32, bool, bool) = (s.base, s.relief, s.shaded, s.floor)
     s.base = h.base
     s.relief = h.relief
@@ -956,14 +954,36 @@ pub fn Surface.follow(mut s: Surface, old: Model, m: Model) -> Kept {
     k
 }
 /// Changes how many dots the texture has. Paint is resampled to the nearest dot. Needs a `fit` afterwards, until then the texture is empty.
-pub fn Surface.resize(mut s: Surface, side: u32) -> Kept {
+/// `m`: the shape as it lies on the texture. With it, a dot at the border of a face takes the nearest dot of that same face.
+pub fn Surface.resize(mut s: Surface, side: u32, m: Model = Model {}) -> Kept {
     let n: u64 = std.num.clamp(side, 8, 4096).to_u64()
     let was: u64 = s.side.to_u64()
     let from: Vec<u32> = Vec.with_capacity(n * n)
     for y in 0..n { for x in 0..n { from.push(((y * 2 + 1) * was / (n * 2) * was + (x * 2 + 1) * was / (n * 2)).to_u32() + 1) } }
+    if m.objs.len() > 0 && s.chart.tris.len() > 0 {
+        let to: Chart = Chart.make(m, n.to_u32())
+        for i in 0..from.len() { if to.face[i] != 0 { from[i] = surf_same_face(s.chart, from[i] - 1, to.tris[to.face[i].to_u64() - 1], was / n + 2) + 1 } }
+    }
     let k: Kept = surf_moved(mut s, from)
     surf_resided(mut s, n.to_u32())
     k
+}
+/// Dot `i`, or if another face owns it the nearest one within `reach` that is `t`'s face.
+priv fn surf_same_face(c: Chart, i: u32, t: Tri, reach: u64) -> u32 {
+    let (a, b): (u64, u64) = c.of(t.obj.to_u64(), t.face.to_u64())
+    let own: u64 = c.face[i.to_u64()].to_u64()
+    if own > a && own <= b { return i }
+    let s: u64 = c.side.to_u64()
+    let (x, y): (u64, u64) = (i.to_u64() % s, i.to_u64() / s)
+    let best: u32 = i
+    let least: u64 = std.u64.MAX
+    for v in std.num.max(y, reach) - reach..std.num.min(y + reach + 1, s) { for u in std.num.max(x, reach) - reach..std.num.min(x + reach + 1, s) {
+        let k: u64 = c.face[v * s + u].to_u64()
+        if k <= a || k > b { continue }
+        let (p, q): (u64, u64) = (if u > x { u - x } else { x - u }, if v > y { v - y } else { y - v })
+        if p * p + q * q < least { least = p * p + q * q; best = (v * s + u).to_u32() }
+    } }
+    best
 }
 priv fn surf_resided(mut s: Surface, side: u32) {
     if s.side == side { return }

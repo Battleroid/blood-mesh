@@ -20,12 +20,13 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 | `phone.mjs`, `tv.mjs [folder]` | model, paint and export a flip phone and a television, with what `hands.mjs` can do |
 | `photos.mjs` | photos on a TV and a wall |
 | `plate.mjs` | a thin plate on a slab stays whole in the console styles |
+| `colors.mjs`, `pictures.mjs [folder]` | the palette editor and LUTs, and loose pictures and GIFs |
 | `files.mjs` | saves, opens, exports, takes in, and hands in broken files |
 | `fuzz.mjs [seed] [seconds]` | random input, undone and redone |
 | `page.mjs` | the page itself, with a stand-in for the browser |
 | `speed.mjs` | how long a frame takes |
 
-`tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js.
+`tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js. `tests/fbx/make.py` makes the FBX files with Blender, `tests/fbx/check.mjs` compares them with the GLBs of the same scenes. `tests/gif/ball.gif` is our own.
 
 ## Rules
 
@@ -41,8 +42,9 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 
 - **A modeling step:** the work in `form.blood` or `edit.blood` as a method of `Obj` that leaves a closed shape closed, a test with odd selections, an `ACT_` number and a button in `app_model.blood`, and `Fresh.run` in `app_form.blood` if it has numbers.
 - **A material:** `stuffs.blood`. **A light:** `light.blood`. **An icon:** `icons.blood`, drawn with lines in a 20 by 20 square.
+- **A palette:** `palettes.blood` and the files beside it, at the end of its group, with its source in `docs/palettes.md`. **A ready-made LUT:** `look_at` in `lut.blood`.
 - **A file format:** read it into `Loaded` and give that to `App.take_in`.
 
 ## Bob and Sculta
 
-They save scripts (`.pipe`, `.sculta`, `.forma`). The tool doesn't run them; it says how to export a GLB. `gltf_read.blood` brings in parts, names, groups with their pivots, hard and soft edges (`shade_read.blood`), and materials. `import_sheet.blood` puts their pictures side by side on one texture, dot for dot. Pictures that Bob lays on without `unwrap()` are not in its GLB.
+They save scripts (`.pipe`, `.sculta`, `.forma`). The tool doesn't run them; it says how to export a GLB. `gltf_read.blood` brings in parts, names, groups with their pivots, hard and soft edges (`shade_read.blood`), and materials. `fbx_read.blood` does the same for FBX. `import_sheet.blood` puts their pictures side by side on one texture, dot for dot. Pictures that Bob lays on without `unwrap()` are not in its GLB.

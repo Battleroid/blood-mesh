@@ -1,0 +1,43 @@
+namespace blood_mesh
+
+priv fn pal_t() -> Palette { Palette { name: "Four", c: [[0, 0, 0], [171, 21, 43], [255, 160, 1], [255, 255, 255]] } }
+test "what is written reads back the same" {
+    let p: Palette = pal_t()
+    let all: [(Vec<u8>, str); 4] = [(std.bytes.of_str(p.write_hex()), ".hex"), (std.bytes.of_str(p.write_gpl()), ".gpl"), (std.bytes.of_str(p.write_pal()), ".pal"), (p.write_png(), ".png")]
+    for f in all {
+        let o: Vec<Palette> = palettes_in(f.0, "Four", f.1)
+        assert o.len() == 1 && o[0].name == "Four" && o[0].c == p.c
+    }
+}
+test "paint.net, css, color tables and swatches" {
+    let a: Vec<Palette> = palettes_in(std.bytes.of_str("; paint.net Palette File\n; Colors: 2\nFFAB152B\nFF000000\n"), "a", ".txt")
+    assert a.len() == 1 && a[0].c == [[171, 21, 43], [0, 0, 0]]
+    let b: Vec<Palette> = palettes_in(std.bytes.of_str("  --ink: #ab152b;\n  --sky: #00ff10;\n"), "b", ".txt")
+    assert b.len() == 1 && b[0].c == [[171, 21, 43], [0, 255, 16]]
+    let t: Vec<u8> = Vec.filled(772, 7)
+    t[768] = 0; t[769] = 3
+    assert palettes_in(t, "t", ".act")[0].c.len() == 3
+    // One swatch without a name: 1, 0.5, 0.
+    let s: Vec<u8> = std.bytes.of_str("ASEF")
+    s.push_bytes([0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 20, 0, 0, 'R', 'G', 'B', ' ', 0x3f, 0x80, 0, 0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    assert palettes_in(s, "s", ".ase")[0].c == [[255, 128, 0]]
+    for n in 0..s.len() { let _ = palettes_in(s[..n], "s", ".ase") }
+    assert palettes_in(std.bytes.of_str("hello there\nthis is no palette\n"), "x", ".txt").len() == 0 && palettes_in([], "x", ".hex").len() == 0
+}
+test "a zip of palettes, and the shelf" {
+    let z: zip.Archive = zip.Archive.new()
+    let p: Palette = pal_t()
+    z.put("pack/Four.hex", std.bytes.of_str(p.write_hex()), .Deflated)?
+    z.put("pack/more/Other one.gpl", std.bytes.of_str("GIMP Palette\n#\n1 2 3\n4 5 6\n"), .Deflated)?
+    z.put("pack/readme.md", std.bytes.of_str("ffffff"), .Deflated)?
+    z.put("__MACOSX/pack/._Four.hex", [0, 5, 22, 7], .Stored)?
+    let o: Vec<Palette> = palettes_in(zip.Archive.to_bytes(z), "pack", ".zip")
+    assert o.len() == 2 && o[0].name == "Four" && o[1].name == "Other one" && o[1].c.len() == 2
+    let s: Shelf = Shelf {}
+    assert s.add(o) == 2 && s.add(o) == 0
+    s.stars.push("Crypt")
+    let t: Shelf = Shelf.read(s.write())
+    assert t.all.len() == 2 && t.all[1].c == o[1].c && t.all[0].name == "Four" && t.stars == ["Crypt"]
+    let _ = Shelf.read("a\tzz\n\t\nb\t12345\nc\tab152b\n")
+    assert palettes_in([80, 75, 3, 4, 0, 0], "x", ".zip").len() == 0
+}

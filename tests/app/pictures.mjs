@@ -1,0 +1,37 @@
+// Pixelizes loose pictures and the frames of a GIF, saves them together, and undoes it: node tests/app/pictures.mjs [folder for pictures]
+import { Person } from './drive.mjs'; import { readFileSync } from 'node:fs'; import { inflateRawSync, inflateSync } from 'node:zlib';
+const out = process.argv[2], p = await Person.make(1600, 1000), at = (n) => new Uint8Array(readFileSync(new URL(`../${n}`, import.meta.url))), photo = (n) => at(`photos/${n}.jpg`); p.rest();
+let bad = 0; const ok = (what, yes, more = '') => { if (!yes) bad++; console.log(`${yes ? 'ok  ' : 'FAIL'} ${what} ${more}`); }, shoot = async (n) => { if (out) { p.rest(); await p.shoot(`${out}/${n}.png`); } }, undo = (n = 1) => { for (let i = 0; i < n; i++) p.key('z', 2); p.rest(); }, has = (t) => p.texts().some((o) => o.text === t);
+/** Files of a zip. */
+const unzip = (b) => { const v = new DataView(b.buffer, b.byteOffset, b.length), o = {}; let e = b.length - 22; while (v.getUint32(e, true) !== 0x06054b50) e--; let c = v.getUint32(e + 16, true); for (let i = v.getUint16(e + 10, true); i > 0; i--) { const how = v.getUint16(c + 10, true), n = v.getUint32(c + 20, true), l = v.getUint16(c + 28, true), h = v.getUint32(c + 42, true), s = h + 30 + v.getUint16(h + 26, true) + v.getUint16(h + 28, true), d = b.slice(s, s + n); o[new TextDecoder().decode(b.slice(c + 46, c + 46 + l))] = how ? new Uint8Array(inflateRawSync(d)) : d; c += 46 + l + v.getUint16(c + 30, true) + v.getUint16(c + 32, true); } return o; };
+/** Size, dots and colors of a PNG. */
+const look = (b) => {
+  const v = new DataView(b.buffer, b.byteOffset, b.length), w = v.getUint32(16), h = v.getUint32(20), kind = b[25], n = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[kind], parts = []; let pal = null;
+  for (let i = 8; i < b.length;) { const k = v.getUint32(i), t = String.fromCharCode(...b.slice(i + 4, i + 8)); if (t === 'IDAT') parts.push(b.slice(i + 8, i + 8 + k)); if (t === 'PLTE') pal = b.slice(i + 8, i + 8 + k); i += 12 + k; }
+  const r = inflateSync(Buffer.concat(parts)), row = w * n, px = Buffer.alloc(row * h), colors = new Set(); if (b[24] !== 8) throw new Error(`${b[24]} bits`);
+  for (let y = 0; y < h; y++) for (let x = 0; x < row; x++) { const a = x < n ? 0 : px[y * row + x - n], u = y ? px[(y - 1) * row + x] : 0, c = x < n || !y ? 0 : px[(y - 1) * row + x - n], q = a + u - c, [pa, pb, pc] = [a, u, c].map((o) => Math.abs(q - o)); px[y * row + x] = r[y * (row + 1) + 1 + x] + [0, a, u, (a + u) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? u : c][r[y * (row + 1)]]; }
+  for (let i = 0; i < w * h; i++) { const d = px.subarray(i * n, i * n + n); if (n % 2 || d[n - 1]) colors.add(pal ? pal.subarray(d[0] * 3, d[0] * 3 + 3).join() : d.join()); } return { w, h, colors, px };
+};
+const all = (label) => { const n = p.files.length; p.press(label, -1); p.rest(3000); ok(`${label} gives a file`, p.files.length === n + 1); const f = p.files.at(-1); return f.name.endsWith('.zip') ? unzip(f.bytes) : { [f.name]: f.bytes }; };
+
+p.key('f5'); p.rest(); await shoot('pictures-empty'); p.press('Add pictures…'); ok('asks for several files', p.wants.at(-1)?.about === 13);
+p.desk.file(11, '3', new Uint8Array()); for (const n of ['brick-wall', 'old-plaster', 'television']) p.desk.file(13, `${n}.jpg`, photo(n)); p.rest(); ok('three are in the list', ['brick-wall', 'old-plaster', 'television'].every(has)); await shoot('pictures');
+undo(); ok('one step back takes all three', !has('brick-wall')); p.key('y', 2); p.rest(); ok('and brings them again', has('television'));
+let f = all('Export all 3'); ok('with their names', Object.keys(f).join() === 'brick-wall.png,old-plaster.png,television.png', Object.keys(f).join()); let l = Object.values(f).map(look); ok('small, with few colors', l.every((q) => Math.max(q.w, q.h) === 128 && q.colors.size <= 32), l.map((q) => `${q.w}x${q.h} ${q.colors.size}`).join(', '));
+// One palette out of all.
+p.press('One palette from all pictures', -1); p.rest(2000); l = Object.values(all('Export all 3')).map(look); const every = new Set(l.flatMap((q) => [...q.colors])); ok('one palette for all', every.size <= 32 && every.size > 8, `${every.size}`); await shoot('pictures-one-palette'); undo();
+// Dragged out of sight, very close, and in a tiny window.
+for (const [x, y] of [[1290, 980], [260, 60]]) for (let i = 0; i < 4; i++) p.drag(780, 500, x, y); for (let i = 0; i < 20; i++) p.wheel(780, 500, -300); p.drag(780, 500, 300, 900); p.resize(520, 90); p.rest(); p.resize(1600, 1000); p.key('h'); p.rest(); ok('any place and size', !p.desk.fault, p.desk.fault?.stack ?? ''); p.drag(780, 300, 400, 300); await shoot('pictures-line'); p.drag(400, 300, 780, 300);
+// Each its own.
+p.press('Same for all pictures', -1); p.press('brick-wall', 0); p.put('Colors', 4); f = all('Export all 3'); l = Object.values(f).map(look); ok('each its own settings', l[0].colors.size <= 4 && l[1].colors.size > 4, l.map((q) => q.colors.size).join()); p.press('Use these on all pictures', -1); l = Object.values(all('Export all 3')).map(look); ok('or the same on all', l.every((q) => q.colors.size <= 4)); undo(3); ok('undone', has('brick-wall'));
+// The project keeps them.
+p.key('s', 2); p.rest(); const saved = p.files.at(-1).bytes; p.desk.start(); p.rest(); p.desk.file(1, 'x.bmesh', saved); p.rest(); p.key('f5'); p.rest(); ok('a project keeps its pictures', has('old-plaster')); l = Object.values(all('Export all 3')).map(look); ok('and they come out the same', l.every((q) => q.colors.size <= 32 && q.w === 128 || q.h === 128));
+// What is kept in the browser has the pictures apart.
+for (let i = 0; i < 100; i++) p.frame(); const kept = p.desk.kept, loose = [...p.desk.loose]; ok('the kept copy is small', kept.length < saved.length / 2 && loose.length === 3, `${kept.length} of ${saved.length}`); p.desk.start(); for (const [k, b] of loose) p.desk.file(14, k, b); p.desk.file(8, 'project.bmesh', kept); p.rest(); p.key('f5'); p.rest(); ok('and comes back with them', has('old-plaster') && p.desk.loose.size === 3);
+// A GIF.
+p.press('Remove all', -1); ok('all gone', !has('old-plaster')); p.desk.file(7, 'ball.gif', at('gif/ball.gif')); p.rest(); ok('a GIF comes as its frames', has('ball 01') && has('ball 06') && !has('ball 07')); await shoot('gif'); p.press('ball 04', 0); p.press('Size', -1); p.press('32', 0); await shoot('gif-frame');
+f = all('Export all 6'); l = Object.values(f).map(look); ok('frames as pictures', Object.keys(f)[0] === 'ball 01.png' && l.length === 6 && l.every((q) => q.w === 32) && l.every((q, i) => !i || !q.px.equals(l[i - 1].px))); p.press('Export as GIF', -1); p.rest(2000); const g = p.files.at(-1); ok('and as a GIF again', g.name === 'ball.gif' && g.bytes[0] === 71 && g.bytes.at(-1) === 0x3b, `${g.bytes.length}`); if (out) (await import('node:fs')).writeFileSync(`${out}/ball-out.gif`, g.bytes);
+p.desk.file(7, 'again.gif', g.bytes); p.rest(); ok('which opens here', has('again 06'));
+// On the model, and broken files.
+p.press('ball 02', 0); p.press('Put on the model', -1); p.rest(); ok('a frame goes on the model', has('Pencil') && p.texts().filter((t) => t.text === 'ball 02').length > 1); await shoot('on-model'); p.key('f5'); p.rest(); p.desk.file(13, 'bad.gif', new Uint8Array([71, 73, 70, 56, 57, 97, 9, 0, 9, 0, 0, 0, 0, 44])); p.desk.file(13, 'bad.png', new Uint8Array(40)); p.desk.file(13, 'cut.gif', g.bytes.slice(0, g.bytes.length >> 1)); p.rest(); ok('broken ones are refused', !p.desk.fault && !has('bad'), p.desk.fault?.stack ?? '');
+console.log(bad ? `${bad} failed` : 'all fine'); process.exit(bad ? 1 : 0);

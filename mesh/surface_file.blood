@@ -35,6 +35,8 @@ priv fn sfile_tune(mut o: Vec<u8>, t: Tune) {
     for x in t.tint { o.push(x) }
     sfile_flag(mut o, t.seamless)
 }
+/// What a tune got later. It stands at the end of a layer.
+priv fn sfile_tune_more(mut o: Vec<u8>, t: Tune) { sfile_int(mut o, t.lut); sfile_real(mut o, t.lut_mix) }
 priv fn sfile_place(mut o: Vec<u8>, p: Place) {
     o.push(p.mode)
     o.push(p.axis)
@@ -62,6 +64,17 @@ pub fn Surface.write(s: Surface, mut out: Vec<u8>) {
     sfile_int(mut b, s.last)
     sfile_stuff(mut b, s.base)
     sfile_chunk(mut out, "HEAD", b)
+    // From here on palettes are numbered with `PAL_OWN`.
+    sfile_chunk(mut out, "OWNS", [])
+    for l in s.luts {
+        if !s.shown.contains(l.id) { continue }
+        b.clear()
+        sfile_int(mut b, l.id)
+        sfile_text(mut b, l.name)
+        sfile_int(mut b, l.n)
+        sfile_pack(mut b, l.c)
+        sfile_chunk(mut out, "LUTT", b)
+    }
     for p in s.own {
         b.clear()
         sfile_text(mut b, p.name)
@@ -92,6 +105,7 @@ pub fn Surface.write(s: Surface, mut out: Vec<u8>) {
         sfile_tune(mut b, l.tune)
         sfile_auto(mut b, l.auto)
         sfile_real(mut b, l.shine)
+        sfile_tune_more(mut b, l.tune)
         sfile_chunk(mut out, "LAYR", b)
         // The planes that belong to the layer just before.
         for k in 0..=BRUSH_MASK {
@@ -204,6 +218,25 @@ priv fn sfile_material(b: [u8], mut c: SfileCut) -> Stuff {
     a.clear = x[13]
     a
 }
+priv fn sfile_tune_read(b: [u8], mut c: SfileCut) -> Tune {
+    let t: Tune = Tune { size: sfile_get(b, mut c, 0) }
+    t.palette = sfile_get(b, mut c, 0)
+    t.colors = sfile_get(b, mut c, 0)
+    t.dither = sfile_byte(b, mut c, 0)
+    t.strength = sfile_num(b, mut c, 1.0)
+    t.spread = sfile_num(b, mut c, 0.5)
+    t.exposure = sfile_num(b, mut c, 0.0)
+    t.bright = sfile_num(b, mut c, 0.0)
+    t.contrast = sfile_num(b, mut c, 0.0)
+    t.saturation = sfile_num(b, mut c, 0.0)
+    t.hue = sfile_num(b, mut c, 0.0)
+    t.tinted = sfile_num(b, mut c, 0.0)
+    t.blur = sfile_num(b, mut c, 0.0)
+    t.sharp = sfile_num(b, mut c, 0.0)
+    for i in 0..3u64 { t.tint[i] = sfile_byte(b, mut c, t.tint[i]) }
+    t.seamless = sfile_yes(b, mut c, false)
+    t
+}
 priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     let l: Layer = Layer { id: sfile_get(b, mut c, 0) }
     l.name = sfile_string(b, mut c)?
@@ -234,23 +267,7 @@ priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     p.eye = sfile_point(b, mut c)
     for i in 0..16u64 { p.cam.m[i] = sfile_num(b, mut c, if i % 5 == 0 { 1.0 } else { 0.0 }) }
     l.place = p
-    let t: Tune = Tune { size: sfile_get(b, mut c, 0) }
-    t.palette = sfile_get(b, mut c, 0)
-    t.colors = sfile_get(b, mut c, 0)
-    t.dither = sfile_byte(b, mut c, 0)
-    t.strength = sfile_num(b, mut c, 1.0)
-    t.spread = sfile_num(b, mut c, 0.5)
-    t.exposure = sfile_num(b, mut c, 0.0)
-    t.bright = sfile_num(b, mut c, 0.0)
-    t.contrast = sfile_num(b, mut c, 0.0)
-    t.saturation = sfile_num(b, mut c, 0.0)
-    t.hue = sfile_num(b, mut c, 0.0)
-    t.tinted = sfile_num(b, mut c, 0.0)
-    t.blur = sfile_num(b, mut c, 0.0)
-    t.sharp = sfile_num(b, mut c, 0.0)
-    for i in 0..3u64 { t.tint[i] = sfile_byte(b, mut c, t.tint[i]) }
-    t.seamless = sfile_yes(b, mut c, false)
-    l.tune = t
+    l.tune = sfile_tune_read(b, mut c)
     let a: Auto = Auto { kind: sfile_byte(b, mut c, 0) }
     a.pattern = sfile_byte(b, mut c, 0)
     a.flip = sfile_yes(b, mut c, false)
@@ -261,6 +278,8 @@ priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     a.seed = sfile_get(b, mut c, 0)
     l.auto = a
     l.shine = sfile_num(b, mut c, 0.0)
+    l.tune.lut = sfile_get(b, mut c, 0)
+    l.tune.lut_mix = sfile_num(b, mut c, 1.0)
     l
 }
 /// The start of a file part. Fails if it is something else or from a later version that this one can't read.
@@ -281,6 +300,8 @@ priv fn sfile_next(b: [u8], mut c: SfileCut) -> (u32, SfileCut) fails { FileErro
 }
 priv const SF_HEAD: u32 = 0x44414548
 priv const SF_PALT: u32 = 0x544c4150
+priv const SF_OWNS: u32 = 0x534e574f
+priv const SF_LUTT: u32 = 0x5454554c
 priv const SF_PICT: u32 = 0x54434950
 priv const SF_LAYR: u32 = 0x5259414c
 priv const SF_PLAN: u32 = 0x4e414c50
@@ -294,10 +315,19 @@ pub fn Surface.read(bytes: [u8], mut at: u64) -> Surface fails { FileError } {
     let left: u64 = SFILE_MOST
     let s: Surface = Surface.new(8)
     let n: u64 = 0
+    let new: bool = false
     loop {
         let (tag, q): (u32, SfileCut) = sfile_next(bytes, mut c)?
         match tag {
             SF_DONE => break
+            SF_OWNS => { new = true }
+            SF_LUTT => {
+                let l: Lut = Lut { id: sfile_get(bytes, mut q, 0), name: sfile_string(bytes, mut q)?, n: sfile_get(bytes, mut q, 0) }
+                l.c = sfile_unpack(bytes, mut q, mut left)?
+                if !l.whole() || s.shown.contains(l.id) { fail sfile_no("A color table in the file is damaged.") }
+                s.shown.push(l.id)
+                s.luts.push(move l)
+            }
             SF_HEAD => {
                 let side: u32 = sfile_get(bytes, mut q, 256)
                 if side < 8 || side > 4096 { fail sfile_no("The file is damaged.") }
@@ -350,6 +380,8 @@ pub fn Surface.read(bytes: [u8], mut at: u64) -> Surface fails { FileError } {
     }
     if n == 0 { fail sfile_no("The file is damaged.") }
     for l in s.layers { s.last = std.num.max(s.last, l.id) }
+    // Files from before there were more built-in palettes count their own from 47.
+    if !new { for l in mut s.layers { l.tune.palette = pal_from_old(l.tune.palette) } }
     s.touch_all()
     at = c.at
     s

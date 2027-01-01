@@ -6,7 +6,7 @@ test "the built-in palettes are full and without doubles" {
         let p: Palette = palette_at(i)
         assert !p.name.is_empty() && seen.insert(p.name.clone())
         if i == PAL_15BIT { assert p.c.len() == 0; continue }
-        assert p.c.len() >= 8 && (p.c.len() <= 64 || i == PAL_WEB)
+        assert p.c.len() >= 2 && p.c.len() <= 256
         for a in 0..p.c.len() { for b in a + 1..p.c.len() { assert p.c[a] != p.c[b] } }
     }
     assert palette_at(9999).c.len() == 0
@@ -37,4 +37,41 @@ test "what is no palette is turned down" {
         for _ in 0..n { s = s.wrapping_mul(1664525).wrapping_add(1013904223); b.push((s >> 20).to_u8()) }
         let _ = Palette.read(b, "x")
     }
+}
+test "the first 46 palettes stay as they are" {
+    // Saved projects know a palette by its number.
+    let h: u32 = 2166136261
+    for i in 0..46u64 {
+        let p: Palette = palette_at(i)
+        for k in 0..p.name.len() { h = (h ^ p.name.byte(k).to_u32()).wrapping_mul(16777619) }
+        for c in p.c { for k in 0..3u64 { h = (h ^ c[k].to_u32()).wrapping_mul(16777619) } }
+        h = (h ^ p.c.len().to_u32()).wrapping_mul(16777619)
+    }
+    assert h == 3721328746
+}
+test "every palette has a group and every group has palettes" {
+    let g: Vec<str> = palette_groups()
+    assert palette_count() == 177 && g.len() == 12
+    let n: Vec<u64> = Vec.filled(g.len(), 0)
+    for i in 0..palette_count() { n[palette_group(i)] += 1 }
+    for k in n { assert k >= 5 }
+    assert g[palette_group(5)] == "Horror" && g[palette_group(46)] == "Old machines" && g[palette_group(palette_count() - 1)] == "Moods"
+}
+test "a place past the end of the palettes is harmless" {
+    for i in [palette_count(), palette_count() + 1, 9999, std.u64.MAX] { assert palette_name(i).is_empty() && palette_at(i).c.len() == 0 && palette_group(i) == 0 }
+    for k in [PAL_MACHINES.len(), std.u64.MAX] { assert pal_machine(k).len() == 0 }
+    for k in [PAL_OURS.len(), std.u64.MAX] { assert pal_our_ramps(k).len() == 0 }
+}
+priv fn pal_named(name: str) -> Vec<[u8; 3]> { for i in 0..palette_count() { if palette_name(i) == name { return palette_at(i).c } }; [] }
+test "the old machines have their colors" {
+    // How many different ones each can show. The Plus/4 has 121, but two of its brightest look the same here.
+    for (name, n) in [("Commodore 64", 16u64), ("Commodore Plus/4", 120), ("NES", 54), ("Atari 2600", 128), ("MSX and ColecoVision", 15), ("Apple II", 15), ("ZX Spectrum", 15), ("BBC Micro", 8), ("EGA 64", 64),
+        ("Amstrad CPC", 27), ("Master System", 64), ("MSX2 256", 256), ("SAM Coupe", 128), ("Archimedes 256", 256), ("Macintosh 256", 256), ("Terminal 240", 240)] { assert pal_named(name).len() == n }
+    // Hues where they belong: blue, red, yellow and green of the machines that only have a color signal.
+    for (name, blue, red, yellow, green) in [("Commodore 64", 6u64, 2u64, 7u64, 5u64), ("NES", 1, 6, 8, 10)] {
+        let c: Vec<[u8; 3]> = pal_named(name)
+        assert c[blue][2] > c[blue][0] && c[blue][2] > c[blue][1] && c[red][0] > c[red][1] && c[red][0] > c[red][2]
+        assert c[yellow][0] > c[yellow][2] && c[yellow][1] > c[yellow][2] && c[green][1] > c[green][0] && c[green][1] > c[green][2]
+    }
+    assert pal_named("CGA 16")[6] == [170u8, 85, 0]
 }

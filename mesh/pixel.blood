@@ -289,15 +289,20 @@ priv fn pix_seam_way(mut p: PixBuf, light: Vec<f32>, width: f32, tall: bool) {
 
 // Picking palette colors.
 
+/// A dot grows into a cross, crosses into a grid, and the grid fills up.
+priv const PIX_CROSS: [u8; 16] = [0, 1, 5, 2, 3, 7, 11, 8, 6, 12, 15, 13, 4, 9, 14, 10]
 /// How much of the way between two palette colors a dot must be to get the second one, for every place in a repeating square.
 priv fn pix_dots(kind: u8) -> (u64, Vec<f32>) {
-    let side: u64 = match kind { 1 => 2, 2 => 4, 3 => 8, 4 => 4, 5 => 2, 6 => 32, 7 => 32, _ => 1 }
+    let side: u64 = match kind { 1 => 2, 2 => 4, 3 => 8, 4 => 4, 5 => 2, 6 => 32, 7 => 32, 8 => 4, 9 => 4, 10 => 4, _ => 1 }
     if side == 1 { return (1, [0.5]) }
     if side == 32 { return (32, pix_even_noise()) }
     let o: Vec<f32> = []
     for y in 0..side {
         for x in 0..side {
             if kind == 4 { o.push(([0u8, 2, 1, 3][y].to_f32() + 0.5) / 4.0) }
+            else if kind == 8 { o.push(([0u8, 2, 1, 3][x].to_f32() + 0.5) / 4.0) }
+            else if kind == 9 { o.push((PIX_CROSS[y * 4 + x].to_f32() + 0.5) / 16.0) }
+            else if kind == 10 { o.push(([0u8, 2, 1, 3][(x + y) % 4].to_f32() + 0.5) / 4.0) }
             else if kind == 5 { o.push(((x + y) % 2).to_f32() / 2.0 + 0.25) }
             else {
                 let k: u64 = 0
@@ -364,14 +369,17 @@ pub struct Mapper {
     spin: V2 = V2 { x: 1.0, y: 0.0 }
     tint: V3 = V3 {}
     tinted: f32 = 0.0
+    /// The color table. Empty without one.
+    cube: Lut = Lut {}
+    cubed: f32 = 0.0
 }
 
 /// Weighs the parts of a color by how bright they look, for measuring how far along it is between two others.
 @inline priv fn pix_weigh(c: V3) -> V3 { v3(c.x * 0.55, c.y * 0.8, c.z * 0.35) }
 
-/// `own`: the user's palettes, numbered after the built-in ones.
-pub fn Mapper.make(t: Tune, own: [Palette]) -> Mapper {
-    let m: Mapper = Mapper.plain(t)
+/// `own`, `luts`: the project's palettes and color tables.
+pub fn Mapper.make(t: Tune, own: [Palette], luts: [Lut] = []) -> Mapper {
+    let m: Mapper = Mapper.plain(t, luts)
     if t.palette == 0 {
         // The colors come out of a picture, which isn't here. Even steps come close to as many.
         if t.colors >= 2 { m.on = true; m.steps = std.num.max(std.f32.cbrt(std.num.min(t.colors, 256).to_f32()).round().to_u32(), 2) - 1; m.dither(t) }
@@ -379,14 +387,14 @@ pub fn Mapper.make(t: Tune, own: [Palette]) -> Mapper {
     }
     let i: u64 = t.palette.to_u64() - 1
     if i == PAL_15BIT || i == PAL_WEB { m.on = true; m.steps = if i == PAL_WEB { 5 } else { 31 }; m.dither(t); return m }
-    if i < palette_count() { m.load(palette_at(i).c, t) } else if i - palette_count() < own.len() { m.load(own[i - palette_count()].c, t) }
+    m.load(palette_of(t.palette, own).c, t)
     m
 }
 /// The same with a palette given, such as one from `pick_colors`.
 pub fn Mapper.of(t: Tune, p: Palette) -> Mapper { let m: Mapper = Mapper.plain(t); m.load(p.c, t); m }
 
 /// The color adjustments alone.
-priv fn Mapper.plain(t: Tune) -> Mapper {
+priv fn Mapper.plain(t: Tune, luts: [Lut] = []) -> Mapper {
     let m: Mapper = Mapper {}
     m.gain = std.f32.exp2(pix_fit(t.exposure, -1.0, 1.0) * 2.0)
     m.bright = pix_fit(t.bright, -1.0, 1.0) * 0.5
@@ -401,6 +409,8 @@ priv fn Mapper.plain(t: Tune) -> Mapper {
     // Below 0 it tints with the opposite color.
     m.tint = if m.tinted < 0.0 { v3(0.0, -l.y, -l.z) } else { v3(0.0, l.y, l.z) }
     m.tinted = std.f32.abs(m.tinted)
+    m.cubed = pix_fit(t.lut_mix, 0.0, 1.0)
+    if t.lut > 0 && m.cubed > 0.0 { m.cube = lut_of(t.lut, luts) }
     m.turns = t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0
     for i in 0..256u64 { m.curve.push(m.level(PIX_LIN[i])) }
     m
@@ -428,7 +438,7 @@ priv fn Mapper.load(mut m: Mapper, c: [[u8; 3]], t: Tune) {
     }
     m.first.push(m.list.len().to_u32())
     m.dither(t)
-    if t.dither == 0 || t.dither > 7 || n < 2 { return }
+    if t.dither == 0 || t.dither > 10 || n < 2 { return }
     for _ in 0..32768u64 { m.pair.push((0, 0, 0.5)) }
     // Colors near a box of 4 x 4 x 4, then the best two of the nearest few for each color in it.
     let far: Vec<f32> = Vec.filled(n, 0.0)
@@ -504,6 +514,8 @@ priv fn Mapper.turn(m: Mapper, c: V3) -> V3 {
     let o: V3 = pix_unlab(v3(l.x, a.x + (m.tint.y * k - a.x) * m.tinted, a.y + (m.tint.z * k - a.y) * m.tinted))
     v3(pix_gam(o.x), pix_gam(o.y), pix_gam(o.z))
 }
+/// Through the color table.
+@inline priv fn Mapper.look(m: Mapper, c: V3) -> V3 { if m.cube.c.len() == 0 { c } else { c.lerp(m.cube.color(c), m.cubed) } }
 /// The palette color nearest to an sRGB color whose linear light is `l`.
 @inline priv fn Mapper.nearest(m: Mapper, c: V3, l: V3) -> u64 {
     let r: u64 = std.num.min((c.x * 16.0).to_u64(), 15)
@@ -554,7 +566,7 @@ priv fn Mapper.pick(m: Mapper, c: V3, spread: f32, x: u32, y: u32) -> [u8; 3] {
 pub fn Tune.plain(t: Tune) -> bool {
     t.size == 0 && t.palette == 0 && t.colors < 2 && !t.seamless && !(t.blur > 0.0) && !(t.sharp > 0.0) && !t.tones()
 }
-priv fn Tune.tones(t: Tune) -> bool { t.exposure != 0.0 || t.bright != 0.0 || t.contrast != 0.0 || t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0 }
+priv fn Tune.tones(t: Tune) -> bool { t.exposure != 0.0 || t.bright != 0.0 || t.contrast != 0.0 || t.saturation != 0.0 || t.hue != 0.0 || t.tinted != 0.0 || (t.lut > 0 && t.lut_mix > 0.0) }
 
 /// One dot through the colors, the palette and ordered dithering. `pal` is `Mapper.make` of the same tune.
 /// Spreading (dither 7) needs the dots around, so here even noise stands in for it.
@@ -562,6 +574,7 @@ pub fn Tune.dot(t: Tune, pal: Mapper, c: [u8; 3], x: u32, y: u32) -> [u8; 3] {
     if pal.curve.len() < 256 { return c }
     let a: V3 = v3(pal.curve[c[0].to_u64()], pal.curve[c[1].to_u64()], pal.curve[c[2].to_u64()])
     if pal.turns { a = pal.turn(a) }
+    a = pal.look(a)
     if !pal.on { return pix_bytes(a) }
     pix_mix(a, pal.pick(a, pix_fit(t.spread, 0.0, 1.0), x, y), pix_fit(t.strength, 0.0, 1.0))
 }
@@ -612,12 +625,12 @@ pub fn pixel_size(w: u32, h: u32, size: u32) -> (u32, u32) {
     if w >= h { (size, s) } else { (s, size) }
 }
 
-/// The whole chain: smaller, sharper or softer, seamless, colors, palette. `own`: the user's palettes, numbered after the built-in ones.
-pub fn pixelize(src: Picture, t: Tune, own: [Palette]) -> Picture {
+/// The whole chain: smaller, sharper or softer, seamless, colors, palette. `own`, `luts`: the project's palettes and color tables.
+pub fn pixelize(src: Picture, t: Tune, own: [Palette], luts: [Lut] = []) -> Picture {
     let o: Picture = Picture { id: src.id, name: src.name.clone(), w: src.w, h: src.h }
     if !pix_whole(src) || t.plain() { o.px = src.px.clone(); return o }
     let (w, h): (u32, u32) = pixel_size(src.w, src.h, t.size)
-    let m: Mapper = Mapper.plain(t)
+    let m: Mapper = Mapper.plain(t, luts)
     let soft: f32 = pix_fit(t.blur, 0.0, 1.0)
     let sharp: f32 = pix_fit(t.sharp, 0.0, 1.0)
     let n: u64 = w.to_u64() * h.to_u64()
@@ -670,6 +683,7 @@ priv fn Mapper.bytes(m: Mapper, b: PixBuf, same: bool) -> Vec<u8> {
         let c: V3 = v3(b.v[i * 4] * k, b.v[i * 4 + 1] * k, b.v[i * 4 + 2] * k)
         c = if same { v3(pix_gam(c.x), pix_gam(c.y), pix_gam(c.z)) } else { v3(m.level(c.x), m.level(c.y), m.level(c.z)) }
         if m.turns { c = m.turn(c) }
+        c = m.look(c)
         o.push(pix_byte(c.x))
         o.push(pix_byte(c.y))
         o.push(pix_byte(c.z))

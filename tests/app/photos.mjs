@@ -17,7 +17,7 @@ p.key('f2'); p.rest(); p.press('Size', -1); p.press('256'); p.press('Material');
 cut(1280, 854, [[.0985, .0745], [.5125, .0745], [.5145, .5165], [.103, .5165]]); await shoot('tv-2-cut'); p.press('Cut out', -1); p.rest(); p.put('Colors', 24); p.put('Height', 25, -1); p.put('Roughness', 60, -1); p.rest(); await shoot('tv-3-texture');
 p.key('f4'); p.rest(); await shoot('tv-4-preview'); p.press('PlayStation'); p.press('Night street'); p.rest(); await shoot('tv-5-playstation'); p.press('Clean'); p.press('Studio'); keep('tv');
 // The same photo with fat dots and a small palette.
-p.key('f2'); p.rest(); p.press('Size'); p.press('64'); p.press('Palette'); p.press('Old hospital'); p.put('Dither amount', 70); p.rest(); await shoot('tv-6-palette'); p.key('f4'); p.rest(); await shoot('tv-7-palette-preview'); keep('tv-palette');
+p.key('f2'); p.rest(); p.press('Size'); p.press('64'); p.press('Palette', -1); p.type('Old hospital'); p.press('Old hospital', -1); p.put('Dither amount', 70); p.rest(); await shoot('tv-6-palette'); p.key('f4'); p.rest(); await shoot('tv-7-palette-preview'); keep('tv-palette');
 
 // A piece of wall: brick, with plaster left on its upper half.
 p.desk.start(); p.rest(); p.put('W', 2); p.put('H', 2); p.put('D', .25); p.key('h'); p.rest(); p.key('f2'); p.rest(); p.press('Size', -1); p.press('256'); p.rest();

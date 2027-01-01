@@ -1,0 +1,507 @@
+namespace blood_mesh
+// Pictures without a model: many are pixelized together and saved under their own names. GIFs come in as their frames.
+
+/// One picture. `gif`: frames of the same GIF have the same number, 0 for none. `wait`: how long a frame shows, in thousandths of a second.
+pub struct Loose { pub id: u32, pub name: str, pub tune: Tune, pub w: u32 = 0, pub h: u32 = 0, pub gif: u32 = 0, pub wait: u32 = 0 }
+/// `same`: all of them use `tune`, otherwise each has its own.
+pub struct LooseSet { pub all: Vec<Loose> = [], pub same: bool = true, pub tune: Tune = LOOSE_TUNE }
+const LOOSE_TUNE: Tune = Tune { size: 128, colors: 32, dither: 2, sharp: 0.25 }
+/// A picture's file as it came. They are small packed, so many fit.
+pub struct LooseFile { pub id: u32, pub bytes: Vec<u8> }
+/// What takes several frames. `what`: 1 a zip of all, 2 a GIF, 3 one palette out of all.
+pub struct LooseJob { pub what: u8, pub at: u64 = 0, pub ids: Vec<u32> = [], pub zip: Vec<(str, Vec<u8>)> = [], pub px: Vec<u8> = [], pub gif: Vec<u8> = [], pub w: u32 = 0, pub h: u32 = 0 }
+/// The picture that is shown. `key`: what it was made with.
+pub struct LooseView { pub id: u32 = 0, pub src: Picture = Picture {}, pub out: Picture = Picture {}, pub key: Vec<u32> = [], pub at: V2 = V2 { x: 0.5, y: 0.5 }, pub zoom: f32 = 0.0, pub split: f32 = 0.5 }
+const LOOSE_MOST: u64 = 2000
+const LOOSE_BYTES: u64 = 400_000_000
+const LOOSE_BEFORE: u32 = 27
+const LOOSE_AFTER: u32 = 28
+const LOOSE_THUMBS: u32 = 29
+
+pub fn App.loose_index(a: App) -> Option<u64> { for i in 0..a.loose.all.len() { if a.loose.all[i].id == a.loose_at { return .Some(i) } }; .None }
+/// The settings of picture `i`.
+pub fn App.loose_tune(a: App, i: u64) -> Tune { if a.loose.same || i >= a.loose.all.len() { a.loose.tune } else { a.loose.all[i].tune } }
+pub fn App.loose_put(mut a: App, i: u64, t: Tune) { if a.loose.same || i >= a.loose.all.len() { a.loose.tune = t } else { a.loose.all[i].tune = t } }
+/// The dots of a picture, or nothing if its file is gone.
+pub fn App.loose_picture(a: App, id: u32) -> Option<Picture> { for f in a.loose_files { if f.id == id { return loose_decode(f.bytes) } }; .None }
+fn loose_decode(b: [u8]) -> Option<Picture> {
+    let m: image.Image = image.decode(b, image.Caps { max_pixels: 40_000_000 }) catch { _ => return .None }
+    if m.w == 0 || m.h == 0 { return .None }
+    let p: Picture = Picture { w: m.w, h: m.h, px: move m.pixels }
+    while p.w > 2048 || p.h > 2048 { p = halved(p) }
+    .Some(p)
+}
+
+// ---------- Undo ----------
+
+/// Keeps how things were. The project's palettes belong to it.
+pub fn App.hold_loose(mut a: App, c: Change) { if c.start || (c.live && a.held_loose.len() == 0) { a.held_loose = [a.loose.clone()]; if c.start || a.held.len() == 0 { a.held = [a.s.head()] } } }
+pub fn App.done_loose(mut a: App, c: Change, name: str) {
+    if !c.done { return }
+    let st: Step = Step { name: name.clone() }
+    let l: LooseSet = a.held_loose.pop() catch { _ => return }
+    st.loose.push(l)
+    if a.held.len() > 0 { let h: Head = a.held.pop() catch { _ => return }; st.head.push(h) }
+    a.did(st)
+}
+fn App.did_loose(mut a: App, name: str, move was: LooseSet) { a.did(Step { name: name.clone(), loose: [was] }); a.fix_loose() }
+pub fn App.fix_loose(mut a: App) { if a.loose_index().is_none() { a.loose_at = if a.loose.all.len() > 0 { a.loose.all[0].id } else { 0 } }; a.loose_new = true }
+
+// ---------- In and out ----------
+
+/// Takes in one file, a GIF with all of its frames.
+pub fn App.add_loose(mut a: App, name: str, bytes: [u8]) {
+    let was: LooseSet = a.loose.clone()
+    let more: bool = a.came > 1 && a.came > a.coming + 1 && a.undo.len() > 0 && a.undo[a.undo.len() - 1].name == "Add pictures"
+    let n: u64 = a.loose.all.len()
+    if bytes.len() > 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' { a.loose_gif(name, bytes) }
+    if a.loose.all.len() == n {
+        let .Some(p) = loose_decode(bytes) else { a.u.toast("$name can't be read."); return }
+        if !a.loose_keep(name, bytes.to_vec(), p.w, p.h, 0, 0) { return }
+    }
+    // Files that were chosen together are one step, and the first of them is shown.
+    if more { a.touched() } else { a.loose_at = a.loose.all[n].id; a.loose_show = true; a.did_loose("Add pictures", was) }
+    a.loose_new = true
+}
+fn App.loose_keep(mut a: App, name: str, move bytes: Vec<u8>, w: u32, h: u32, gif: u32, wait: u32) -> bool {
+    let room: u64 = bytes.len()
+    for f in a.loose_files { room += f.bytes.len() }
+    if a.loose.all.len() >= LOOSE_MOST || room > LOOSE_BYTES { if !a.loose_full { a.loose_full = true; a.u.toast("There is no room for more pictures. Export these and remove them first.") }; return false }
+    a.loose_full = false
+    a.loose_top += 1
+    let id: u32 = a.loose_top
+    a.errands.push(Errand { kind: 8, name: "$id", bytes: bytes.clone() })
+    a.loose_files.push(LooseFile { id, bytes })
+    a.loose.all.push(Loose { id, name: name.clone(), tune: a.loose.tune, w, h, gif, wait })
+    true
+}
+fn App.loose_gif(mut a: App, name: str, bytes: [u8]) {
+    let r: image.GifReader = image.gif_open(bytes, image.Caps { max_pixels: 16_000_000 }) catch { _ => return }
+    let all: Vec<(Vec<u8>, u32)> = []
+    let dots: u64 = 0
+    let (w, h): (u32, u32) = (0, 0)
+    loop {
+        let got: Option<image.GifFrame> = image.gif_next(bytes, mut r) catch { _ => .None }
+        let .Some(f) = got else { break }
+        let p: Picture = Picture { w: r.frame().w, h: r.frame().h, px: r.frame().pixels.clone() }
+        dots += p.px.len() / 4
+        while p.w > 2048 || p.h > 2048 { p = halved(p) }
+        w = p.w
+        h = p.h
+        all.push((image.png_encode(image.Image { w, h, pixels: move p.px }) ?? [], f.delay_ms))
+        if all.len() >= 1000 || dots > 400_000_000 { a.u.toast("$name is very long. The first ${all.len()} frames were taken."); break }
+    }
+    if all.len() < 2 { return }
+    a.loose_top += 1
+    let gif: u32 = a.loose_top
+    for i in 0..all.len() {
+        let s: str = "${i + 1}"
+        while s.len() < (if all.len() > 99 { 3u64 } else { 2 }) { s = "0$s" }
+        if !a.loose_keep("$name $s", all[i].0.clone(), w, h, gif, all[i].1) { break }
+    }
+}
+/// 2 if a GIF has more than one frame, otherwise 0 or 1.
+pub fn gif_frames(bytes: [u8]) -> u32 {
+    let r: image.GifReader = image.gif_open(bytes, image.Caps { max_pixels: 40_000_000 }) catch { _ => return 0 }
+    for n in 0..2u32 { let f: Option<image.GifFrame> = image.gif_next(bytes, mut r) catch { _ => .None }; if f is .None { return n } }
+    2
+}
+/// Files that neither the list nor a step back needs any more go.
+pub fn App.sweep_loose(mut a: App) {
+    let need: Map<u32, bool> = Map.new()
+    for l in a.loose.all { need.insert(l.id, true) }
+    for s in a.undo { for q in s.loose { for l in q.all { need.insert(l.id, true) } } }
+    for s in a.redo { for q in s.loose { for l in q.all { need.insert(l.id, true) } } }
+    let n: u64 = a.loose_files.len()
+    a.loose_files.retain { f => need.contains(f.id) }
+    if a.loose_files.len() != n { a.loose_stay() }
+}
+/// Tells the browser which files it still has to keep.
+pub fn App.loose_stay(mut a: App) {
+    let s: str = ""
+    for f in a.loose_files { s.push("${f.id},") }
+    a.errands.retain { e => e.kind != 9 }
+    a.errands.push(Errand { kind: 9, name: s })
+}
+
+/// As many colors as a GIF can have, and nothing half clear.
+fn loose_few(move p: Picture) -> Picture {
+    for i in 0..p.px.len() / 4 { if p.px[i * 4 + 3] < 128 { for k in 0..4u64 { p.px[i * 4 + k] = 0 } } else { p.px[i * 4 + 3] = 255 } }
+    let seen: Map<u32, bool> = Map.new()
+    for i in 0..p.px.len() / 4 { if p.px[i * 4 + 3] > 0 { seen.insert((p.px[i * 4].to_u32() << 16) | (p.px[i * 4 + 1].to_u32() << 8) | p.px[i * 4 + 2].to_u32(), true); if seen.len() > 255 { break } } }
+    if seen.len() <= 255 { return p }
+    let q: Palette = pick_colors(p, 255)
+    let o: Picture = pixelize(p, Tune { palette: PAL_OWN }, [q])
+    for i in 0..o.px.len() / 4 { if o.px[i * 4 + 3] == 0 { for k in 0..3u64 { o.px[i * 4 + k] = 0 } } }
+    o
+}
+/// Adds a frame to a GIF. The first one starts it, `gif_end` ends it.
+fn gif_add(mut o: Vec<u8>, p: Picture, wait: u32) {
+    let b: Vec<u8> = image.gif_encode(image.Image { w: p.w, h: p.h, pixels: p.px.clone() }) catch { _ => return }
+    if b.len() < 24 { return }
+    if o.len() == 0 {
+        o.push_bytes(b[..10])
+        o.push_bytes([0x70, 0, 0, 0x21, 0xff, 11])
+        o.push_bytes(std.bytes.of_str("NETSCAPE2.0"))
+        o.push_bytes([3, 1, 0, 0, 0])
+    }
+    // Its table of colors moves from the file to the frame.
+    let bits: u64 = (b[10] & 7).to_u64()
+    let at: u64 = 13 + (6 << bits)
+    if at + 18 > b.len() { return }
+    let (clear, which): (u8, u8) = if b[at] == 0x21 { (1, b[at + 6]) } else { (0, 0) }
+    if b[at] == 0x21 { at += 8 }
+    let t: u32 = std.num.min((wait + 5) / 10, 65535)
+    o.push_bytes([0x21, 0xf9, 4, 8 | clear, (t & 255).to_u8(), (t >> 8).to_u8(), which, 0])
+    o.push_bytes(b[at..at + 9])
+    o.push((0x80 | bits).to_u8())
+    o.push_bytes(b[13..13 + (6 << bits)])
+    o.push_bytes(b[at + 10..b.len() - 1])
+}
+fn gif_end(mut o: Vec<u8>) { o.push(0x3b) }
+
+/// A few pictures of what is being exported. True while there are more.
+pub fn App.work_loose(mut a: App) -> bool {
+    if a.loose_job.len() == 0 { return false }
+    let j: LooseJob = a.loose_job.pop() catch { _ => return false }
+    let dots: u64 = 0
+    while j.at < j.ids.len() && dots < 1_500_000 {
+        let id: u32 = j.ids[j.at]
+        j.at += 1
+        let at: u64 = a.loose.all.len()
+        for i in 0..a.loose.all.len() { if a.loose.all[i].id == id { at = i } }
+        if at == a.loose.all.len() { continue }
+        let .Some(src) = a.loose_picture(id) else { continue }
+        dots += src.px.len() / 4 + 20_000
+        let t: Tune = a.loose_tune(at)
+        if j.what == 3 {
+            // Small ones say as much, and every picture counts the same.
+            t.colors = 0; t.palette = 0; t.size = 64
+            j.px.push_bytes(pixelize(src, t, a.s.own, a.s.luts).px)
+            continue
+        }
+        let o: Picture = pixelize(src, t, a.s.own, a.s.luts)
+        if j.what == 2 {
+            let q: Picture = loose_few(o)
+            if j.gif.len() == 0 { j.w = q.w; j.h = q.h }
+            if q.w == j.w && q.h == j.h { gif_add(mut j.gif, q, a.loose.all[at].wait) }
+        } else {
+            let name: str = file_name(a.loose.all[at].name)
+            let s: str = "$name.png"
+            for n in 2..10000u64 { let taken: bool = false; for z in j.zip { if z.0 == s { taken = true } }; if !taken { break }; s = "$name $n.png" }
+            j.zip.push((s, image.png_encode(image.Image { w: o.w, h: o.h, pixels: move o.px }) ?? []))
+        }
+    }
+    if j.at < j.ids.len() { a.loose_job.push(j); return true }
+    if j.what == 1 && j.zip.len() == 1 { a.errands.push(Errand { kind: 1, name: j.zip[0].0.clone(), bytes: j.zip[0].1.clone() }) }
+    else if j.what == 1 && j.zip.len() > 1 { a.errands.push(Errand { kind: 1, name: "pictures.zip", bytes: objf_pack(j.zip) }) }
+    else if j.what == 2 && j.gif.len() > 0 { gif_end(mut j.gif); a.errands.push(Errand { kind: 1, name: "${file_name(a.loose_gif_name(j.ids[0]))}.gif", bytes: move j.gif }) }
+    else if j.what == 3 && j.px.len() > 0 {
+        a.hold_loose(DONE)
+        let i: u64 = a.loose_index() ?? 0
+        let t: Tune = a.loose_tune(i)
+        let n: u32 = if t.colors >= 2 { t.colors } else { 32 }
+        let p: Palette = pick_colors(Picture { w: (j.px.len() / 4).to_u32(), h: 1, px: move j.px }, n)
+        p.name = a.palette_free("From the pictures")
+        a.s.own.push(p)
+        t.palette = PAL_OWN + (a.s.own.len() - 1).to_u32()
+        a.loose.same = true
+        a.loose.tune = t
+        a.done_loose(DONE, "One palette")
+    }
+    false
+}
+/// The name of a frame without its number.
+fn App.loose_gif_name(a: App, id: u32) -> str { for l in a.loose.all { if l.id == id { let k: u64 = l.name.rfind(" ") catch { _ => l.name.len() }; return l.name[..k].clone() } }; "animation" }
+
+// ---------- On the screen ----------
+
+pub fn App.loose_layout(mut a: App, whole: Rect) {
+    let all: Rect = whole
+    let left: Rect = all.cut_left(248.0)
+    let side: Rect = all.cut_right(a.side_w)
+    let bar: Rect = all.cut_right(1.0)
+    a.loose_view_(all)
+    let _ = a.u.splitter("side", bar, mut a.side_w, 240.0, 460.0, back: true)
+    a.loose_list(left)
+    a.u.panel(side)
+    a.u.column(side, name: "pictures")
+    a.loose_panel()
+    let _ = a.u.end_column()
+    if a.loose_job.len() > 0 {
+        let (n, of): (u64, u64) = (a.loose_job[0].at, std.num.max(a.loose_job[0].ids.len(), 1))
+        let r: Rect = a.u.dialog(if a.loose_job[0].what == 3 { "Looking at the colors" } else { "Exporting" }, 360.0, 128.0)
+        let b: Rect = r.cut_top(8.0)
+        b.h = 8.0
+        a.u.well(b)
+        a.u.fill(rect(b.x + 1.0, b.y + 1.0, (b.w - 2.0) * n.to_f32() / of.to_f32(), 6.0), a.u.t.accent, round: 2.0)
+        let _ = r.cut_top(8.0)
+        a.u.text(r.cut_top(20.0), "$n of $of")
+        if a.u.dialog_buttons(mut r, ["Cancel"]) is .Some(_) { a.loose_job = [] }
+        a.u.end_dialog()
+    }
+}
+fn App.loose_list(mut a: App, whole: Rect) {
+    a.u.panel(whole)
+    let r: Rect = whole.inset(8.0)
+    a.u.at(r.cut_top(28.0))
+    if a.u.button("Add pictures…", icon: ICON_PLUS) { a.errands.push(Errand { kind: 2, about: FOR_LOOSE, name: PICTURES.clone() }) }
+    let _ = r.cut_top(8.0)
+    let low: Rect = r.cut_bottom(28.0)
+    let _ = r.cut_bottom(8.0)
+    let n: u64 = a.loose.all.len()
+    let at: Option<u64> = a.loose_index()
+    a.u.at(low.split(2, 0, 4.0))
+    let drop: bool = a.u.button("Remove", icon: ICON_DELETE, off: at is .None)
+    a.u.at(low.split(2, 1, 4.0))
+    let clear: bool = a.u.button("Remove all", off: n == 0)
+    a.u.well(r)
+    let tall: f32 = 40.0
+    let in: Rect = a.u.scroll("loose", r.inset(1.0), n.to_f32() * tall)
+    let id: u64 = a.u.id("loose row")
+    for i in 0..n {
+        let q: Rect = rect(in.x, in.y + i.to_f32() * tall, in.w, tall)
+        let rid: u64 = ui_mix(id, i)
+        if a.loose_show && a.loose.all[i].id == a.loose_at { a.loose_show = false; a.u.show = .Some(rect(q.x, q.y, q.w, std.num.min(n - i, 6).to_f32() * tall)) }
+        if !a.u.seen(q) && a.u.focus != rid { continue }
+        let act: Act = a.u.act(rid, q)
+        if act.begin || act.click { a.loose_at = a.loose.all[i].id }
+        if act.focus { let k: u64 = if a.u.use_key(KEY_DOWN) { std.num.min(i + 1, n - 1) } else if a.u.use_key(KEY_UP) { std.num.max(i, 1) - 1 } else { i }; if k != i { a.loose_at = a.loose.all[k].id; a.u.focus = ui_mix(id, k); a.u.reveal = a.u.focus; a.u.again = true } }
+        if a.loose.all[i].id == a.loose_at { a.u.fill(q, a.u.t.lit); a.u.fill(rect(q.x, q.y, 3.0, q.h), a.u.t.accent) } else if act.over { a.u.fill(q, a.u.t.over) }
+        let t: Rect = q.inset2(10.0, 4.0)
+        let p: Rect = t.cut_left(32.0)
+        if i < 256 { let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 16.0); a.u.image(p, LOOSE_THUMBS, u0: x, v0: y, u1: x + 0.0625, v1: y + 0.0625, smooth: true) } else { a.u.icon(p, ICON_PICTURE, color: a.u.t.dim) }
+        let _ = t.cut_left(10.0)
+        let size: str = "${a.loose.all[i].w} × ${a.loose.all[i].h}"
+        a.u.text(t.cut_right(a.u.measure(size, size: 12.0)), size, size: 12.0, color: a.u.t.dim)
+        let _ = t.cut_right(8.0)
+        a.u.text(t, a.loose.all[i].name)
+        ui_ring(mut a.u, q.inset(2.0), act)
+    }
+    a.u.end_scroll()
+    if clear { let was: LooseSet = a.loose.clone(); a.loose.all = []; a.did_loose("Remove pictures", was) }
+    else if drop { a.drop_loose() }
+}
+pub fn App.drop_loose(mut a: App) {
+    let .Some(i) = a.loose_index() else { return }
+    let was: LooseSet = a.loose.clone()
+    let _ = try a.loose.all.remove(i)
+    if a.loose.all.len() > 0 { a.loose_at = a.loose.all[std.num.min(i, a.loose.all.len() - 1)].id }
+    a.did_loose("Remove picture", was)
+}
+fn App.loose_panel(mut a: App) {
+    let i: u64 = a.loose_index() ?? 0
+    let n: u64 = a.loose.all.len()
+    let c: Change = Change {}
+    let t: Tune = a.loose_tune(i)
+    if a.u.heading("Pixelizer") {
+        if n > 1 {
+            let same: bool = a.loose.same
+            if a.u.toggle("Same for all pictures", mut same) {
+                a.hold_loose(DONE)
+                // Each starts from what all had, and all get what this one has.
+                if same { a.loose.tune = t } else { for l in mut a.loose.all { l.tune = t } }
+                a.loose.same = same
+                a.done_loose(DONE, "Same for all")
+                return
+            }
+            if !a.loose.same && a.u.button("Use these on all pictures", icon: ICON_DUPLICATE) { a.hold_loose(DONE); for l in mut a.loose.all { l.tune = t }; a.done_loose(DONE, "Use on all"); return }
+        }
+        c = a.tune_rows(mut t, false)
+        if n > 1 { if a.u.button("One palette from all pictures", icon: ICON_PALETTE) { a.loose_start(3, a.loose_ids(0)) } }
+    }
+    a.hold_loose(c)
+    if c.live { a.loose_put(i, t) }
+    a.done_loose(c, "Pixelizer")
+    if a.u.heading("Export") {
+        if a.u.button(if n > 1 { "Export all $n" } else { "Export" }, icon: ICON_EXPORT, kind: 1, keys: "Ctrl E", tip: if n > 1 { "PNGs with the names they came with, in a zip" } else { "" }, off: n == 0) { a.loose_start(1, a.loose_ids(0)) }
+        if n > 1 { if a.u.button("Export this one", icon: ICON_PICTURE) { a.loose_start(1, [a.loose_at]) } }
+        if i < n && a.loose.all[i].gif > 0 { if a.u.button("Export as GIF", icon: ICON_PLAY) { a.loose_start(2, a.loose_ids(a.loose.all[i].gif)) } }
+        if a.u.button("Put on the model", icon: ICON_BOX, off: n == 0) { a.loose_to_model(i, t) }
+    }
+}
+/// All pictures, or the frames of one GIF.
+fn App.loose_ids(a: App, gif: u32) -> Vec<u32> { let o: Vec<u32> = []; for l in a.loose.all { if gif == 0 || l.gif == gif { o.push(l.id) } }; o }
+pub fn App.loose_start(mut a: App, what: u8, move ids: Vec<u32>) { if ids.len() > 0 { a.loose_job = [LooseJob { what, ids }] } }
+/// Makes a layer of the picture, with its settings.
+fn App.loose_to_model(mut a: App, i: u64, t: Tune) {
+    if i >= a.loose.all.len() { return }
+    let .Some(p) = a.loose_picture(a.loose.all[i].id) else { return }
+    p.name = a.loose.all[i].name.clone()
+    a.go(MODEL)
+    a.add_picture(p)
+    if a.s.find(a.layer) is .Some(l) { a.s.layers[l].tune = t; a.s.touch_all() }
+}
+/// The picture at hand, as it was on the left and as it comes out on the right of a line that can be dragged.
+fn App.loose_view_(mut a: App, r: Rect) {
+    a.u.fill(r, a.u.t.screen)
+    let .Some(i) = a.loose_index() else {
+        let b: Rect = r.middle(320.0, 76.0)
+        a.u.text(b.cut_top(32.0), "Drop pictures or GIFs here", size: 15.0, color: a.u.t.on_screen, align: 1)
+        a.u.at(b.cut_bottom(32.0).middle(160.0, 32.0))
+        if a.u.button("Add pictures…", icon: ICON_PLUS, kind: 1, tip: "Choose files") { a.errands.push(Errand { kind: 2, about: FOR_LOOSE, name: PICTURES.clone() }) }
+        return
+    }
+    a.loose_make(i)
+    let (w, h): (f32, f32) = (std.num.max(a.seen.src.w, 1).to_f32(), std.num.max(a.seen.src.h, 1).to_f32())
+    let fit: f32 = std.f32.min(r.w / w, r.h / h) * 0.9
+    if a.seen.zoom <= 0.0 { a.seen.zoom = fit; a.seen.at = v2(0.5, 0.5) }
+    a.u.clip_to(r)
+    a.u.at(rect(r.x + 8.0, r.y + 8.0, 28.0, 28.0))
+    if a.u.icon_button(ICON_HOME, "Whole picture", kind: 3, keys: "H") { a.seen.zoom = fit; a.seen.at = v2(0.5, 0.5) }
+    let m: V2 = r.center()
+    let at: V2 = a.u.pointer.pos
+    let box: Rect = loose_box(m, a.seen.at, v2(w, h).scale(a.seen.zoom))
+    // The line in the middle first, then the picture under it.
+    let x: f32 = loose_line(box, r, a.seen.split)
+    let hold: Act = a.u.act(a.u.id("split"), rect(x - 8.0, std.f32.max(box.y, r.y), 16.0, std.f32.min(box.h, r.h)))
+    if hold.over || hold.held { a.u.cursor = CURSOR_EW }
+    if hold.held { a.seen.split = std.f32.clamp((at.x - box.x) / std.f32.max(box.w, 1.0), 0.0, 1.0) }
+    let act: Act = a.u.area("loose view", r)
+    if act.over && a.u.pointer.wheel.y != 0.0 {
+        let z: f32 = std.f32.clamp(a.seen.zoom * std.f32.exp(-std.f32.clamp(a.u.pointer.wheel.y, -400.0, 400.0) * 0.0015), fit * 0.1, std.f32.max(64.0, fit))
+        // What is under the pointer stays there.
+        let q: V2 = v2((at.x - box.x) / std.f32.max(box.w, 1.0), (at.y - box.y) / std.f32.max(box.h, 1.0))
+        a.seen.at = v2(q.x - (at.x - m.x) / (w * z), q.y - (at.y - m.y) / (h * z))
+        a.seen.zoom = z
+    }
+    if act.held { a.u.cursor = CURSOR_MOVE; let d: V2 = a.u.pointer.delta; a.seen.at = v2(std.f32.clamp(a.seen.at.x - d.x / (w * a.seen.zoom), -0.5, 1.5), std.f32.clamp(a.seen.at.y - d.y / (h * a.seen.zoom), -0.5, 1.5)) }
+    box = loose_box(m, a.seen.at, v2(w, h).scale(a.seen.zoom))
+    x = loose_line(box, r, a.seen.split)
+    let part: f32 = std.f32.clamp((x - box.x) / std.f32.max(box.w, 1.0), 0.0, 1.0)
+    let (l, k): (Rect, Rect) = (rect(box.x, box.y, x - box.x, box.h), rect(x, box.y, box.x + box.w - x, box.h))
+    if l.w > 0.5 { a.u.image(l, LOOSE_BEFORE, u1: part, check: true, smooth: a.seen.zoom < 1.0) }
+    if k.w > 0.5 { a.u.image(k, LOOSE_AFTER, u0: part, check: true, smooth: a.seen.zoom * w / std.num.max(a.seen.out.w, 1).to_f32() < 1.0) }
+    a.u.fill(rect(x - 1.5, box.y, 3.0, box.h), 0x15171aff)
+    a.u.fill(rect(x - 0.5, box.y, 1.0, box.h), 0xffffffff)
+    let y: f32 = std.f32.max(std.f32.min(box.y + box.h * 0.5, r.y + r.h - 24.0), r.y + 24.0)
+    a.u.fill(rect(x - 7.0, y - 14.0, 14.0, 28.0), if hold.over || hold.held { a.u.t.accent_over } else { a.u.t.accent }, round: 3.0, edge: 0x15171aff)
+    a.u.icon(rect(x - 7.0, y - 14.0, 14.0, 28.0), ICON_DRAG, color: a.u.t.on_accent, size: 12.0)
+    a.u.unclip()
+}
+/// Where the line stands: on the part of the picture that can be seen, if there is one.
+fn loose_line(box: Rect, r: Rect, split: f32) -> f32 {
+    let x: f32 = std.f32.min(std.f32.max(box.x + box.w * split, r.x + 2.0), r.x + r.w - 2.0)
+    std.f32.min(std.f32.max(x, box.x), box.x + box.w)
+}
+fn loose_box(m: V2, at: V2, size: V2) -> Rect { rect(m.x - at.x * size.x, m.y - at.y * size.y, size.x, size.y) }
+/// Makes what is shown, if anything about it changed.
+fn App.loose_make(mut a: App, i: u64) {
+    let id: u32 = a.loose.all[i].id
+    if a.seen.id != id {
+        let p: Picture = a.loose_picture(id) ?? Picture { w: 1, h: 1, px: [0, 0, 0, 0] }
+        // Frames and pictures of one size keep the place that is looked at.
+        if p.w != a.seen.src.w || p.h != a.seen.src.h { a.seen.zoom = 0.0 }
+        a.uploads.push(Upload { id: LOOSE_BEFORE, w: p.w, h: p.h, px: p.px.clone() })
+        a.seen.id = id
+        a.seen.src = p
+        a.seen.key = []
+    }
+    let t: Tune = a.loose_tune(i)
+    let k: Vec<u32> = [1]
+    surf_tune_key(t, a.s.own, mut k)
+    if k == a.seen.key { return }
+    a.seen.key = k
+    a.seen.out = pixelize(a.seen.src, t, a.s.own, a.s.luts)
+    a.uploads.push(Upload { id: LOOSE_AFTER, w: a.seen.out.w, h: a.seen.out.h, px: a.seen.out.px.clone() })
+}
+/// The small pictures of the list, a few in a frame. True while there are more.
+pub fn App.thumb_loose(mut a: App) -> bool {
+    if a.loose_new { a.loose_new = false; a.loose_thumb = 0; if a.loose_plate.len() == 0 { a.loose_plate = Vec.filled(512 * 512 * 4, 0) } }
+    let n: u64 = std.num.min(a.loose.all.len(), 256)
+    if a.loose_thumb > n { return false }
+    if a.loose_row.len() != 256 { a.loose_row = Vec.filled(256, 0) }
+    let (made, looked): (u64, u64) = (0, 0)
+    while a.loose_thumb < n && made < 300_000 {
+        let i: u64 = a.loose_thumb
+        a.loose_thumb += 1
+        looked += 1
+        if a.loose_row[i] == a.loose.all[i].id { continue }
+        a.loose_row[i] = a.loose.all[i].id
+        let (x0, y0): (u64, u64) = ((i % 16) * 32, (i / 16) * 32)
+        for y in y0..y0 + 32 { for k in (y * 512 + x0) * 4..(y * 512 + x0 + 32) * 4 { a.loose_plate[k] = 0 } }
+        if a.loose_picture(a.loose.all[i].id) is .Some(p) { made += p.px.len() / 4 + 2000; put_picture(mut a.loose_plate, 512, x0, y0, 32, pixelize(p, Tune { size: 32 }, [])) }
+    }
+    if made > 0 || a.loose_thumb == n { a.uploads.push(Upload { id: LOOSE_THUMBS, w: 512, h: 512, px: a.loose_plate.clone() }) }
+    if a.loose_thumb >= n { a.loose_thumb = 1000; return false }
+    true
+}
+pub fn App.loose_keys(mut a: App) {
+    if a.u.use_key(72) { a.seen.zoom = 0.0 }
+    if a.u.use_key(KEY_DELETE) || a.u.use_key(KEY_BACK) { a.drop_loose() }
+    let d: bool = a.u.use_key(KEY_DOWN) || a.u.use_key(KEY_RIGHT)
+    let u: bool = a.u.use_key(KEY_UP) || a.u.use_key(KEY_LEFT)
+    if d || u { if a.loose_index() is .Some(i) { let n: u64 = a.loose.all.len(); a.loose_at = a.loose.all[if d { std.num.min(i + 1, n - 1) } else { std.num.max(i, 1) - 1 }].id; a.loose_show = true } }
+}
+
+// ---------- In the project's file ----------
+
+/// Settings and pictures. `files`: with the pictures themselves, otherwise the browser keeps them.
+pub fn App.write_loose(a: App, mut o: Vec<u8>, files: bool) {
+    let b: Vec<u8> = []
+    sfile_int(mut b, a.loose_top)
+    sfile_flag(mut b, a.loose.same)
+    sfile_tune(mut b, a.loose.tune)
+    sfile_tune_more(mut b, a.loose.tune)
+    sfile_int(mut b, a.loose_at)
+    sfile_chunk(mut o, "LOOS", b)
+    for l in a.loose.all {
+        b.clear()
+        sfile_int(mut b, l.id)
+        sfile_text(mut b, l.name)
+        for x in [l.w, l.h, l.gif, l.wait] { sfile_int(mut b, x) }
+        sfile_tune(mut b, l.tune)
+        sfile_tune_more(mut b, l.tune)
+        sfile_chunk(mut o, "LOOP", b)
+        if !files { continue }
+        for f in a.loose_files { if f.id == l.id { sfile_chunk(mut o, "LOOF", f.bytes); break } }
+    }
+    sfile_chunk(mut o, "DONE", [])
+}
+priv const SF_LOOS: u32 = 0x534f4f4c
+priv const SF_LOOP: u32 = 0x504f4f4c
+priv const SF_LOOF: u32 = 0x464f4f4c
+/// Reads them. A picture without its file is left out, and so is everything after something damaged.
+pub fn App.read_loose(mut a: App, bytes: [u8], at: u64) {
+    let c: SfileCut = SfileCut { at: std.num.min(at, bytes.len()), end: bytes.len() }
+    let id: u32 = 0
+    let room: u64 = 0
+    let had: Map<u32, bool> = Map.new()
+    for f in a.loose_files { had.insert(f.id, true); room += f.bytes.len() }
+    while c.at < c.end {
+        let (tag, q): (u32, SfileCut) = sfile_next(bytes, mut c) catch { _ => break }
+        match tag {
+            SF_DONE => break
+            SF_LOOS => {
+                let top: u32 = sfile_get(bytes, mut q, 0)
+                if top < 4_000_000_000 { a.loose_top = std.num.max(a.loose_top, top) }
+                a.loose.same = sfile_yes(bytes, mut q, true)
+                a.loose.tune = sfile_tune_read(bytes, mut q)
+                a.loose.tune.lut = sfile_get(bytes, mut q, 0)
+                a.loose.tune.lut_mix = sfile_num(bytes, mut q, 1.0)
+                a.loose_at = sfile_get(bytes, mut q, 0)
+            }
+            SF_LOOP => {
+                id = sfile_get(bytes, mut q, 0)
+                let name: str = sfile_string(bytes, mut q) catch { _ => break }
+                let l: Loose = Loose { id, name, tune: Tune {}, w: sfile_get(bytes, mut q, 0), h: sfile_get(bytes, mut q, 0), gif: sfile_get(bytes, mut q, 0), wait: sfile_get(bytes, mut q, 0) }
+                l.tune = sfile_tune_read(bytes, mut q)
+                l.tune.lut = sfile_get(bytes, mut q, 0)
+                l.tune.lut_mix = sfile_num(bytes, mut q, 1.0)
+                if a.loose.all.len() < LOOSE_MOST && id < 4_000_000_000 && l.gif < 4_000_000_000 { a.loose_top = std.num.max(a.loose_top, std.num.max(id, l.gif)); a.loose.all.push(l) }
+            }
+            SF_LOOF => {
+                let b: [u8] = sfile_span(bytes, mut q, q.end - q.at) catch { _ => break }
+                room += b.len()
+                if had.contains(id) || room > LOOSE_BYTES { continue }
+                had.insert(id, true)
+                a.loose_files.push(LooseFile { id, bytes: b.to_vec() })
+                a.errands.push(Errand { kind: 8, name: "$id", bytes: b.to_vec() })
+            }
+            _ => {}
+        }
+    }
+    let seen: Map<u32, bool> = Map.new()
+    a.loose.all.retain { l => let ok: bool = had.contains(l.id) && !seen.contains(l.id); ok }
+    a.fix_loose()
+}

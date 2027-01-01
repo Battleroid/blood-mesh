@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'; import { deflateSync } from 'node:zlib'; import { createRequire } from 'node:module';
 const root = new URL('../../', import.meta.url).pathname, { create, globals } = await import(createRequire((process.env.TOOLS ?? root) + '/').resolve('webgpu')); Object.assign(globalThis, globals);
 const { Desk } = await import('../../web/desk.js');
-const KEYS = { back: 8, tab: 9, enter: 13, esc: 27, space: 32, left: 256, right: 257, up: 258, down: 259, del: 264, f1: 290, f2: 291, f3: 292, f4: 293 };
+const KEYS = { back: 8, tab: 9, enter: 13, esc: 27, space: 32, left: 256, right: 257, up: 258, down: 259, del: 264, f1: 290, f2: 291, f3: 292, f4: 293, f5: 294 };
 
 export class Person {
   static async make(w = 1440, h = 900, dpr = 1) {

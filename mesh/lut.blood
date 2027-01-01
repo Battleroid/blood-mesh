@@ -1,0 +1,242 @@
+namespace blood_mesh
+// Color lookup tables: a cube of colors that says what every color turns into. Ready-made ones, and reading them from files.
+
+/// `n` colors along each side, three sRGB bytes each. Red runs fastest, then green, then blue.
+pub struct Lut { pub id: u32 = 0, pub name: str = "", pub n: u32 = 0, pub c: Vec<u8> = [] }
+/// `Tune.lut`: 0 none, up to here 1 + a ready-made one, from here on this + the number of one that was loaded.
+pub const LUT_OWN: u32 = 100000
+priv const LUT_MOST: u64 = 65
+
+pub fn Lut.whole(l: Lut) -> bool { let n: u64 = l.n.to_u64(); n >= 2 && n <= LUT_MOST && l.c.len() == n * n * n * 3 }
+
+// Ready-made.
+
+/// `vivid`: 1 keeps the colors. `hard`: contrast, 0 keeps it. `low`, `high`: what black and white become. `dark`, `light`: a color laid over shadows and lights. `bend`: below 1 brighter in the middle.
+@derive(Copy) priv struct LutMix { vivid: f32 = 1.0, hard: f32 = 0.0, low: V3 = V3 {}, high: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, dark: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, light: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, bend: f32 = 1.0 }
+priv const LUT_NAMES: [str; 16] = ["Black and white", "Old photo", "Faded film", "Home video", "Bleached", "Teal and orange", "Warm evening", "Cold night", "Moonlight", "Fog", "Dust", "Toxic", "Underwater", "Red room", "Dream", "Heat"]
+priv fn lut_mix(i: u64) -> LutMix {
+    match i {
+        0 => LutMix { vivid: 0.0, hard: 0.15 }
+        1 => LutMix { vivid: 0.12, low: v3(0.09, 0.06, 0.04), high: v3(0.98, 0.93, 0.8), dark: v3(1.08, 0.97, 0.82), light: v3(1.03, 1.0, 0.86) }
+        2 => LutMix { vivid: 0.72, low: v3(0.09, 0.085, 0.1), high: v3(0.95, 0.94, 0.9), dark: v3(0.94, 1.0, 1.08), light: v3(1.04, 1.0, 0.94), bend: 0.94 }
+        3 => LutMix { vivid: 0.85, hard: -0.12, low: v3(0.06, 0.05, 0.08), high: v3(0.96, 0.95, 0.92), dark: v3(1.04, 0.95, 1.08), light: v3(1.0, 1.02, 0.95) }
+        4 => LutMix { vivid: 0.4, hard: 0.35, dark: v3(0.98, 1.0, 1.04), light: v3(1.02, 1.01, 0.97) }
+        5 => LutMix { vivid: 1.08, hard: 0.18, dark: v3(0.76, 1.03, 1.12), light: v3(1.12, 1.0, 0.82) }
+        6 => LutMix { vivid: 1.1, high: v3(1.0, 0.96, 0.86), dark: v3(1.1, 0.92, 0.88), light: v3(1.12, 1.0, 0.78), bend: 0.95 }
+        7 => LutMix { vivid: 0.7, hard: 0.1, high: v3(0.86, 0.93, 1.0), dark: v3(0.72, 0.9, 1.2), light: v3(0.86, 0.98, 1.1), bend: 1.2 }
+        8 => LutMix { vivid: 0.3, high: v3(0.78, 0.88, 0.98), dark: v3(0.6, 0.8, 1.25), light: v3(0.82, 0.95, 1.12), bend: 1.45 }
+        9 => LutMix { vivid: 0.55, hard: -0.3, low: v3(0.2, 0.21, 0.23), high: v3(0.9, 0.91, 0.92), bend: 0.95 }
+        10 => LutMix { vivid: 0.62, hard: -0.05, low: v3(0.08, 0.06, 0.03), high: v3(0.98, 0.93, 0.82), dark: v3(1.1, 0.98, 0.8), light: v3(1.06, 1.0, 0.84) }
+        11 => LutMix { vivid: 0.8, hard: 0.12, high: v3(0.92, 1.0, 0.84), dark: v3(0.84, 1.1, 0.84), light: v3(0.96, 1.1, 0.74) }
+        12 => LutMix { vivid: 0.75, low: v3(0.0, 0.05, 0.08), high: v3(0.8, 0.98, 0.96), dark: v3(0.5, 0.98, 1.18), light: v3(0.72, 1.05, 1.04), bend: 1.1 }
+        13 => LutMix { vivid: 0.45, hard: 0.2, dark: v3(1.35, 0.6, 0.62), light: v3(1.2, 0.72, 0.68), bend: 1.1 }
+        14 => LutMix { vivid: 0.95, hard: -0.18, low: v3(0.1, 0.07, 0.13), high: v3(1.0, 0.95, 0.99), dark: v3(1.06, 0.94, 1.12), light: v3(1.05, 0.98, 1.02), bend: 0.85 }
+        _ => LutMix { vivid: 1.15, hard: 0.2, low: v3(0.05, 0.02, 0.0), dark: v3(1.18, 0.9, 0.7), light: v3(1.1, 1.0, 0.72), bend: 0.92 }
+    }
+}
+priv fn LutMix.color(m: LutMix, c: V3) -> V3 {
+    let y: f32 = c.x * 0.299 + c.y * 0.587 + c.z * 0.114
+    let o: V3 = v3(y, y, y).along(c.sub(v3(y, y, y)), m.vivid)
+    let tint: V3 = m.dark.lerp(m.light, y * y * (3.0 - 2.0 * y))
+    let r: V3 = V3 {}
+    for k in 0..3u64 {
+        let x: f32 = std.f32.pow(pix_fit(o.at(k) * tint.at(k), 0.0, 1.0), m.bend)
+        // More contrast bends towards an S, less towards the middle.
+        x = if m.hard >= 0.0 { x + (x * x * (3.0 - 2.0 * x) - x) * m.hard * 2.0 } else { x + (0.5 - x) * -m.hard }
+        r = r.with(k, m.low.at(k) + (m.high.at(k) - m.low.at(k)) * pix_fit(x, 0.0, 1.0))
+    }
+    r
+}
+pub fn look_count() -> u64 { LUT_NAMES.len() }
+pub fn look_name(i: u64) -> str { if i < LUT_NAMES.len() { LUT_NAMES[i].clone() } else { "" } }
+/// Works the colors out. Past the end it is empty.
+pub fn look_at(i: u64) -> Lut {
+    if i >= LUT_NAMES.len() { return Lut {} }
+    let m: LutMix = lut_mix(i)
+    lut_make(look_name(i), 17) { c => m.color(c) }
+}
+/// Asks `f` for every color of a cube with `n` along each side.
+priv fn lut_make(name: str, n: u64, f: V3 -> V3) -> Lut {
+    let l: Lut = Lut { name: name.clone(), n: n.to_u32(), c: Vec.with_capacity(n * n * n * 3) }
+    let k: f32 = 1.0 / (n - 1).to_f32()
+    for b in 0..n { for g in 0..n { for r in 0..n {
+        let c: V3 = f(v3(r.to_f32() * k, g.to_f32() * k, b.to_f32() * k))
+        for j in 0..3u64 { l.c.push(pix_byte(pix_fit(c.at(j), 0.0, 1.0))) }
+    } } }
+    l
+}
+/// The table a tune asks for, or an empty one.
+pub fn lut_of(k: u32, luts: [Lut]) -> Lut {
+    if k == 0 { return Lut {} }
+    if k < LUT_OWN { return look_at(k.to_u64() - 1) }
+    for l in luts { if l.id == k - LUT_OWN && l.whole() { return l.clone() } }
+    Lut {}
+}
+/// What a color between 0 and 1 turns into. The six colors around it are mixed along the gray diagonal, so gray stays clean. Only for a whole table.
+pub fn Lut.color(l: Lut, c: V3) -> V3 {
+    let n: u64 = l.n.to_u64()
+    let k: f32 = (n - 1).to_f32()
+    let p: [f32; 3] = [pix_fit(c.x, 0.0, 1.0) * k, pix_fit(c.y, 0.0, 1.0) * k, pix_fit(c.z, 0.0, 1.0) * k]
+    let i: [u64; 3] = [0; 3]
+    for j in 0..3u64 { i[j] = std.num.min(p[j].to_u64(), n - 2); p[j] -= i[j].to_f32() }
+    let step: [u64; 3] = [3, n * 3, n * n * 3]
+    // From the darkest corner to the lightest, along the longest part first.
+    let o: [u64; 3] = [0, 1, 2]
+    if p[o[0]] < p[o[1]] { o = [o[1], o[0], o[2]] }
+    if p[o[1]] < p[o[2]] { o = [o[0], o[2], o[1]] }
+    if p[o[0]] < p[o[1]] { o = [o[1], o[0], o[2]] }
+    let at: u64 = i[0] * step[0] + i[1] * step[1] + i[2] * step[2]
+    let r: V3 = l.dot(at).scale(1.0 - p[o[0]])
+    at += step[o[0]]
+    r = r.along(l.dot(at), p[o[0]] - p[o[1]])
+    at += step[o[1]]
+    r = r.along(l.dot(at), p[o[1]] - p[o[2]])
+    r.along(l.dot(at + step[o[2]]), p[o[2]])
+}
+@inline priv fn Lut.dot(l: Lut, at: u64) -> V3 { v3(l.c[at].to_f32(), l.c[at + 1].to_f32(), l.c[at + 2].to_f32()).scale(1.0 / 255.0) }
+
+// Files.
+
+pub const LUT_FILES: str = ".cube,.3dl,.png,.jpg,.jpeg,.bmp,.webp"
+/// A `.cube` or `.3dl` file, or a picture of a table: a row or a square of tiles, or a HALD picture.
+pub fn Lut.read(bytes: [u8], name: str) -> Option<Lut> {
+    let l: Lut = Lut {}
+    if (try image.decode(bytes, image.Caps { max_pixels: 20_000_000 })) is .Ok(m) { l = lut_picture(m.w.to_u64(), m.h.to_u64(), m.pixels) ?? Lut {} }
+    else if bytes.len() < 60_000_000 && (try std.text.from_utf8_slice(bytes)) is .Ok(s) { l = lut_text(s) ?? Lut {} }
+    l.name = name.clone()
+    if l.whole() { .Some(l) } else { .None }
+}
+/// Up to `out.len()` numbers at the start of a line. Says how many there were, 0 if anything else is on it.
+priv fn lut_nums(l: str, mut out: Vec<f32>) -> u64 {
+    out.clear()
+    let b: Vec<u8> = std.bytes.of_str(l)
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == ',') { i += 1 }
+        if i >= b.len() || b[i] == '#' { break }
+        let from: u64 = i
+        while i < b.len() && b[i] != ' ' && b[i] != '\t' && b[i] != ',' { i += 1 }
+        let x: f32 = std.num.parse_f32_bytes(b[from..i]) catch { _ => return 0 }
+        if !std.f32.is_finite(x) || out.len() >= 256 { return 0 }
+        out.push(x)
+    }
+    out.len()
+}
+/// A row of colors, looked up between the nearest two.
+priv fn lut_row(v: [V3], c: V3) -> V3 {
+    let n: u64 = v.len()
+    if n < 2 { return c }
+    let o: V3 = V3 {}
+    for k in 0..3u64 {
+        let x: f32 = pix_fit(c.at(k), 0.0, 1.0) * (n - 1).to_f32()
+        let i: u64 = std.num.min(x.to_u64(), n - 2)
+        o = o.with(k, v[i].at(k) + (v[i + 1].at(k) - v[i].at(k)) * (x - i.to_f32()))
+    }
+    o
+}
+/// A cube of colors with red fastest, looked up between the nearest eight.
+priv fn lut_box(v: [V3], n: u64, c: V3) -> V3 {
+    let k: f32 = (n - 1).to_f32()
+    let (x, y, z): (f32, f32, f32) = (pix_fit(c.x, 0.0, 1.0) * k, pix_fit(c.y, 0.0, 1.0) * k, pix_fit(c.z, 0.0, 1.0) * k)
+    let (i, j, l): (u64, u64, u64) = (std.num.min(x.to_u64(), n - 2), std.num.min(y.to_u64(), n - 2), std.num.min(z.to_u64(), n - 2))
+    let (a, b, d): (f32, f32, f32) = (x - i.to_f32(), y - j.to_f32(), z - l.to_f32())
+    let at: u64 = i + j * n + l * n * n
+    let p: V3 = v[at].lerp(v[at + 1], a).lerp(v[at + n].lerp(v[at + n + 1], a), b)
+    let q: u64 = at + n * n
+    p.lerp(v[q].lerp(v[q + 1], a).lerp(v[q + n].lerp(v[q + n + 1], a), b), d)
+}
+priv fn lut_text(s: str) -> Option<Lut> {
+    let (one, box): (u64, u64) = (0, 0)
+    let lo: V3 = V3 {}
+    let hi: V3 = v3(1.0, 1.0, 1.0)
+    let v: Vec<V3> = []
+    let q: Vec<f32> = []
+    let grid: bool = false
+    let named: bool = false
+    for line in s.lines() {
+        let l: str = line.trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let c: u8 = l.byte(0)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+            named = true
+            let k: u64 = l.find(" ") catch { _ => continue }
+            let word: str = l[..k].clone()
+            if word == "TITLE" || lut_nums(l[k..l.len()], mut q) == 0 { continue }
+            if word == "LUT_3D_SIZE" { box = pix_fit(q[0], 0.0, 1000.0).to_u64() }
+            else if word == "LUT_1D_SIZE" { one = pix_fit(q[0], 0.0, 100000.0).to_u64() }
+            else if word == "DOMAIN_MIN" && q.len() >= 3 { lo = v3(q[0], q[1], q[2]) }
+            else if word == "DOMAIN_MAX" && q.len() >= 3 { hi = v3(q[0], q[1], q[2]) }
+            else if (word == "LUT_3D_INPUT_RANGE" || word == "LUT_1D_INPUT_RANGE") && q.len() >= 2 { lo = v3(q[0], q[0], q[0]); hi = v3(q[1], q[1], q[1]) }
+            continue
+        }
+        let n: u64 = lut_nums(l, mut q)
+        if n == 3 { if v.len() > 3_000_000 { return .None }; v.push(v3(q[0], q[1], q[2])) }
+        else if n > 3 && v.len() == 0 && !grid { grid = true }
+        else { return .None }
+    }
+    if !named && one == 0 && box == 0 { return lut_3dl(v) }
+    if one == 0 && box == 0 { return .None }
+    if (one > 0 && one < 2) || (box > 0 && (box < 2 || box > 256)) || v.len() < one + box * box * box { return .None }
+    let first: Vec<V3> = v[..one].to_vec()
+    let rest: Vec<V3> = v[one..one + box * box * box].to_vec()
+    let wide: V3 = hi.sub(lo)
+    for k in 0..3u64 { if !(wide.at(k) > 1e-6) { return .None } }
+    let n: u64 = if box == 0 { 33 } else if one > 0 { std.num.max(std.num.min(box, LUT_MOST), 33) } else { std.num.min(box, LUT_MOST) }
+    .Some(lut_make("", n) { c =>
+        let p: V3 = v3((c.x - lo.x) / wide.x, (c.y - lo.y) / wide.y, (c.z - lo.z) / wide.z)
+        let r: V3 = lut_row(first, p)
+        if rest.len() > 0 { lut_box(rest, box, r) } else { r }
+    })
+}
+/// The way of Autodesk's programs: whole numbers, blue fastest.
+priv fn lut_3dl(v: [V3]) -> Option<Lut> {
+    let n: u64 = 2
+    while n * n * n < v.len() { n += 1 }
+    if v.len() < 8 || n * n * n != v.len() || n > 256 { return .None }
+    let most: f32 = 0.0
+    for c in v { most = std.f32.max(most, std.f32.max(c.x, std.f32.max(c.y, c.z))) }
+    // The numbers have 8, 10, 12 or 16 bits.
+    let full: f32 = if most <= 1.0 { 1.0 } else if most <= 255.0 { 255.0 } else if most <= 1100.0 { 1023.0 } else if most <= 4400.0 { 4095.0 } else { 65535.0 }
+    let o: Vec<V3> = Vec.with_capacity(v.len())
+    for b in 0..n { for g in 0..n { for r in 0..n { o.push(v[r * n * n + g * n + b].scale(1.0 / full)) } } }
+    .Some(lut_make("", std.num.min(n, LUT_MOST)) { c => lut_box(o, n, c) })
+}
+/// The ways to lay a table out on a picture. `n`: colors along a side, `per`: tiles in a row, 0 for a HALD picture. `tall`: tiles one under the other.
+priv fn lut_spot(w: u64, n: u64, per: u64, tall: bool, r: u64, g: u64, b: u64) -> u64 {
+    if per == 0 { return r + g * n + b * n * n }
+    if tall { return (b * n + g) * w + r }
+    (b / per * n + g) * w + b % per * n + r
+}
+priv fn lut_picture(w: u64, h: u64, px: [u8]) -> Option<Lut> {
+    if w < 4 || h < 2 || px.len() < w * h * 4 { return .None }
+    let ways: Vec<(u64, u64, bool)> = []
+    if w == h * h { ways.push((h, h, false)) }
+    if h == w * w { ways.push((w, 1, true)) }
+    if w == h {
+        let k: u64 = 2
+        while k * k * k < w { k += 1 }
+        if k * k * k == w { ways.push((k * k, 0, false)); ways.push((k * k, k, false)) }
+    }
+    // The one in which neighbors are the most alike.
+    let best: Option<(u64, u64, bool)> = .None
+    let least: u64 = std.u64.MAX
+    for q in ways {
+        let (n, per, tall): (u64, u64, bool) = q
+        if n < 2 || n > 256 { continue }
+        let sum: u64 = 0
+        let step: u64 = n / 16 + 1
+        for b in 0..n / step { for g in 0..n / step { for r in 0..n / step {
+            let (x, y, z): (u64, u64, u64) = (std.num.min(r * step, n - 2), std.num.min(g * step, n - 2), std.num.min(b * step, n - 2))
+            let a: u64 = lut_spot(w, n, per, tall, x, y, z) * 4
+            for e in [lut_spot(w, n, per, tall, x + 1, y, z) * 4, lut_spot(w, n, per, tall, x, y + 1, z) * 4, lut_spot(w, n, per, tall, x, y, z + 1) * 4] {
+                for c in 0..3u64 { sum += std.num.max(px[a + c], px[e + c]).to_u64() - std.num.min(px[a + c], px[e + c]).to_u64() }
+            }
+        } } }
+        if sum < least { least = sum; best = .Some(q) }
+    }
+    let .Some(q) = best else { return .None }
+    let (n, per, tall): (u64, u64, bool) = q
+    let v: Vec<V3> = Vec.with_capacity(n * n * n)
+    for b in 0..n { for g in 0..n { for r in 0..n { let a: u64 = lut_spot(w, n, per, tall, r, g, b) * 4; v.push(v3(px[a].to_f32(), px[a + 1].to_f32(), px[a + 2].to_f32()).scale(1.0 / 255.0)) } } }
+    .Some(lut_make("", std.num.min(n, LUT_MOST)) { c => lut_box(v, n, c) })
+}
