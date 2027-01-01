@@ -2,6 +2,10 @@
 
 A low-poly modeling and painting tool for the browser. Model on a grid, texture by hand or from photos, paint every material map on the shape, look at it in different light, export GLB. Written in [Blood](https://github.com/anomalyco/blood), drawn with WebGPU.
 
+[![A television made from a box: modeled, textured with a photo, given a LUT, painted, and seen like on an old console](docs/video/demo.webp)](docs/video/demo.mp4)
+
+[Watch the whole video](docs/video/demo.mp4), a minute with sound, made with [Bloodshot](https://github.com/anomalyco/bloodshot).
+
 ![A flip phone made in the tool, clean and like on an old console](docs/pictures/phone.jpg)
 
 288 triangles and one 128 x 128 texture, made with the tools on the screen.
