@@ -29,6 +29,20 @@ pub fn App.finish(mut a: App) {
     for _ in 0..100000u64 { if a.s.work(100_000_000) && a.s.bake(100_000_000) && a.s.work(100_000_000) { break } }
     a.s.round_off()
 }
+/// Says how the exported GLB came out. `codes`: what the check found.
+pub fn App.checked(mut a: App, codes: str) {
+    for c in codes.split("\n") { if c.len() > 0 { let s: str = fault_words(c); if !a.made_wrong.contains(s) { a.made_wrong.push(s) } } }
+    if a.made.len() == 0 { return }
+    if a.made_wrong.len() == 0 { a.u.toast("${a.made}, no errors") }
+    else { let t: str = ""; for w in a.made_wrong { if t.len() > 0 { t.push(", and ") }; t.push(w) }; a.u.toast("${a.made}. It may not work in other programs: $t.") }
+    a.made = ""
+}
+fn App.got_ktx(mut a: App, name: str, bytes: [u8]) {
+    let v: Vec<u32> = []
+    for s in name.split(" ") { let x: i64 = std.num.parse_i64_bytes(std.bytes.of_str(s)) catch { _ => 0 }; v.push(std.num.clamp(x, 0, 0xffffffff).to_u32()) }
+    if v.len() == 3 && v[0] > 0 && bytes.len() == v[0].to_u64() * v[1].to_u64() * 4 { a.ktx.push(Picture { id: v[2], w: v[0], h: v[1], px: bytes.to_vec() }) }
+}
+fn size_words(n: u64) -> str { if n < 1_000_000 { "${std.num.max((n + 512) / 1024, 1)} KB" } else { let t: u64 = n * 10 / 1_048_576; "${t / 10}.${t % 10} MB" } }
 /// 0 GLB, 1 OBJ, 2 the maps.
 pub fn App.export(mut a: App, kind: u8) {
     a.drop_grip()
@@ -37,10 +51,15 @@ pub fn App.export(mut a: App, kind: u8) {
     let parts: Vec<Part> = []
     for o in a.m.objs { if !o.hidden && o.f.len() > 0 { parts.push(o.part()) } }
     if parts.len() == 0 { a.u.toast("There is nothing to export."); return }
-    let how: SaveAs = SaveAs { name: a.title.clone(), alpha: a.stand.k.alpha, two_sided: a.stand.k.two_sided, smooth: a.stand.k.filter == 1, glow: a.stand.k.glow, scale: a.how.scale, material: a.title.clone() }
+    let how: SaveAs = SaveAs { name: a.title.clone(), alpha: a.stand.k.alpha, two_sided: a.stand.k.two_sided, smooth: a.stand.k.filter == 1, glow: a.stand.k.glow, scale: a.how.scale, material: a.title.clone(), small: a.how.small && kind == 0 }
     let name: str = file_name(a.title)
     match kind {
-        0 => { a.errands.push(Errand { kind: 1, name: "$name.glb", bytes: Glb.write(parts, a.s.out, how) }) }
+        0 => {
+            let b: Vec<u8> = Glb.write(parts, a.s.out, how)
+            a.made = "$name.glb: ${size_words(b.len())}"
+            a.made_wrong = glb_faults(b, parts, how.scale)
+            a.errands.push(Errand { kind: 1, about: FOR_CHECK, name: "$name.glb", bytes: b })
+        }
         1 => { a.errands.push(Errand { kind: 1, name: "$name-obj.zip", bytes: ObjFile.write(parts, a.s.out, how) }) }
         _ => { a.errands.push(Errand { kind: 1, name: "$name-textures.zip", bytes: maps_zip(a.s.out, name) }) }
     }
@@ -65,6 +84,7 @@ pub fn App.bag(mut a: App, mut b: Bag) {
     if b.reading { b.whole("palette", mut p, 1000); if p > 0 { a.palette = pal_from_old(p + 3) } }
     b.whole("swatches", mut a.palette, PAL_OWN + 4096)
     b.num("export_scale", mut a.how.scale)
+    b.flag("export_small", mut a.how.small)
     a.how.scale = if a.how.scale > 0.0 { std.f32.clamp(a.how.scale, 0.0001, 1000.0) } else { 1.0 }
     a.stand.l.bag(mut b)
     a.stand.k.bag(mut b)
@@ -129,9 +149,12 @@ pub fn App.load(mut a: App, bytes: [u8], kept: bool = false) fails { FileError }
 pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     if about == FOR_SHELF { a.shelf = Shelf.read(std.text.from_utf8_lossy(bytes)); return }
     if about == FOR_COUNT { a.coming = std.num.clamp(std.num.parse_i64_bytes(std.bytes.of_str(name)) catch { _ => 0 }, 0, 100000).to_u64(); a.came = a.coming; a.got = 0; return }
+    if about == FOR_CHECK { a.checked(std.text.from_utf8_lossy(bytes)); return }
+    if about == FOR_KTX { a.got_ktx(name, bytes); return }
     if about == FOR_KEPT { let id: i64 = std.num.parse_i64_bytes(std.bytes.of_str(name)) catch { _ => 0 }; if id > 0 && id < 4_000_000_000 { a.loose_files.push(LooseFile { id: id.to_u32(), bytes: bytes.to_vec() }) }; return }
     a.coming = std.num.max(a.coming, 1) - 1
     a.take_file(about, name, bytes)
+    a.ktx = []
     if a.coming == 0 { if a.got > 0 { a.u.toast("${a.got} palettes are in the list under \"Loaded\".") }; a.came = 0; a.got = 0 }
 }
 priv fn App.take_file(mut a: App, about: u32, name: str, bytes: [u8]) {
@@ -152,7 +175,7 @@ priv fn App.take_file(mut a: App, about: u32, name: str, bytes: [u8]) {
         return
     }
     if what == FOR_IMPORT {
-        let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else if end == ".fbx" { Fbx.read(bytes)? } else { Glb.read(bytes)? } } catch { FileError { why } => { a.u.toast("$name: $why"); return } }
+        let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else if end == ".fbx" { Fbx.read(bytes)? } else { Glb.read(bytes, std.mem.take(mut a.ktx))? } } catch { FileError { why } => { a.u.toast("$name: $why"); return } }
         a.take_in(got, base)
         return
     }
@@ -211,6 +234,7 @@ pub fn App.untouched(a: App) -> bool { a.undo.len() == 0 && a.redo.len() == 0 &&
 pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     let was: Model = a.m.clone()
     let first: bool = a.untouched()
+    let title: str = a.title.clone()
     if first { a.m.objs = []; a.title = if name.len() > 0 { name.clone() } else { "Untitled" } }
     a.pick_none()
     let at: u64 = a.m.objs.len()
@@ -228,6 +252,12 @@ pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     let old: Model = a.m.clone()
     let sheet: u32 = 0
     if first && !keep && most > 0 { let k: Model = a.m.clone(); if k.sheet(got, at) is .Some(s) { sheet = s; a.m = k } }
+    // Laying out this many faces would take minutes.
+    if sheet == 0 && !keep {
+        let n: u64 = 0
+        for o in got.model.objs { n += o.f.len() }
+        if n > MOST_LAID { a.m = was; a.title = title; a.u.toast("$name has $n faces, and its texture doesn't fit on one sheet. That is too detailed to edit here."); return }
+    }
     if sheet > 0 { kept.push(a.s.resize(sheet)) } else if first && most > 0 { let side: u32 = 32; while side < most && side < 2048 { side *= 2 }; kept.push(a.s.resize(side)) }
     if keep || sheet > 0 { a.auto_places = false } else {
         // Faces with a picture get more dots.
@@ -267,6 +297,8 @@ pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     a.look_home(true)
     for n in got.notes { a.u.toast(n) }
 }
+/// The most faces that get new places on the texture when a file comes in.
+const MOST_LAID: u64 = 50_000
 /// More plain materials than this become one layer of paint.
 const MOST_FILLS: u64 = 24
 fn import_look(got: Loaded, o: u64, f: u64) -> u64 { if o < got.face_look.len() && f < got.face_look[o].len() { got.face_look[o][f].to_u64() } else { 0 } }

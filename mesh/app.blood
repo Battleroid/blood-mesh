@@ -47,6 +47,10 @@ pub const FOR_LUT: u32 = 12
 pub const FOR_LOOSE: u32 = 13
 /// A loose picture that the browser kept. Its name is its number.
 pub const FOR_KEPT: u32 = 14
+/// A GLB to save and to check. What comes back are the codes of its errors, one a line.
+pub const FOR_CHECK: u32 = 15
+/// A KTX2 picture of the model that comes next, as dots. Its name: width, height, and where in the file it starts.
+pub const FOR_KTX: u32 = 16
 
 /// What the mouse is in the middle of. `what`: see `DO_*`. `shape`: as it was before.
 pub struct Grip {
@@ -134,6 +138,11 @@ pub struct App {
     pub coming: u64 = 0
     pub came: u64 = 0
     pub got: u64 = 0
+
+    pub ktx: Vec<Picture> = []
+    /// What the last exported GLB is called and how big it is, and what was found wrong with it.
+    pub made: str = ""
+    pub made_wrong: Vec<str> = []
 
     pub loose: LooseSet = LooseSet {}
     pub loose_at: u32 = 0

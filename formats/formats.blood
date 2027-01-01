@@ -1,0 +1,38 @@
+namespace formats
+// What is only needed now and then, as a program of its own: KTX2 pictures as dots, and the errors in a GLB. The page loads it the first time it is asked for.
+
+/// Width, height and number of bytes of a KTX2 picture in the largest size with `most` dots or less. All 0 if it can't be read.
+@export("fm_ktx_size") pub fn fm_ktx_size(b: [u8], most: u64, mut o: [u32]) {
+    for i in 0..o.len() { o[i] = 0 }
+    if o.len() < 3 { return }
+    if size_of(b, most) is .Some((_, w, h, _)) { o[0] = w.to_u32(); o[1] = h.to_u32(); o[2] = (w * h * 4).to_u32() }
+}
+/// Its dots, red, green, blue and alpha. Gives 1 if that worked.
+@export("fm_ktx") pub fn fm_ktx(b: [u8], most: u64, mut o: [u8]) -> u32 {
+    let .Some((l, w, h, head)) = size_of(b, most) else { return 0 }
+    if o.len() != w * h * 4 { return 0 }
+    let all: Vec<u8> = Vec.filled(blood_ktx2.level_len(head, l, blood_ktx2.RGBA8), 0)
+    if blood_ktx2.transcode(b, l, 1, blood_ktx2.RGBA8, true, true, mut all) != blood_ktx2.OK { return 0 }
+    // Packed ones come in whole blocks of four dots.
+    let row: u64 = if head.kind == blood_ktx2.RGBA8 { w } else { (w + 3) / 4 * 4 }
+    if all.len() < row * h * 4 { return 0 }
+    for y in 0..h { for x in 0..w * 4 { o[y * w * 4 + x] = all[y * row * 4 + x] } }
+    1
+}
+priv fn size_of(b: [u8], most: u64) -> Option<(u64, u64, u64, blood_ktx2.Header)> {
+    let h: blood_ktx2.Header = blood_ktx2.EMPTY_HEADER
+    if blood_ktx2.read_header(b, mut h) != blood_ktx2.OK || h.faces != 1 || h.hdr() { return .None }
+    for l in 0..h.levels { let (w, t): (u64, u64) = (std.num.max(h.width >> l, 1), std.num.max(h.height >> l, 1)); if w * t <= most { return .Some((l, w, t, h)) } }
+    .None
+}
+
+/// The codes of the errors in a GLB, each once, one a line. Gives how many bytes they take; no more than fit are written.
+@export("fm_errors") pub fn fm_errors(b: [u8], mut o: [u8]) -> u32 {
+    let r: gltf_validate.Report = gltf_validate.validate(b, [], gltf_validate.Options { max_issues: 2000 })
+    let seen: Vec<str> = []
+    let t: str = ""
+    for i in r.issues { if i.severity == .Error && !seen.contains(i.code) { seen.push(i.code.clone()); t.push(i.code); t.push("\n") } }
+    let all: Vec<u8> = std.bytes.of_str(t)
+    for i in 0..std.num.min(all.len(), o.len()) { o[i] = all[i] }
+    all.len().to_u32()
+}

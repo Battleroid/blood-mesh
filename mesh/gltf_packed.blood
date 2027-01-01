@@ -1,0 +1,80 @@
+namespace blood_mesh
+// Packed shapes in GLB files: Draco and meshopt, done by needle-tools/blood-3d-formats. KTX2 pictures and the check for errors are in `formats`, a program of its own.
+
+/// Unpacks a piece of meshopt data, `n` things of `step` bytes each.
+pub fn meshopt_open(b: [u8], mode: str, filter: str, n: u64, step: u64) -> Option<Vec<u8>> {
+    let m: u32 = match mode { "ATTRIBUTES" => 0, "TRIANGLES" => 1, "INDICES" => 2, _ => return .None }
+    let f: u32 = match filter { "" => 0, "NONE" => 0, "OCTAHEDRAL" => 1, "QUATERNION" => 2, "EXPONENTIAL" => 3, "COLOR" => 4, _ => return .None }
+    if n > 0xffffffff || step > 256 { return .None }
+    blood_meshopt.decode(b, m, f, n.to_u32(), step.to_u32())
+}
+
+/// Unpacks a Draco shape with up to `faces` triangles.
+pub fn draco_open(b: [u8], faces: u64) -> Option<blood_draco.DecodedMesh> {
+    if b.len() < 13 { return .None }
+    // One kind says how many points it has before they come. Too many of them would fill the memory.
+    if b[8] == 0 {
+        let at: u64 = 11
+        let n: u64 = 0
+        for _ in 0..2u64 { n = 0; for k in 0..10u32 { if at >= b.len() { return .None }; let x: u8 = b[at]; at += 1; n |= (x & 127).to_u64() << (k * 7); if x < 128 { break } } }
+        if n > 3_000_000 { return .None }
+    }
+    blood_draco.decode(b, faces)
+}
+
+pub fn is_ktx(b: [u8]) -> bool { b.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n") }
+
+/// A shape as Draco data: points, shading, places on the texture, and `tan` if it has any.
+pub fn draco_pack(pos: [f32], nor: [f32], uv: [f32], tan: [f32], idx: [u32]) -> Option<blood_draco.EncodedMesh> {
+    let v: Vec<blood_draco.Attribute> = []
+    let .Some(a) = blood_draco.quantized_attribute(.Position, 3, 16, pos) else { return .None }
+    v.push(a)
+    let .Some(b) = blood_draco.octahedral_attribute(10, nor) else { return .None }
+    v.push(b)
+    let .Some(c) = blood_draco.quantized_attribute(.TexCoord, 2, 16, uv) else { return .None }
+    v.push(c)
+    if tan.len() > 0 { let .Some(d) = blood_draco.quantized_attribute(.Generic, 4, 12, tan) else { return .None }; v.push(d) }
+    blood_draco.encode(v, idx, pos.len() / 3)
+}
+
+/// Opens a GLB again and compares it with the `parts` it was made of. What is wrong, each thing once, in words that end a sentence.
+pub fn glb_faults(b: [u8], parts: [Part], scale: f32) -> Vec<str> {
+    let o: Vec<str> = []
+    let l: Loaded = Glb.read(b) catch { _ => { return ["it doesn't open again"] } }
+    if l.notes.len() > 0 { o.push("a picture in it can't be read") }
+    // Triangles without a size may be gone.
+    let (most, least, all): (u64, u64, u64) = (0, 0, 0)
+    let (lo, hi): (V3, V3) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
+    let dark: bool = false
+    for p in parts {
+        if !p.whole() { continue }
+        all += 1
+        for t in 0..p.idx.len() / 3 {
+            let at: [V3; 3] = [V3 {}; 3]
+            for k in 0..3u64 { let v: u64 = p.idx[t * 3 + k].to_u64() * 3; at[k] = v3(p.pos[v], p.pos[v + 1], p.pos[v + 2]); lo = lo.min(at[k].add(p.pivot)); hi = hi.max(at[k].add(p.pivot)) }
+            most += 1
+            if at[0].dist(at[1]) > 1e-3 && at[1].dist(at[2]) > 1e-3 && at[2].dist(at[0]) > 1e-3 { least += 1 }
+        }
+        for v in 0..p.nor.len() / 3 { let n: f32 = v3(p.nor[v * 3], p.nor[v * 3 + 1], p.nor[v * 3 + 2]).len(); if !(n > 0.98 && n < 1.02) { dark = true } }
+    }
+    let n: u64 = 0
+    let (from, to): (V3, V3) = (v3(1e30, 1e30, 1e30), v3(-1e30, -1e30, -1e30))
+    for q in l.model.objs {
+        for f in q.f { n += f.c.len() - 2; for c in f.c { let a: V3 = q.pos(c.v); from = from.min(a); to = to.max(a) } }
+    }
+    if l.model.objs.len() > all || n > most || n * 100 < least * 99 { o.push("some of its faces are missing") }
+    let near: f32 = std.f32.max(hi.dist(lo) * scale * 0.002, 1e-5)
+    if most > 0 && !(from.dist(lo.scale(scale)) < near && to.dist(hi.scale(scale)) < near) { o.push("its shapes have moved") }
+    if dark { o.push("some faces have no direction and may look black") }
+    o
+}
+/// What the check of a file found, by its codes, in words that end a sentence.
+pub fn fault_words(code: str) -> str {
+    if code.starts_with("IMAGE") { "a picture in it is damaged" }
+    else if code.starts_with("ACCESSOR") { "some of its points or faces have wrong numbers" }
+    else if code.starts_with("GLB") || code.starts_with("BUFFER") || code.starts_with("INVALID_JSON") { "a part of the file is missing or in the wrong place" }
+    else if code.starts_with("MESH") { "a shape in it isn't complete" }
+    else if code.starts_with("NODE") || code.starts_with("SCENE") || code.starts_with("SKIN") { "its parts don't hang together" }
+    else if code.starts_with("MATERIAL") || code.starts_with("TEXTURE") || code.starts_with("KHR_MATERIALS") { "its material isn't right" }
+    else { "something in it isn't as glTF wants it ($code)" }
+}

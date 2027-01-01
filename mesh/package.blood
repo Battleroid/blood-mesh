@@ -6,6 +6,8 @@ Package {
         Dep { name: "image", source: .Blood, caps: [] },
         Dep { name: "text.font", source: .Blood, caps: [] },
         Dep { name: "zip", source: .Blood, caps: [] },
+        Dep { name: "blood_draco", source: .Git { url: "https://github.com/needle-tools/blood-3d-formats.git", tag: "v0.1.0", path: "draco" } },
+        Dep { name: "blood_meshopt", source: .Git { url: "https://github.com/needle-tools/blood-3d-formats.git", tag: "v0.1.0", path: "meshopt" } },
     ]
     ffi: Ffi { symbols: ["bm_*"] }
 }

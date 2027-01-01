@@ -1,0 +1,55 @@
+namespace blood_mesh
+
+priv fn packed_t_part() -> Part {
+    let o: Obj = Obj.ball(0.5, 12, 6)
+    o.smooth = 60.0
+    o.part()
+}
+priv fn packed_t_maps(bumps: bool) -> Baked {
+    let b: Baked = Baked { side: 4, color: Vec.filled(64, 200), normal: [], orm: Vec.filled(64, 255), spec: Vec.filled(64, 255), glow: [] }
+    for i in 0..16u64 { b.normal.push_bytes([if bumps && i % 3 == 0 { 160 } else { 128 }, 128, 255, 255]); b.glow.push_bytes([0, 0, 0, 255]); b.color[i * 4] = (i * 9).to_u8() }
+    b
+}
+test "a packed shape comes back where it was" {
+    let p: Vec<Part> = [packed_t_part()]
+    for bumps in [false, true] { for scale in [1.0f32, 0.01, 100.0] {
+        let big: Vec<u8> = Glb.write(p, packed_t_maps(bumps), SaveAs { scale })
+        let small: Vec<u8> = Glb.write(p, packed_t_maps(bumps), SaveAs { scale, small: true })
+        assert small.len() < big.len()
+        assert glb_faults(big, p, scale).len() == 0 && glb_faults(small, p, scale).len() == 0
+        let (a, b): (Loaded, Loaded) = (Glb.read(big)?, Glb.read(small)?)
+        assert a.model.objs[0].f.len() == b.model.objs[0].f.len() && a.model.objs[0].smooth == b.model.objs[0].smooth && a.pictures.len() == b.pictures.len()
+    } }
+}
+test "what is wrong is told" {
+    let p: Vec<Part> = [packed_t_part()]
+    let b: Vec<u8> = Glb.write(p, packed_t_maps(false), SaveAs {})
+    assert glb_faults(b, p, 2.0)[0].contains("moved")
+    assert glb_faults(b[..b.len() - 9], p, 1.0)[0].contains("doesn't open")
+    let q: Vec<Part> = [packed_t_part()]
+    q[0].nor[4] = 9.0
+    assert glb_faults(b, q, 1.0)[0].contains("no direction")
+    let half: u64 = q[0].idx.len() / 2
+    q[0].idx.truncate(half)
+    assert glb_faults(b, q, 1.0)[0].contains("missing") && fault_words("ACCESSOR_MIN_MISMATCH").contains("numbers") && fault_words("NEW_ONE").contains("NEW_ONE")
+}
+test "damaged packed shapes are refused and never bring it down" {
+    let whole: Vec<u8> = Glb.write([packed_t_part()], packed_t_maps(true), SaveAs { small: true })
+    let head: u64 = 28 + std.bytes.load_u32_le(whole, 12).to_u64()
+    let r: u64 = 3
+    let opened: u64 = 0
+    for n in 0..6000u64 {
+        let b: Vec<u8> = whole.clone()
+        for _ in 0..1 + n % 4 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let at: u64 = head + (r >> 20) % (b.len() - head)
+            b[at] = (r >> 48).to_u8()
+        }
+        let ok: bool = try { let _ = Glb.read(b)?; true } catch { _ => false }
+        if ok { opened += 1 }
+    }
+    assert opened > 0 && opened < 6000
+    // Few bytes that ask for a lot.
+    assert draco_open([68, 82, 65, 67, 79, 2, 2, 1, 0, 0, 0, 1, 255, 255, 255, 127, 0, 0], 500).is_none()
+    assert meshopt_open([0xa0, 0, 0], "ATTRIBUTES", "NONE", 4_000_000_000, 256).is_none() && meshopt_open([0xa0], "OTHER", "", 1, 4).is_none()
+}

@@ -1,0 +1,49 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "blood_deflate"
+      url: "https://github.com/needle-tools/blood-3d-formats.git"
+      version: "0.1.0"
+      commit: "743b8de1b84009b2f185819ad72fe412a41a4245"
+      hash: "blake3:2db64c757e1e526735491999fe0ed391d1c9037d4a77b1b7c90505d118213e6d"
+      path: "deflate"
+    }
+    LockedDep {
+      name: "blood_ktx2"
+      url: "https://github.com/needle-tools/blood-3d-formats.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "743b8de1b84009b2f185819ad72fe412a41a4245"
+      hash: "blake3:3ab8380fcb8f9395ab6b20e40d271233c3cb2f007f677de384c0bb3005a414e8"
+      path: "ktx2"
+      deps: ["blood_deflate", "blood_zstd"]
+      caps: [.Scheduler]
+    }
+    LockedDep {
+      name: "blood_zstd"
+      url: "https://github.com/needle-tools/blood-3d-formats.git"
+      version: "0.1.0"
+      commit: "743b8de1b84009b2f185819ad72fe412a41a4245"
+      hash: "blake3:df8090d652935356a5312177e42d8d5aa17f518291dbe179ddc6456fb432174f"
+      path: "zstd"
+    }
+    LockedDep {
+      name: "gltf"
+      url: "https://github.com/needle-tools/blood-3d-formats.git"
+      version: "0.1.0"
+      commit: "743b8de1b84009b2f185819ad72fe412a41a4245"
+      hash: "blake3:1a97bb64fec8eb635fa46c741bbafe71b3c63ebe60642ad5d753eda64047de51"
+      path: "gltf"
+    }
+    LockedDep {
+      name: "gltf_validate"
+      url: "https://github.com/needle-tools/blood-3d-formats.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "743b8de1b84009b2f185819ad72fe412a41a4245"
+      hash: "blake3:97e580661c6637349556d5b6074ce2d59867c23a3b7a5bad590338279460915b"
+      path: "gltf-validate"
+      deps: ["gltf"]
+    }
+  ]
+}

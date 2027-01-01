@@ -11,6 +11,7 @@ A low-poly modeling, texturing and painting tool in the browser. All logic and t
 | `blood check` | types, about a second |
 | `blood test [files]` | the tests beside the code, `*_tests.blood` |
 | `node make.mjs` | builds `web/mesh.wasm`. It is committed, so build before you commit |
+| `node make.mjs formats` | builds `web/formats.wasm`, only needed after a change in `formats/` |
 | `node serve.mjs` | the tool at http://localhost:8080 |
 
 The scripts in `tests/app` use the program like a person: they press what is on the screen and type into fields. They need the npm package `webgpu`; `TOOLS=folder` says where its `node_modules` is. Each takes under a minute.
@@ -21,12 +22,13 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 | `photos.mjs` | photos on a TV and a wall |
 | `plate.mjs` | a thin plate on a slab stays whole in the console styles |
 | `colors.mjs`, `pictures.mjs [folder]` | the palette editor and LUTs, and loose pictures and GIFs |
+| `packed.mjs [folder]` | packed GLBs, KTX2 pictures, the smaller export and the check for errors |
 | `files.mjs` | saves, opens, exports, takes in, and hands in broken files |
 | `fuzz.mjs [seed] [seconds]` | random input, undone and redone |
 | `page.mjs` | the page itself, with a stand-in for the browser |
 | `speed.mjs` | how long a frame takes |
 
-`tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js. `tests/fbx/make.py` makes the FBX files with Blender, `tests/fbx/check.mjs` compares them with the GLBs of the same scenes. `tests/gif/ball.gif` is our own.
+`tests/glb/validate.mjs` runs the Khronos validator, `tests/glb/three.mjs` loads a GLB with three.js. `tests/glb/draco.mjs` opens smaller GLBs with Google's decoder and compares them. `tests/packed` has our phone plain, as we pack it, and packed by gltfpack 1.3. `tests/fbx/make.py` makes the FBX files with Blender, `tests/fbx/check.mjs` compares them with the GLBs of the same scenes. `tests/gif/ball.gif` is our own.
 
 ## Rules
 
@@ -34,6 +36,7 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 - **Every change can be undone.** Go through `App.did` or `did_shape`, one step for each thing a person does.
 - **Easy for a beginner.** Plain words, no help text, a sensible result before any number is typed. A step that takes numbers opens its panel right after it (`step_now` in `app_form.blood`).
 - **Old projects still open.** `surface_file.blood` adds new fields at the end and reads files without them.
+- **`formats/` stays out of the workspace.** Its packages build, but `blood check` refuses code in them that we don't use, and Blood Bank checks `mesh`.
 - Small lists of points and text that a file could hold are limited where they are read.
 - Pictures, icons and sample models are our own or CC0, with their source beside them.
 - Comments say what a thing does, in simple words. American spelling.

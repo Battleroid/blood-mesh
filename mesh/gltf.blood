@@ -6,7 +6,7 @@ namespace blood_mesh
 pub struct Baked { pub side: u32, pub color: Vec<u8>, pub normal: Vec<u8>, pub orm: Vec<u8>, pub spec: Vec<u8>, pub glow: Vec<u8> }
 /// One object ready to be drawn or saved: flat arrays, three floats a point (`tan` four, `uv` two). Positions are relative to `pivot`.
 pub struct Part { pub name: str, pub pivot: V3, pub pos: Vec<f32>, pub nor: Vec<f32>, pub tan: Vec<f32>, pub uv: Vec<f32>, pub idx: Vec<u32>, pub id: u32 = 0, pub up: u32 = 0 }
-/// `alpha`: 0 solid, 1 cut-out, 2 see-through. `smooth`: linear texture filter, otherwise nearest.
+/// `alpha`: 0 solid, 1 cut-out, 2 see-through. `smooth`: linear texture filter, otherwise nearest. `small`: shapes packed with Draco.
 pub struct SaveAs {
     pub name: str = "model"
     pub alpha: u8 = 0
@@ -15,6 +15,7 @@ pub struct SaveAs {
     pub glow: f32 = 1.0
     pub scale: f32 = 1.0
     pub material: str = "Material"
+    pub small: bool = false
 }
 pub struct Glb {}
 
@@ -229,6 +230,13 @@ priv fn GltfOut.list(mut g: GltfOut, view: u64, kind: u64, n: u64, shape: str, m
     g.na += 1
     g.na - 1
 }
+/// A list whose numbers are in packed data.
+priv fn GltfOut.packed(mut g: GltfOut, kind: u64, n: u64, shape: str, more: str) -> u64 {
+    if g.na > 0 { g.accs.push(",") }
+    g.accs.push("{\"componentType\":$kind,\"count\":$n,\"type\":\"$shape\"$more}")
+    g.na += 1
+    g.na - 1
+}
 priv fn GltfOut.floats(mut g: GltfOut, xs: [f32], wide: u64, shape: str, more: str) -> u64 {
     let from: u64 = g.bin.len()
     g.bin.reserve(xs.len() * 4)
@@ -255,6 +263,8 @@ pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
     let kids: str = ""
     let n: u64 = 0
     let used: Vec<u64> = []
+    let packed: bool = false
+    let bumps: bool = gltf_keep(maps, how).normal
     for i in 0..parts.len() { if parts[i].whole() { used.push(i) } }
     for pi in used {
         let p: view Part = parts[pi]
@@ -281,22 +291,38 @@ pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
         gltf_floats3(mut more, lo)
         more.push(",\"max\":")
         gltf_floats3(mut more, hi)
-        let ap: u64 = g.floats(pos, 3, "VEC3", more)
-        let an: u64 = g.floats(p.nor, 3, "VEC3", "")
-        let ta: u64 = g.floats(p.tan, 4, "VEC4", "")
-        let au: u64 = g.floats(p.uv, 2, "VEC2", "")
-        let from: u64 = g.bin.len()
-        let small: bool = count <= 65535
-        for i in p.idx { if small { g.bin.push_u16_le(i.to_u16()) } else { g.bin.push_u32_le(i) } }
-        let view: u64 = g.view(from, 34963)
-        let ai: u64 = g.list(view, if small { 5123 } else { 5125 }, p.idx.len(), "SCALAR", "")
+        let small: Option<blood_draco.EncodedMesh> = if how.small { draco_pack(pos, p.nor, p.uv, if bumps { p.tan[..] } else { p.tan[..0] }, p.idx) } else { .None }
+        let prim: str = ""
+        if small is .Some(d) {
+            let from: u64 = g.bin.len()
+            g.bin.push_bytes(d.data)
+            let view: u64 = g.view(from, 0)
+            let ap: u64 = g.packed(5126, d.vertices, "VEC3", more)
+            let an: u64 = g.packed(5126, d.vertices, "VEC3", "")
+            let au: u64 = g.packed(5126, d.vertices, "VEC2", "")
+            let side: (str, str) = if bumps { (",\"TANGENT\":${g.packed(5126, d.vertices, "VEC4", "")}", ",\"TANGENT\":3") } else { ("", "") }
+            let ai: u64 = g.packed(if d.vertices <= 65535 { 5123 } else { 5125 }, d.faces * 3, "SCALAR", "")
+            prim = "\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TEXCOORD_0\":$au${side.0}},\"indices\":$ai,\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":$view,\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2${side.1}}}}"
+            packed = true
+        } else {
+            let ap: u64 = g.floats(pos, 3, "VEC3", more)
+            let an: u64 = g.floats(p.nor, 3, "VEC3", "")
+            let ta: u64 = g.floats(p.tan, 4, "VEC4", "")
+            let au: u64 = g.floats(p.uv, 2, "VEC2", "")
+            let from: u64 = g.bin.len()
+            let small: bool = count <= 65535
+            for i in p.idx { if small { g.bin.push_u16_le(i.to_u16()) } else { g.bin.push_u32_le(i) } }
+            let view: u64 = g.view(from, 34963)
+            let ai: u64 = g.list(view, if small { 5123 } else { 5125 }, p.idx.len(), "SCALAR", "")
+            prim = "\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TANGENT\":$ta,\"TEXCOORD_0\":$au},\"indices\":$ai"
+        }
         if n > 0 { nodes.push(","); meshes.push(",") }
         let name: str = gltf_text(if p.name.is_empty() { "Object" } else { p.name })
         nodes.push("{\"name\":$name,\"mesh\":$n,\"translation\":")
         gltf_floats3(mut nodes, at.scale(how.scale))
         if !under.is_empty() { nodes.push(",\"children\":[$under]") }
         nodes.push("}")
-        meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"POSITION\":$ap,\"NORMAL\":$an,\"TANGENT\":$ta,\"TEXCOORD_0\":$au},\"indices\":$ai,\"material\":0,\"mode\":4}]}")
+        meshes.push("{\"name\":$name,\"primitives\":[{$prim,\"material\":0,\"mode\":4}]}")
         if root { if !kids.is_empty() { kids.push(",") }; std.text.push_u64(mut kids, n) }
         n += 1
     }
@@ -309,6 +335,7 @@ pub fn Glb.write(parts: [Part], maps: Baked, how: SaveAs) -> Vec<u8> {
             j.push(if how.smooth { "\"magFilter\":9729,\"minFilter\":9987" } else { "\"magFilter\":9728,\"minFilter\":9728" })
             j.push(",\"wrapS\":10497,\"wrapT\":10497}]")
         }
+        if packed { if !more.is_empty() { more.push(",") }; more.push("\"KHR_draco_mesh_compression\""); j.push(",\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]") }
         if !more.is_empty() { j.push(",\"extensionsUsed\":[$more]") }
         j.push(",\"accessors\":[${g.accs}],\"bufferViews\":[${g.views}],\"buffers\":[{\"byteLength\":${g.bin.len()}}]}")
     } else { j.push("}]}") }
