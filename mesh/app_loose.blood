@@ -59,9 +59,8 @@ pub fn App.add_loose(mut a: App, name: str, bytes: [u8]) {
         let .Some(p) = loose_decode(bytes) else { a.u.toast("$name can't be read."); return }
         if !a.loose_keep(name, bytes.to_vec(), p.w, p.h, 0, 0) { return }
     }
-    if a.loose_index().is_none() || n == 0 { a.loose_at = a.loose.all[n].id }
-    // Files that were chosen together are one step.
-    if more { a.touched() } else { a.did_loose("Add pictures", was) }
+    // Files that were chosen together are one step, and the first of them is shown.
+    if more { a.touched() } else { a.loose_at = a.loose.all[n].id; a.loose_show = true; a.did_loose("Add pictures", was) }
     a.loose_new = true
 }
 fn App.loose_keep(mut a: App, name: str, move bytes: Vec<u8>, w: u32, h: u32, gif: u32, wait: u32) -> bool {
@@ -263,6 +262,7 @@ fn App.loose_list(mut a: App, whole: Rect) {
     for i in 0..n {
         let q: Rect = rect(in.x, in.y + i.to_f32() * tall, in.w, tall)
         let rid: u64 = ui_mix(id, i)
+        if a.loose_show && a.loose.all[i].id == a.loose_at { a.loose_show = false; a.u.show = .Some(rect(q.x, q.y, q.w, std.num.min(n - i, 6).to_f32() * tall)) }
         if !a.u.seen(q) && a.u.focus != rid { continue }
         let act: Act = a.u.act(rid, q)
         if act.begin || act.click { a.loose_at = a.loose.all[i].id }
@@ -425,7 +425,7 @@ pub fn App.loose_keys(mut a: App) {
     if a.u.use_key(KEY_DELETE) || a.u.use_key(KEY_BACK) { a.drop_loose() }
     let d: bool = a.u.use_key(KEY_DOWN) || a.u.use_key(KEY_RIGHT)
     let u: bool = a.u.use_key(KEY_UP) || a.u.use_key(KEY_LEFT)
-    if d || u { if a.loose_index() is .Some(i) { let n: u64 = a.loose.all.len(); a.loose_at = a.loose.all[if d { std.num.min(i + 1, n - 1) } else { std.num.max(i, 1) - 1 }].id } }
+    if d || u { if a.loose_index() is .Some(i) { let n: u64 = a.loose.all.len(); a.loose_at = a.loose.all[if d { std.num.min(i + 1, n - 1) } else { std.num.max(i, 1) - 1 }].id; a.loose_show = true } }
 }
 
 // ---------- In the project's file ----------

@@ -26,18 +26,26 @@ Open http://localhost:8080 in a browser with WebGPU, such as current Chrome or E
 2. **Texture**: draw or type on the flat texture, or draw on the model. Drop a photo onto the window to put it on the picked faces.
 3. **Paint**: brush materials onto the model. Layers, masks, wear and pixelizing are on the right.
 4. **Preview**: every map alone or all together, in 15 lights or your own, clean or like an old console.
+5. **Pictures**: pixelize many pictures at once, or the frames of a GIF, and export them together. No model needed.
+
+The pixelizer has 177 palettes and your own, 10 kinds of dithering, and LUTs.
 
 | Model | Texture |
 |---|---|
 | ![Modeling](docs/pictures/model.jpg) | ![Texturing](docs/pictures/texture.jpg) |
 | **Preview, all maps** | **A photo as texture** |
 | ![All maps](docs/pictures/maps.jpg) | ![A photo on a face](docs/pictures/photo.jpg) |
+| **Pictures** | **Palette editor** |
+| ![Pixelizing pictures](docs/pictures/pictures.jpg) | ![Changing a palette](docs/pictures/palette.jpg) |
 
 View > Keys and mouse lists all controls. Work is kept in the browser and comes back after closing the page. File > Save writes a `.bmesh` project.
 
 | In | Out |
 |---|---|
-| GLB, glTF, OBJ, PNG, JPG, WebP, BMP, GIF, QOI, HDR, palettes (hex, gpl, pal) | GLB, OBJ with textures, textures alone, PNG picture |
+| GLB, glTF, OBJ, FBX | GLB, OBJ with textures, textures alone |
+| PNG, JPG, WebP, BMP, GIF, QOI, HDR | PNG, a zip of PNGs, GIF |
+| Palettes: hex, gpl, pal, txt, ase, act, png, a zip of them | hex, gpl, pal, png |
+| LUTs: cube, 3dl, png | |
 
 ## Bob and Sculta
 
@@ -49,6 +57,8 @@ sculta eval --scene --out thing.glb thing.sculta
 ```
 
 In Bob, end a part that has a picture with `| unwrap()` before `mat(...)`, otherwise the picture isn't in the GLB.
+
+Where the palettes come from: [docs/palettes.md](docs/palettes.md).
 
 ## Change it
 

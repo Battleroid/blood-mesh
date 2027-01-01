@@ -149,6 +149,8 @@ pub struct App {
     pub loose_row: Vec<u32> = []
     pub loose_plate: Vec<u8> = []
     pub loose_full: bool = false
+    /// Scrolls the list to the picture at hand.
+    pub loose_show: bool = false
     pub auto_places: bool = true
 
     pub ports: Vec<Port> = []
