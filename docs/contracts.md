@@ -37,7 +37,7 @@ JavaScript keeps, in IndexedDB, the project after each change, the loaded and fa
 | `layers` `surface` `brush` `bake` | the layer stack, painting, masks, finished maps |
 | `pixel` `palettes*` `palette_files` `lut` `pattern` `from_photo` | the pixelizer, palettes and their files, LUTs, procedural detail, maps out of photos |
 | `light` `shot` | lighting setups, what a view's shaders are told |
-| `form` `hang` | rounding, bulging, cables; parts that hang on others, pivots |
+| `form` `flow` `hang` | rounding, bulging, cables; sliding edges, soft selection, smoothing; parts that hang on others, pivots |
 | `gltf` `gltf_read` `gltf_packed` `shade_read` `import_sheet` `obj_file` `fbx_read` | model files |
 | `font` `icons` `ui` | letters, icons, the interface kit |
 | `words` | letters made of dots, for textures |

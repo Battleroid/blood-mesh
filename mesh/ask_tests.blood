@@ -58,3 +58,25 @@ test "marks land on the dots that are named" {
     let dot: f32 = 1.0 / a.dots
     assert hi.x - lo.x > dot * 3.5 && hi.x - lo.x < dot * 4.5 && hi.y > 1.0 - dot * 5.0 && hi.y < 1.0 - dot * 4.0
 }
+test "Claude slides loops, moves softly and smooths, whatever the person has set" {
+    let a: App = App.new()
+    a.set_soft(true)
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"cut\", \"part\": \"Box\", \"axis\": \"y\", \"where\": 0.5}, {\"do\": \"slide\", \"edges\": \"x\", \"near\": [0, 0.5, 0.5], \"whole\": \"loop\", \"by\": 0.5, \"toward\": \"top\"}]}").starts_with("+")
+    let n: u64 = 0
+    for v in a.m.objs[0].v { if std.f32.abs(v.p.y - 0.75) < 0.001 { n += 1 } }
+    assert n == 4
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"slide\", \"edges\": \"last\", \"by\": 0.5, \"toward\": \"front\"}]}").contains("toward the front")
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"slide\", \"edges\": \"all\"}]}").contains("can't slide")
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"pick\", \"edges\": \"y\", \"near\": [0.5, 0.9, 0.5], \"whole\": \"ring\"}]}").contains("4 edges")
+    // The person's own soft selection doesn't count, only what is asked for.
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"move\", \"faces\": \"top\", \"by\": [0, 1, 0]}]}").starts_with("+")
+    for v in a.m.objs[0].v { assert v.p.y < 0.8 || v.p.y > 1.9 }
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"move\", \"faces\": \"top\", \"by\": [0, 1, 0], \"soft\": 2}]}").starts_with("+")
+    let between: u64 = 0
+    for v in a.m.objs[0].v { if v.p.y > 0.8 && v.p.y < 2.9 { between += 1 } }
+    assert between == 4 && a.soft
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"subdivide\", \"part\": \"Box\", \"steps\": 2}]}").starts_with("+") && a.m.objs[0].f.len() == 160
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"subdivide\", \"part\": \"Box\", \"steps\": 4}]}").contains("too many faces")
+    for _ in 0..5u64 { a.go_back() }
+    assert a.m.objs[0].f.len() == 6
+}

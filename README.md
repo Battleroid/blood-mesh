@@ -26,7 +26,7 @@ Open http://localhost:8080 in a browser with WebGPU, such as current Chrome or E
 
 ## Use it
 
-1. **Model**: add shapes, pick faces, edges or points, then move, extrude, inset, bevel, round, bulge, cut. Attach parts to each other and give them a pivot, so a lid can open in a game.
+1. **Model**: add shapes, pick faces, edges or points, then move, extrude, inset, bevel, round, bulge, cut, slide, smooth. With soft selection, what is near goes along. Attach parts to each other and give them a pivot, so a lid can open in a game.
 2. **Texture**: draw or type on the flat texture, or draw on the model. Drop a photo onto the window to put it on the picked faces.
 3. **Paint**: brush materials onto the model. Layers, masks, wear and pixelizing are on the right.
 4. **Preview**: every map alone or all together, in 15 lights or your own, clean or like an old console.
@@ -41,6 +41,8 @@ The pixelizer has 177 palettes and your own, 10 kinds of dithering, and LUTs.
 | ![All maps](docs/pictures/maps.jpg) | ![A photo on a face](docs/pictures/photo.jpg) |
 | **Pictures** | **Palette editor** |
 | ![Pixelizing pictures](docs/pictures/pictures.jpg) | ![Changing a palette](docs/pictures/palette.jpg) |
+
+![A loop slides along a lampshade, a ring of edges, a hill pulled up with soft selection, a smoothed box](docs/pictures/flow.jpg)
 
 View > Keys and mouse lists all controls. Work is kept in the browser and comes back after closing the page. File > Save writes a `.bmesh` project.
 

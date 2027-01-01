@@ -181,6 +181,8 @@ pub fn App.view_bar(mut a: App, r: Rect, main: bool) {
         a.u.at(b.cut_left(64.0).middle(64.0, 28.0)); let g: u64 = a.grid; if a.u.choice("", GRID_NAMES, mut g) { a.grid = g }
         let _ = b.cut_left(2.0)
         a.u.at(b.cut_left(28.0)); if a.u.icon_button(ICON_CUBE_SEE, "Pick through", kind: 3, on: a.xray, keys: "T") { a.xray = !a.xray }
+        let _ = b.cut_left(2.0)
+        a.u.at(b.cut_left(28.0)); if a.u.icon_button(ICON_SOFT, "Soft selection", kind: 3, on: a.soft && a.kind != OBJECTS, keys: "O", off: a.kind == OBJECTS) { a.set_soft(!a.soft) }
     }
     a.u.at(b.cut_right(28.0)); if a.u.icon_button(if a.four { ICON_ONE_VIEW } else { ICON_FOUR_VIEWS }, if a.four { "One view" } else { "Four views" }, kind: 3, keys: "Q", off: a.mode == PREVIEW) { a.four = !a.four }
     let _ = b.cut_right(2.0)
@@ -340,6 +342,7 @@ pub fn App.view_marks(mut a: App, i: u64) {
 
 pub fn App.build(mut a: App, dpr: f32) {
     if a.new_shape { a.build_sight() }
+    if (a.new_shape || a.new_tint) && a.grip.what == 0 { a.pulls = []; let r: f32 = a.reach_now(); if r > 0.0 && a.mode == MODEL { for o in a.m.objs { a.pulls.push(if o.hidden || o.selected_verts(a.kind).len() == 0 { [] } else { o.pull(r) }) } } }
     if a.new_shape || a.new_tint { a.build_shape() }
     let (lo, hi): (V3, V3) = a.bounds(false)
     // Lamps stay where they are while the shape is being pulled.
@@ -458,6 +461,8 @@ const EDGE: u32 = 0x1b1d20ff
 const PICKED: u32 = 0xff8a28ff
 const NEAR: u32 = 0xffd08cff
 
+/// A color between two.
+priv fn view_mix(a: u32, b: u32, t: f32) -> u32 { let r: u32 = 0; for k in 0..4u32 { let (x, y): (f32, f32) = (((a >> (k * 8)) & 255).to_f32(), ((b >> (k * 8)) & 255).to_f32()); r = r | (std.f32.clamp(x + (y - x) * t, 0.0, 255.0).to_u32() << (k * 8)) }; r }
 pub fn App.build_lines(mut a: App, i: u64) {
     if a.mode == MODEL || a.wire { if a.mode != PREVIEW { a.build_grid(i) } }
     let editing: bool = a.mode == MODEL
@@ -478,7 +483,9 @@ pub fn App.build_lines(mut a: App, i: u64) {
                 if k < 3 { a.line(p.with(k, m - p.at(k)), q.with(k, m - q.at(k)), 1.0, 0.0, if editing { 0x1b1d2090 } else { c }) }
             }
             if editing && a.kind == FACES { for f in 0..a.m.objs[n].f.len() { if a.m.objs[n].f[f].sel { let z: u64 = a.m.objs[n].f[f].c.len(); for j in 0..z { let (p, q): (V3, V3) = (a.m.objs[n].pos(a.m.objs[n].f[f].c[j].v), a.m.objs[n].pos(a.m.objs[n].f[f].c[(j + 1) % z].v)); a.line(p, q, 2.0, FAINT, PICKED) } } } }
-            if editing && a.kind == POINTS { for v in 0..a.m.objs[n].v.len() { let x: Vert = a.m.objs[n].v[v]; a.line(x.p, x.p, if x.sel { 8.0 } else { 6.0 }, SQUARE + (if a.xray || x.sel { FAINT } else { 0.0 }), if x.sel { PICKED } else { EDGE }) } }
+            // Points that go along, the more orange the more they do.
+            if editing && n < a.pulls.len() { for v in 0..std.num.min(a.pulls[n].len(), a.m.objs[n].v.len()) { let t: f32 = a.pulls[n][v]; if t > 0.01 && t < 1.0 { let p: V3 = a.m.objs[n].v[v].p; a.line(p, p, 7.0, SQUARE + FAINT, view_mix(0xf4f5f6ff, PICKED, t)) } } }
+            if editing && a.kind == POINTS { for v in 0..a.m.objs[n].v.len() { let x: Vert = a.m.objs[n].v[v]; if n < a.pulls.len() && v < a.pulls[n].len() && a.pulls[n][v] > 0.01 && !x.sel { continue }; a.line(x.p, x.p, if x.sel { 8.0 } else { 6.0 }, SQUARE + (if a.xray || x.sel { FAINT } else { 0.0 }), if x.sel { PICKED } else { EDGE }) } }
         }
     }
     if editing { a.model_lines(i) } else if a.mode == PREVIEW { a.lamp_lines(i) } else { a.brush_lines(i) }

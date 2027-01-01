@@ -87,9 +87,10 @@ pub const DO_LAMP: u8 = 12
 pub const DO_PLACES: u8 = 13
 pub const DO_DRAW: u8 = 14
 pub const DO_POINT: u8 = 15
+pub const DO_SLIDE: u8 = 16
 
 /// The shape that was just added, while its measurements can still be changed.
-@derive(Copy) pub struct Fresh { pub id: u32 = 0, pub kind: u8 = 0, pub size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, pub sides: u32 = 8, pub rings: u32 = 6, pub wall: f32 = 0.12, pub at: V3 = V3 {}, pub across: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub op: u8 = 0, pub a: f32 = 0.0, pub b: f32 = 0.0, pub n: u32 = 1, pub many: [u32; 3] = [1, 1, 1], pub gap: V3 = V3 {} }
+@derive(Copy) pub struct Fresh { pub id: u32 = 0, pub kind: u8 = 0, pub size: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }, pub sides: u32 = 8, pub rings: u32 = 6, pub wall: f32 = 0.12, pub at: V3 = V3 {}, pub across: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub op: u8 = 0, pub a: f32 = 0.0, pub b: f32 = 0.0, pub n: u32 = 1, pub many: [u32; 3] = [1, 1, 1], pub gap: V3 = V3 {}, pub soft: f32 = 0.0 }
 
 /// The flat picture of the texture: the place in its middle, and screen pixels for each dot.
 @derive(Copy) pub struct Flat2 { pub at: V2 = V2 { x: 0.5, y: 0.5 }, pub zoom: f32 = 0.0, pub r: Rect = Rect {} }
@@ -124,6 +125,12 @@ pub struct App {
     pub snap: bool = true
     pub xray: bool = false
     pub cuts: f32 = 1.0
+    /// What is near goes along with what is moved, as far as `reach`. `pulls`: how much each point would, for showing it.
+    pub soft: bool = false
+    pub reach: f32 = 0.0
+    pub pulls: Vec<Vec<f32>> = []
+    /// The same for a step that Claude does.
+    pub ask_reach: f32 = 0.0
     /// Colors are picked from it, numbered as `Tune.palette`.
     pub palette: u32 = PAL_FIRST
     pub shelf: Shelf = Shelf {}
@@ -526,10 +533,10 @@ pub fn App.dialogs(mut a: App) {
     }
 }
 
-const HELP: [(str, str); 21] = [
+const HELP: [(str, str); 23] = [
     ("Turn the view", "Drag beside the model, or middle button"), ("Move the view", "Right button, or Space and drag"), ("Closer, farther", "Wheel"), ("Whole model", "H"), ("Straight from a side", "Click the cube, or Shift 1 to 6"),
     ("Pick more", "Shift and click"), ("Pick a box", "Shift and drag beside the model"), ("Objects, faces, edges, points", "1  2  3  4"), ("Snap to grid", "G"), ("Without snapping", "Hold Ctrl"),
-    ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife", "C  K"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
+    ("Move, turn, scale", "W  R  S"), ("Extrude, inset, bevel", "E  I  B"), ("Loop cut, knife, slide", "C  K  D"), ("Whole loop, ring of edges", "L, Shift L"), ("Soft selection", "O"), ("Duplicate, delete", "Ctrl D, Del"), ("Undo, redo", "Ctrl Z, Ctrl Y"),
     ("Model, texture, paint, preview, pictures", "F1 to F5"), ("Brush size", "[  ]"), ("Pick up a color", "Ctrl and click"), ("Edges, four views, no perspective", "Z  Q  P"), ("Swap texture and model", "N"), ("Save, export", "Ctrl S, Ctrl E"),
 ]
 pub fn App.help(mut a: App) {

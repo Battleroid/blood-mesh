@@ -1,0 +1,320 @@
+namespace blood_mesh
+/// A cylinder that gets narrower toward the top, cut once halfway up. The loop at the cut is selected.
+priv fn flow_cone() -> Obj {
+    let o: Obj = Obj.cylinder(1.0, 2.0, 8)
+    for v in mut o.v { if v.p.y > 1.0 { v.p = v3(v.p.x * 0.5, v.p.y, v.p.z * 0.5) } }
+    o.loop_cut(flow_upright(o), 0.5, 1)
+    o
+}
+priv fn flow_upright(o: Obj) -> u64 { for e in Topo.make(o).e { let d: V3 = o.pos(e.b).sub(o.pos(e.a)); if std.f32.abs(d.y) > d.len() * 0.9 { return edge_key(e.a, e.b) } }; 0 }
+priv fn flow_slide(mut o: Obj, t: f32) -> bool { let lead: FlowLead = FlowLead {}; o.slide_edges(t, mut lead) }
+/// Everything that could change but must not when points move.
+priv fn flow_same(a: Obj, b: Obj) -> bool {
+    if a.f.len() != b.f.len() || a.v.len() != b.v.len() || a.marks != b.marks || a.cuts != b.cuts || a.sharp != b.sharp || a.soft != b.soft { return false }
+    for f in 0..a.f.len() { if a.f[f].c.len() != b.f[f].c.len() { return false }; for c in 0..a.f[f].c.len() { if a.f[f].c[c].v != b.f[f].c[c].v { return false } } }
+    true
+}
+/// Random numbers that come out the same each time.
+priv fn flow_rand(mut s: u64, n: u64) -> u64 { s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (s >> 33) % n }
+priv fn flow_shapes() -> Vec<Obj> {
+    let open: Obj = edit_cube()
+    open.f.truncate(4)
+    open.tidy()
+    // Three faces on one edge, and two boxes that share a point.
+    let fan: Obj = Obj { id: 1, name: "fan" }
+    for p in [v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0), v3(-1.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 1.0)] { fan.v.push(Vert { p }) }
+    edit_wall(mut fan, [0, 2, 3, 1], false); edit_wall(mut fan, [0, 1, 5, 4], false); edit_wall(mut fan, [0, 6, 7, 1], false)
+    let tie: Obj = edit_cube()
+    let other: Obj = edit_cube()
+    other.transform(m4_move(v3(2.0, 2.0, 2.0)), false)
+    tie.join(other)
+    let _ = tie.weld(0.001)
+    let two: Obj = edit_cube()
+    let far: Obj = Obj.ball(0.5, 8, 5)
+    far.transform(m4_move(v3(1.6, 0.0, 0.0)), false)
+    two.join(far)
+    [edit_cube(), flow_cone(), Obj.stairs(v3(1.0, 1.0, 1.0), 3), Obj.arch(v3(1.0, 1.0, 0.3), 8), Obj.tube(0.5, 0.3, 1.0, 8), Obj.ball(0.5, 8, 6), Obj.ring(0.5, 0.2, 6, 10), Obj.cone(0.5, 1.0, 7), edit_grid(4), Obj.plane(v3(1.0, 0.0, 1.0)), open, fan, tie, two, Obj { id: 1, name: "none" }]
+}
+
+test "a loop slides and the shape stays as it was" {
+    for t in [0.98f32, 0.5, 0.1, -0.1, -0.5, -0.98, 7.0, -7.0] {
+        let o: Obj = flow_cone()
+        edit_lay(mut o)
+        let was: Obj = o.clone()
+        assert o.marks.len() == 8
+        assert flow_slide(mut o, t)
+        assert_block(o)
+        assert flow_same(was, o)
+        assert shape_near(shape_volume(o), shape_volume(was)) && shape_near(shape_area(o), shape_area(was))
+        // All points are as high, on the slanted side, and moved as far as asked.
+        let y: f32 = o.pos(edge_ends(o.marks[0]).0).y
+        assert shape_near(std.f32.abs(y - 1.0), std.f32.min(std.f32.abs(t), 0.98))
+        for i in o.selected_verts(2) { let p: V3 = o.pos(i); assert shape_near(p.y, y) && shape_near(v3(p.x, 0.0, p.z).len(), 1.0 - p.y * 0.25) }
+    }
+}
+test "sliding keeps paint in place, on both sides" {
+    let o: Obj = edit_grid(4)
+    edit_lay(mut o)
+    o.marks = o.edge_loop(edit_edge_at(o, v3(2.0, 0.0, 0.0), v3(2.0, 0.0, -1.0)))
+    assert o.marks.len() == 4
+    assert flow_slide(mut o, 0.6)
+    assert_laid(o)
+    assert_sound(o)
+    // Beyond a cut the paint of the other side can't be taken, so those places stay.
+    let p: Obj = edit_grid(4)
+    edit_lay(mut p)
+    for f in 0..p.f.len() { if p.middle(f).x > 2.0 { p.f[f].island = 8; for c in mut p.f[f].c { c.uv = c.uv.add(v2(5.0, 0.0)) } } }
+    p.marks = p.edge_loop(edit_edge_at(p, v3(2.0, 0.0, 0.0), v3(2.0, 0.0, -1.0)))
+    let was: Obj = p.clone()
+    assert flow_slide(mut p, 0.5)
+    let right: bool = p.pos(edge_ends(p.marks[0]).0).x > 2.0
+    for f in 0..p.f.len() { for c in 0..p.f[f].c.len() { let x: V3 = p.pos(p.f[f].c[c].v); let uv: V2 = p.f[f].c[c].uv; if (p.f[f].island == 8) == right { assert std.f32.abs(uv.x - x.x - (if right { 5.0 } else { 0.0 })) < 1e-3 } else { assert uv.sub(was.f[f].c[c].uv).len() < 1e-6 } } }
+}
+test "slides at borders, corners and junctions" {
+    // A loop from border to border keeps the outline.
+    let o: Obj = edit_grid(4)
+    o.marks = o.edge_loop(edit_edge_at(o, v3(2.0, 0.0, 0.0), v3(2.0, 0.0, -1.0)))
+    assert flow_slide(mut o, 0.5)
+    assert shape_near(shape_area(o), 16.0)
+    // The border itself only goes inward.
+    let b: Obj = edit_grid(4)
+    b.marks = b.edge_loop(edit_edge_at(b, v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -1.0)))
+    let all: Vec<f32> = []
+    for t in [0.5f32, -0.5] { let p: Obj = b.clone(); assert flow_slide(mut p, t); assert_sound(p); all.push(shape_area(p)) }
+    assert std.f32.max(all[0], all[1]) < 16.001 && std.f32.min(all[0], all[1]) < 15.0
+    // An L: both arms stay straight.
+    let l: Obj = edit_grid(4)
+    l.marks = [edit_edge_at(l, v3(1.0, 0.0, 0.0), v3(1.0, 0.0, -1.0)), edit_edge_at(l, v3(1.0, 0.0, -1.0), v3(1.0, 0.0, -2.0)), edit_edge_at(l, v3(1.0, 0.0, -2.0), v3(2.0, 0.0, -2.0)), edit_edge_at(l, v3(2.0, 0.0, -2.0), v3(3.0, 0.0, -2.0)), edit_edge_at(l, v3(3.0, 0.0, -2.0), v3(4.0, 0.0, -2.0))]
+    l.marks.sort()
+    for t in [0.4f32, -0.4] {
+        let p: Obj = l.clone()
+        assert flow_slide(mut p, t)
+        for f in 0..p.f.len() { assert p.area2(f).y > 0.5 }
+        assert shape_near(shape_area(p), 16.0)
+        for k in p.marks { let (x, y): (u32, u32) = edge_ends(k); let d: V3 = p.pos(x).sub(p.pos(y)); assert std.f32.min(std.f32.abs(d.x), std.f32.abs(d.z)) < 1e-4 }
+    }
+    // Where three or more meet nothing moves, and with nothing else there is nothing to slide.
+    let c: Obj = edit_cube()
+    c.select_all(EDGES)
+    assert !flow_slide(mut c, 0.5)
+    assert !flow_slide(mut edit_cube(), 0.5)
+}
+test "loops beside each other slide the same way" {
+    for x in [Obj.cylinder(1.0, 2.0, 8), edit_cube()] {
+        let o: Obj = x.clone()
+        o.loop_cut(flow_upright(o), 0.5, 3)
+        // Each loop is found from another edge and could run the other way around.
+        assert flow_slide(mut o, 0.5)
+        let y: Vec<f32> = []
+        for v in o.v { y.push(v.p.y) }
+        y.sort_by { a, b => edit_order(a, b) }
+        let m: Vec<f32> = []
+        for x in y { if m.len() == 0 || x - m[m.len() - 1] > 1e-3 { m.push(x) } }
+        assert m.len() == 5
+        let up: bool = m[1] > 0.6
+        for i in 1..4u64 { assert shape_near(m[i], i.to_f32() * 0.5 + if up { 0.25 } else { -0.25 }) }
+    }
+    // Rings around a flat middle go in or out together.
+    let d: Obj = edit_grid(2)
+    d.f.truncate(1)
+    d.tidy()
+    for _ in 0..3u64 { d.f[0].sel = true; d.inset(0.12) }
+    d.select_none()
+    for k in [1.0f32, 2.0] { for e in Topo.make(d).e { let (p, q): (V3, V3) = (d.pos(e.a), d.pos(e.b)); if shape_near(flow_rim(p), 0.12 * k) && shape_near(flow_rim(q), 0.12 * k) { d.marks.push(edge_key(e.a, e.b)) } } }
+    assert d.marks.len() == 8
+    let was: Obj = d.clone()
+    assert flow_slide(mut d, 0.5)
+    let (into, out): (u64, u64) = (0, 0)
+    for i in 0..d.v.len() { let by: f32 = flow_rim(d.v[i].p) - flow_rim(was.v[i].p); if by > 0.01 { into += 1 }; if by < -0.01 { out += 1 } }
+    assert into == 8 && out == 0 || into == 0 && out == 8
+}
+priv fn flow_rim(p: V3) -> f32 { std.f32.min(std.f32.min(p.x, 1.0 - p.x), std.f32.min(-p.z, 1.0 + p.z)) }
+test "sliding keeps the mirror closed" {
+    let o: Obj = edit_grid(4)
+    o.mirror = 1
+    o.marks = o.edge_loop(edit_edge_at(o, v3(0.0, 0.0, -2.0), v3(1.0, 0.0, -2.0)))
+    for t in [0.7f32, -0.7] { let p: Obj = o.clone(); assert flow_slide(mut p, t); let n: u64 = 0; for v in p.v { if v.p.x == 0.0 { n += 1 } }; assert n == 5; assert shape_near(shape_area(p.mirrored()), 32.0) }
+    // The edge on the mirror stays there.
+    o.marks = []
+    for i in 0..4u32 { o.marks.push(edit_edge_at(o, v3(0.0, 0.0, -i.to_f32()), v3(0.0, 0.0, -i.to_f32() - 1.0))) }
+    for t in [0.7f32, -0.7] { let p: Obj = o.clone(); let _ = flow_slide(mut p, t); assert shape_near(shape_area(p.mirrored()), 32.0) }
+}
+test "odd selections slide and smooth without a fault" {
+    let s: u64 = 7
+    for o in flow_shapes() {
+        for _ in 0..12u64 {
+            let p: Obj = o.clone()
+            p.mirror = flow_rand(mut s, 5).to_u8()
+            p.smooth = 30.0
+            let t: Topo = Topo.make(p)
+            for e in t.e { let k: u64 = edge_key(e.a, e.b); if flow_rand(mut s, 3) == 0 { p.marks.push(k) }; if flow_rand(mut s, 9) == 0 { p.sharp.push(k) }; if flow_rand(mut s, 9) == 0 { p.soft.push(k) }; if flow_rand(mut s, 9) == 0 { p.cuts.push(k) } }
+            p.tidy()
+            let was: Obj = p.clone()
+            let _ = flow_slide(mut p, flow_rand(mut s, 300).to_f32() * 0.01 - 1.5)
+            assert_sound(p)
+            assert flow_same(was, p)
+            p.pick_rings()
+            assert_sound(p)
+            for f in mut p.f { f.sel = flow_rand(mut s, 2) == 0 }
+            let some: bool = edit_any_face(p)
+            let n: u64 = p.f.len()
+            p.smooth_over(flow_rand(mut s, 3).to_u32() + 1, flow_rand(mut s, 11).to_f32() * 0.1)
+            assert_sound(p)
+            assert p.f.len() > n || !some || p.mirror > 0
+            for m in [m4_move(v3(0.1, 0.2, 0.0)), m4_scale(v3(0.0, 2.0, 1.0), V3 {})] { p.move_soft(m, flow_rand(mut s, 20).to_f32() * 0.1); assert_sound(p) }
+            p.turn_soft(v3(0.0, 1.0, 0.0), 1.0, V3 {}, 0.4)
+            assert_sound(p)
+        }
+    }
+    let bad: Obj = edit_cube()
+    bad.v[0].p.x = 0.0 / 0.0
+    bad.marks = [edge_key(0, 1), edge_key(7, 900), 3]
+    bad.select_all(FACES)
+    bad.marks = [edge_key(0, 1), edge_key(7, 900), 3]
+    let _ = flow_slide(mut bad, 0.0 / 0.0)
+    bad.move_soft(m4_move(v3(1.0 / 0.0, 0.0, 0.0)), 1.0)
+    bad.turn_soft(v3(0.0, 1.0, 0.0), 0.0 / 0.0, V3 {}, 0.0 / 0.0)
+    bad.smooth_over(900, 0.0 / 0.0)
+    assert_sound(bad)
+}
+test "a ring is what a loop cut would split" {
+    let o: Obj = flow_cone()
+    let m: u64 = flow_upright(o)
+    o.marks = [m]
+    o.pick_rings()
+    assert o.marks.len() == 8
+    for k in o.marks { let (a, b): (u32, u32) = edge_ends(k); assert std.f32.abs(o.pos(a).y - o.pos(b).y) > 0.5 }
+    let n: u64 = o.marks.len()
+    o.pick_rings()
+    assert o.marks.len() == n
+}
+test "soft selection goes along less and less, in the same piece only" {
+    let o: Obj = edit_grid(8)
+    let far: Obj = edit_grid(8)
+    far.transform(m4_move(v3(0.0, 0.5, 0.0)), false)
+    o.join(far)
+    o.select_none()
+    let at: u64 = 0
+    for i in 0..o.v.len() { if o.v[i].p.dist(v3(4.0, 0.0, -4.0)) < 1e-3 { at = i } }
+    o.v[at].sel = true
+    let was: Obj = o.clone()
+    o.move_soft(m4_move(v3(0.0, 1.0, 0.0)), 3.0)
+    for i in 0..o.v.len() {
+        let (p, d): (V3, f32) = (was.v[i].p, was.v[i].p.dist(was.v[at].p))
+        let up: f32 = o.v[i].p.y - p.y
+        if p.y > 0.1 || d >= 3.0 { assert up == 0.0 } else { let t: f32 = 1.0 - d / 3.0; assert std.f32.abs(up - t * t * (3.0 - 2.0 * t)) < 1e-4 }
+    }
+    assert shape_near(o.v[at].p.y, 1.0)
+    // Without a reach it is an ordinary move.
+    let (a, b): (Obj, Obj) = (was.clone(), was.clone())
+    a.move_soft(m4_scale(v3(2.0, 2.0, 0.5), v3(1.0, 0.0, 0.0)), 0.0)
+    b.transform(m4_scale(v3(2.0, 2.0, 0.5), v3(1.0, 0.0, 0.0)), true)
+    for i in 0..a.v.len() { assert a.v[i].p == b.v[i].p }
+    // Turning by a smaller angle keeps the distance from the middle.
+    let c: Obj = was.clone()
+    for v in mut c.v { v.sel = v.p.y < 0.1 && v.p.dist(v3(4.0, 0.0, -4.0)) < 1.1 }
+    c.turn_soft(v3(0.0, 1.0, 0.0), 2.0, v3(4.0, 0.0, -4.0), 3.0)
+    for i in 0..c.v.len() { assert std.f32.abs(c.v[i].p.dist(v3(4.0, 0.0, -4.0)) - was.v[i].p.dist(v3(4.0, 0.0, -4.0))) < 1e-4 }
+}
+test "what goes along stays on the mirror" {
+    let o: Obj = edit_grid(4)
+    o.mirror = 1
+    for v in mut o.v { v.sel = v.p.dist(v3(1.0, 0.0, -2.0)) < 0.1 }
+    o.move_soft(m4_move(v3(0.5, 1.0, 0.0)), 2.5)
+    let n: u64 = 0
+    for v in o.v { if v.p.x == 0.0 { n += 1; if std.f32.abs(v.p.z + 2.0) < 0.1 { assert v.p.y > 0.3 } } }
+    assert n == 5
+}
+test "a smoothed box is round and closed" {
+    let o: Obj = edit_cube()
+    let faces: u64 = 6
+    for n in 1..=4u32 {
+        let p: Obj = o.clone()
+        p.select_all(FACES)
+        p.smooth_over(n, 1.0)
+        faces *= 4
+        assert_block(p)
+        assert p.f.len() == faces && edit_count(p) == faces && shape_euler(p) == 2
+        assert shape_volume(p) < 8.0 && shape_volume(p) > 2.5
+        let (lo, hi): (f32, f32) = (9.0, 0.0)
+        for v in p.v { let d: f32 = v.p.dist(v3(0.0, 1.0, 0.0)); lo = std.f32.min(lo, d); hi = std.f32.max(hi, d) }
+        if n > 2 { assert hi / lo < 1.1 }
+        // Nothing of it moves at 0.
+        let q: Obj = o.clone()
+        q.select_all(FACES)
+        q.smooth_over(n, 0.0)
+        assert shape_near(shape_volume(q), 8.0) && q.f.len() == faces
+    }
+}
+test "every ready-made shape can be smoothed" {
+    for o in [Obj.wedge(v3(1.0, 1.0, 1.0)), Obj.stairs(v3(1.0, 1.0, 1.0), 3), Obj.arch(v3(1.0, 1.0, 0.3), 8), Obj.cylinder(0.5, 1.0, 8), Obj.tube(0.5, 0.3, 1.0, 8), Obj.pyramid(v3(1.0, 1.0, 1.0)), Obj.cone(0.5, 1.0, 7), Obj.ring(0.5, 0.2, 6, 10), Obj.ball(0.5, 8, 6)] {
+        let e: i64 = shape_euler(o)
+        for n in 1..=3u32 { let p: Obj = o.clone(); p.select_all(FACES); p.smooth_over(n, 1.0); assert_block(p); assert shape_euler(p) == e; assert shape_volume(p) < shape_volume(o) * 1.02 }
+    }
+}
+test "sharp edges and borders stay while the rest gets round" {
+    // A box whose upper rim is sharp keeps it in its plane, as a rounder line.
+    let o: Obj = edit_cube()
+    o.f[edit_facing(o, v3(0.0, 1.0, 0.0))].sel = true
+    o.convert(1, 2)
+    o.sharp = o.marks.clone()
+    o.select_all(FACES)
+    o.smooth_over(2, 1.0)
+    assert_block(o)
+    assert o.sharp.len() == 16
+    for k in o.sharp { let (a, b): (u32, u32) = edge_ends(k); assert shape_near(o.pos(a).y, 2.0) && shape_near(o.pos(b).y, 2.0) }
+    // A flat sheet stays the same sheet.
+    let p: Obj = edit_grid(3)
+    p.select_all(FACES)
+    p.smooth_over(2, 1.0)
+    assert_sound(p)
+    assert shape_near(shape_area(p), 9.0) && p.f.len() == 144
+}
+test "smoothing some faces leaves the others in place, without gaps" {
+    let o: Obj = edit_cube()
+    edit_lay(mut o)
+    let up: V3 = v3(0.0, 1.0, 0.0)
+    o.f[edit_facing(o, up)].sel = true
+    o.f[edit_facing(o, v3(1.0, 0.0, 0.0))].sel = true
+    o.smooth_over(2, 1.0)
+    assert_block(o)
+    assert edit_count(o) == 32 && o.f.len() == 36
+    for f in o.f { assert f.mapped && f.island == 7; if !f.sel { for c in f.c { let p: V3 = o.pos(c.v); assert std.f32.max(std.f32.max(std.f32.abs(p.x), std.f32.abs(p.z)), std.f32.abs(p.y - 1.0)) > 0.999; assert c.uv.sub(v2(p.x + p.y * 0.5, p.z)).len() < 1e-3 } } }
+}
+test "a mirrored half is smoothed like the whole" {
+    let whole: Obj = edit_cube()
+    whole.knife(V3 {}, v3(1.0, 0.0, 0.0))
+    let o: Obj = whole.clone()
+    o.select_none()
+    for f in 0..o.f.len() { o.f[f].sel = o.middle(f).x < 0.0 }
+    o.erase(1)
+    o.mirror = 1
+    whole.select_all(FACES)
+    o.select_all(FACES)
+    whole.smooth_over(2, 1.0)
+    o.smooth_over(2, 1.0)
+    assert_sound(o)
+    assert o.mirror == 1 && o.f.len() * 2 == whole.f.len()
+    for v in o.v { assert v.p.x > -1e-5 }
+    let m: Obj = o.mirrored()
+    assert_block(m)
+    assert m.v.len() == whole.v.len() && shape_near(shape_volume(m), shape_volume(whole))
+    // A half with a lid on the mirror loses the lid, which would end up inside.
+    let h: Obj = Obj.box(v3(1.0, 1.0, 1.0))
+    h.transform(m4_move(v3(0.5, 0.0, 0.0)), false)
+    h.pivot = V3 {}
+    h.mirror = 1
+    h.select_all(FACES)
+    h.smooth_over(1, 1.0)
+    assert_block(h.mirrored())
+    assert h.f.len() == 20
+}
+test "smoothing stops before there are too many faces" {
+    let o: Obj = edit_grid(40)
+    o.select_all(FACES)
+    assert o.smooth_room() == 1
+    o.smooth_over(4, 1.0)
+    assert o.f.len() == 6400 && o.smooth_room() == 0
+    o.smooth_over(1, 1.0)
+    assert o.f.len() == 6400
+}

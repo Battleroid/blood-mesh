@@ -120,7 +120,7 @@ fn ask_side(n: V3) -> str {
     if n.dot(ask_way(best)) > 0.995 { ASK_SIDES[best].clone() } else { "about ${ASK_SIDES[best]}" }
 }
 /// The names that say what is meant.
-const ASK_PICK: [str; 6] = ["part", "faces", "edges", "points", "near", "within"]
+const ASK_PICK: [str; 7] = ["part", "faces", "edges", "points", "near", "within", "whole"]
 
 /// Which objects are meant: those named in "part", or all that can be seen and changed.
 pub fn App.ask_parts(a: App, v: std.json.Value) -> Vec<bool> fails { AskError } {
@@ -162,6 +162,8 @@ pub fn App.ask_pick(mut a: App, v: std.json.Value) fails { AskError } {
     let box: Vec<V3> = ask_points(v, "within", 3)?
     if box.len() != 0 && box.len() != 2 { fail AskError { why: "\"within\" has to be two corners of a box: [[x, y, z], [x, y, z]]." } }
     if kind == OBJECTS && near.len() + box.len() > 0 { fail AskError { why: "\"near\" and \"within\" need \"faces\", \"edges\" or \"points\" beside them." } }
+    let whole: Option<u64> = ask_choice(v, "whole", ["loop", "ring"])?
+    if whole is .Some(_) && kind != EDGES { fail AskError { why: "\"whole\" needs \"edges\" beside it." } }
     a.pick_none()
     a.kind = kind
     if kind == OBJECTS { for i in 0..on.len() { a.m.objs[i].sel = on[i] }; if !a.any_picked() { fail AskError { why: "There is nothing to work on." } }; return }
@@ -205,6 +207,7 @@ pub fn App.ask_pick(mut a: App, v: std.json.Value) fails { AskError } {
         for i in 0..on.len() { if on[i] { a.m.objs[i].select_all(POINTS) } }
     }
     a.ask_narrow(near, box)
+    if whole is .Some(k) { for i in 0..on.len() { if k == 1 { a.m.objs[i].pick_rings(); continue }; for m in a.m.objs[i].marks.clone() { if a.m.objs[i].marks.len() > 20000 { break }; for e in a.m.objs[i].edge_loop(m) { if !a.m.objs[i].marks.contains(e) { a.m.objs[i].marks.push(e) } } } } }
     if !a.any_picked() { fail AskError { why: "No $key fit that. Look at the part to see what it has." } }
 }
 /// The middle of each picked face, edge or point: object, number, place. Edges go by their place in `marks`.
