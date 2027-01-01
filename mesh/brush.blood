@@ -746,6 +746,16 @@ pub fn Surface.bucket(mut s: Surface, layer: u64, b: Brush, what: u8, m: Model, 
     }
     s.stroke_end()
 }
+/// Puts the brush's material on dots of the selected faces, all at full strength.
+pub fn Surface.spots(mut s: Surface, layer: u64, b: Brush, m: Model, dots: [u32]) -> Patch {
+    let c: Brush = b
+    c.tip = 0
+    c.only = true
+    s.stroke_begin(layer, c, m)
+    if !brush_fits(s) { return s.stroke_end() }
+    for d in dots { let i: u64 = d.to_u64(); if i < s.chart.face.len() && s.chart.face[i] != 0 && !s.stroke.bar[s.chart.face[i].to_u64() - 1] { brush_wet(mut s, i, 255, b.stuff.color) } }
+    s.stroke_end()
+}
 /// Changes a whole mask. `what`: 0 takes it away, so the layer shows everywhere, 1 hides everything, 2 shows everything, 3 turns it over.
 pub fn Surface.mask_all(mut s: Surface, layer: u64, what: u8) -> Patch {
     if s.stroke.on { let _ = s.stroke_end() }

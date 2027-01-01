@@ -25,11 +25,11 @@ namespace blood_mesh
 fn give(from: [f32], mut to: [f32]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
 fn give_words(from: [u32], mut to: [u32]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
 fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), to.len()); for i in 0..n { to[i] = from[i] } }
-/// 0 the interface, 1 corners of the shape, 2 lines, 3 what the views' shaders are told, 4 the surroundings.
+/// 0 the interface, 1 corners of the shape, 2 lines, 3 what the views' shaders are told, 4 the surroundings, 5 and 6 the same as 3 and 4 for Claude's picture.
 @export("bm_floats") pub fn bm_floats(h: u64, what: u32, mut o: [f32]) {
     let a: App = std.hot.box_take<App>(h)
     match what {
-        0 => give(a.u.out, mut o), 1 => { give(a.out.vert, mut o); a.out.vert = [] }, 2 => give(a.out.line, mut o), 3 => give(a.out.shot, mut o), 4 => { give(a.out.sky, mut o); a.out.sky = [] }
+        0 => give(a.u.out, mut o), 1 => { give(a.out.vert, mut o); a.out.vert = [] }, 2 => give(a.out.line, mut o), 3 => give(a.out.shot, mut o), 4 => { give(a.out.sky, mut o); a.out.sky = [] }, 5 => give(a.shown.shot, mut o), 6 => { give(a.shown.sky, mut o); a.shown.sky = [] }
         _ => {}
     }
     std.hot.box_put<App>(h, move a)
@@ -75,6 +75,9 @@ fn give_bytes(from: [u8], mut to: [u8]) { let n: u64 = std.num.min(from.len(), t
     a.file(about, std.text.from_utf8_lossy(name), bytes)
     std.hot.box_put<App>(h, move a)
 }
+/// Does what Claude asks for, see `App.ask`, and says how long the answer is.
+@export("bm_ask") pub fn bm_ask(h: u64, text: [u8], bytes: [u8]) -> u32 { let a: App = std.hot.box_take<App>(h); a.answer = a.ask(text, bytes); let n: u32 = a.answer.len().to_u32(); std.hot.box_put<App>(h, move a); n }
+@export("bm_ask_take") pub fn bm_ask_take(h: u64, mut o: [u8]) { let a: App = std.hot.box_take<App>(h); give_bytes(std.bytes.of_str(a.answer), mut o); a.answer = ""; std.hot.box_put<App>(h, move a) }
 /// The first errand: kind, what about, length of its name and of its bytes.
 @export("bm_errand") pub fn bm_errand(h: u64, mut o: [u32]) {
     let a: App = std.hot.box_take<App>(h)

@@ -402,7 +402,7 @@ pub fn App.build_shape(mut a: App) {
     a.out.idx = []
     a.out.range = []
     a.out.parts = []
-    let plain: bool = a.mode != MODEL
+    let plain: bool = a.mode != MODEL || a.bare
     for i in 0..a.m.objs.len() {
         let o: Obj = if a.m.objs[i].mirror > 0 { a.m.objs[i].mirrored() } else { a.m.objs[i].clone() }
         if o.hidden { continue }

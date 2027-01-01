@@ -3,7 +3,7 @@ import { Renderer } from './gpu.js';
 import { UiPass, SHAPE } from './ui.js';
 
 const INFO = ['count', 'letters_w', 'letters_h', 'letters_lo', 'letters_hi', 'cursor', 'vert', 'idx', 'range', 'parts', 'line', 'shot', 'shots', 'sky', 'sky_w', 'side', 'x0', 'y0', 'x1', 'y1', 'errands', 'uploads', 'copy', 'saved'];
-const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9, SHELF = 10, KEPT = 14, CHECK = 15, KTX = 16;
+const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9, SHELF = 10, KEPT = 14, CHECK = 15, KTX = 16, OWN = 4;
 
 /** Where KTX2 pictures start in a GLB, and how long they are. */
 function ktx(b) {
@@ -45,7 +45,7 @@ export class Desk {
   /** Calls `name` with whole arrays of bytes at the end. */
   pass(name, arrays, ...first) {
     const p = arrays.map((a) => { const at = this.x.blood_alloc(a.length || 1, 16) >>> 0; new Uint8Array(this.x.memory.buffer, at, a.length).set(a); return [at, a.length]; });
-    this.x[name](this.h, ...first, ...p.flat()); for (const [at, n] of p) this.x.blood_free(at, n || 1);
+    const r = this.x[name](this.h, ...first, ...p.flat()); for (const [at, n] of p) this.x.blood_free(at, n || 1); return r;
   }
   /** `n` things of `Kind` that `name` leaves behind. They are only good until the next call. */
   take(Kind, name, n, ...first) { const p = this.hold(n * Kind.BYTES_PER_ELEMENT || 4); this.x[name](this.h, ...first, p, n); return new Kind(this.x.memory.buffer, p, n); }
@@ -59,19 +59,19 @@ export class Desk {
     return { x, put, room: (n) => x.blood_alloc(n || 1, 16) >>> 0, bytes: (at, n) => new Uint8Array(x.memory.buffer, at, n).slice() };
   }
   /** Hands over a file like `file`. KTX2 pictures in it are turned into dots first. */
-  async open(about, name, bytes) {
+  async open(about, name, bytes) { await this.unpack(bytes); this.file(about, name, bytes); }
+  async unpack(bytes) {
     for (const [at, n] of ktx(bytes)) {
       try {
         const { x, put, room, bytes: take } = await this.formats(), from = put(bytes.subarray(at, at + n)), size = room(12), most = 2048n * 2048n; x.fm_ktx_size(from, n, most, size, 3);
         const [w, h, m] = new Uint32Array(x.memory.buffer, size, 3); if (!m) continue; const to = room(m); if (x.fm_ktx(from, n, most, to, m)) this.file(KTX, `${w} ${h} ${at}`, take(to, m));
       } catch (e) { console.warn('a KTX2 picture was left out', e); }
     }
-    this.file(about, name, bytes);
   }
   /** Looks for errors in a GLB and says what it found. */
-  async check(bytes) {
-    let codes = new Uint8Array(); try { const { x, put, room, bytes: take } = await this.formats(), from = put(bytes), to = room(4096); codes = take(to, Math.min(x.fm_errors(from, bytes.length, to, 4096), 4096)); } catch (e) { console.warn('not checked', e); }
-    this.file(CHECK, 'errors', codes);
+  async check(bytes) { this.file(CHECK, 'errors', await this.errors(bytes)); }
+  async errors(bytes) {
+    try { const { x, put, room, bytes: take } = await this.formats(), from = put(bytes), to = room(4096); return take(to, Math.min(x.fm_errors(from, bytes.length, to, 4096), 4096)); } catch (e) { console.warn('not checked', e); return new Uint8Array(); }
   }
   /** One frame of `w` by `h` interface pixels, drawn into `target`, or not at all without one. True if another should follow. */
   frame(w, h, dpr, now, target) {
@@ -91,6 +91,40 @@ export class Desk {
       return more === 1;
     }, true);
   }
+  // ---------- Claude ----------
+
+  /** Does what Claude asks for, see `App.ask`. `bytes`: a file that belongs to it. Gives what was said, the files that were made, and a picture as dots. */
+  async ask(want, bytes = new Uint8Array()) {
+    if (want.do === 'import') await this.unpack(bytes);
+    const files = [], said = this.safe(() => {
+      const n = this.pass('bm_ask', [this.words(JSON.stringify(want)), bytes]), text = new TextDecoder().decode(this.take(Uint8Array, 'bm_ask_take', n)), errand = this.errand; this.look();
+      // What would be downloaded goes to Claude.
+      this.errand = (kind, about, name, b) => { if (kind === 1 || kind === 4) files.push({ name, bytes: b }); else errand(kind, about, name, b); };
+      try { for (let k = this.info.errands; k > 0; k--) this.run(); } finally { this.errand = errand; } return text;
+    }, '-The program stopped and went back to how it was a moment ago. Look at what is there.');
+    const r = { how: said[0], text: said.slice(1), files }; if (want.do === 'export' && files[0]?.name.endsWith('.glb')) r.text += (await this.ask({ do: 'faults' }, await this.errors(files[0].bytes))).text;
+    const [head] = r.text.split('\n', 1); if (head[0] !== '@') return r;
+    const [what, ...n] = head.slice(1).split(' '); r.text = r.text.slice(head.length + 1);
+    if (what === 'changes') r.changes = +n[0]; else r.picture = await (what === 'map' ? this.flat(...n.map(Number)) : this.shot(...n.map(Number)));
+    return r;
+  }
+  /** Draws the picture that the program got ready for Claude, apart from the page's own views. */
+  shot(w, h, sky, wide) {
+    const g = this.gpu; this.look(); this.shape(); this.maps(); if (sky) g.env(this.take(Float32Array, 'bm_floats', sky, 6), wide);
+    const uniforms = this.take(Float32Array, 'bm_floats', 160, 5).slice(), e = this.device.createCommandEncoder(); g.view(OWN, w, h); g.draw(e, [{ index: OWN, uniforms, lines: [] }]); this.device.queue.submit([e.finish()]); return this.dots(OWN);
+  }
+  /** Part of a map as it is stored. Maps that are one number a dot come out gray. */
+  flat(which, x0, y0, x1, y1) {
+    const [from, c] = [[0], [0], [1], [2, 1], [2, 2], [3, 3], [5, 0], [2, 0], [4]][which], w = x1 - x0, h = y1 - y0, px = this.take(Uint8Array, 'bm_map', w * h * 4, from, x0, y0, x1, y1).slice();
+    if (c !== undefined) for (let i = 0; i < px.length; i += 4) px[i] = px[i + 1] = px[i + 2] = px[i + c]; for (let i = 3; i < px.length; i += 4) px[i] = 255; return { w, h, px };
+  }
+  /** The dots of a view that was drawn. */
+  async dots(i) {
+    const v = this.gpu.views[i], { w, h } = v, row = Math.ceil(w * 4 / 256) * 256, buf = this.device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), e = this.device.createCommandEncoder();
+    e.copyTextureToBuffer({ texture: v.tex }, { buffer: buf, bytesPerRow: row }, [w, h]); this.device.queue.submit([e.finish()]); await buf.mapAsync(GPUMapMode.READ);
+    const src = new Uint8Array(buf.getMappedRange()), px = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) px.set(src.subarray(y * row, y * row + w * 4), y * w * 4); buf.destroy(); return { w, h, px };
+  }
+
   look() { const v = this.take(Uint32Array, 'bm_info', INFO.length); INFO.forEach((k, n) => { this.info[k] = v[n]; }); }
   shape() {
     const i = this.info; if (!i.parts) return; const v = this.take(Float32Array, 'bm_floats', i.vert, 1).slice(), x = this.take(Uint32Array, 'bm_words', i.idx, 0).slice(), r = this.take(Uint32Array, 'bm_words', i.range, 1).slice(), p = this.take(Uint32Array, 'bm_words', i.parts, 2);

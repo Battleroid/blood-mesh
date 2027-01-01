@@ -1,0 +1,455 @@
+namespace blood_mesh
+// What Claude can do to the texture: materials, photos, wear, paint, and the numbers of every layer.
+
+priv const ASK_TEXTURE: [str; 12] = ["material", "wear", "picture", "pixelize", "paint", "set", "remove", "order", "size", "layout", "finish", "mask"]
+// What can be said about a layer, by what it belongs to.
+priv const KEYS_ALL: [str; 6] = ["name", "opacity", "blend", "on", "above", "below"]
+priv const KEYS_STUFF: [str; 7] = ["color", "roughness", "metal", "shine", "glow", "height", "see_through"]
+priv const KEYS_FILL: [str; 8] = ["second", "pattern", "repeat", "balance", "hard_edge", "relief", "seed", "use"]
+priv const KEYS_AUTO: [str; 7] = ["where", "amount", "soft", "broken", "grain", "where_pattern", "turned_over"]
+priv const KEYS_PLACE: [str; 6] = ["place", "size", "shift", "turn", "flip", "tile"]
+priv const KEYS_PHOTO: [str; 4] = ["photo_height", "photo_roughness", "photo_glow", "even_light"]
+priv const KEYS_TUNE: [str; 19] = ["dots", "palette", "colors", "dither", "dither_amount", "strength", "exposure", "brightness", "contrast", "saturation", "hue", "tint", "tint_amount", "sharpen", "blur", "seamless", "lut", "lut_amount", "corners"]
+priv const KEYS_MARK: [str; 9] = ["rect", "ellipse", "line", "dots", "text", "at", "fill", "width", "erase"]
+
+fn ask_ready() -> Vec<str> { let r: Vec<str> = []; for i in 0..stuff_count() { r.push(stuff_at(i).name.clone()) }; r }
+fn ask_wear() -> Vec<str> { let r: Vec<str> = []; for i in 0..wear_count() { r.push(wear_at(i).name.clone()) }; r }
+fn ask_dithers() -> Vec<str> { let r: Vec<str> = []; for q in DITHERS { r.push(q.1.clone()) }; r }
+fn ask_looks() -> Vec<str> { let r: Vec<str> = []; for i in 0..look_count() { r.push(look_name(i)) }; r }
+priv fn ask_keys(sets: [[str]]) -> Vec<str> { let r: Vec<str> = ["do"]; for s in sets { for k in s { r.push(k.clone()) } }; r }
+
+// ---------- Numbers ----------
+
+priv fn ask_byte(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+priv fn ask_part_of(b: u8) -> str { ask_show(std.f32.round(b.to_f32() / 2.55) / 100.0) }
+/// Color, roughness and so on. What is named is switched on.
+priv fn ask_stuff(v: std.json.Value, mut s: Stuff) fails { AskError } {
+    let bit: [u32; 7] = [1, 2, 4, 8, 64, 16, 256]
+    for i in 0..7u64 { if v.get_view(KEYS_STUFF[i]) is .Some(x) { if x.as_bool() == .Some(false) { s.on &= 511 - bit[i] } else if !x.is_null() { s.on |= bit[i] } } }
+    if s.on & 1 != 0 && ask_word(v, "color").is_some() { s.color = ask_color(v, "color")? ?? s.color }
+    if ask_say(v, "roughness") { s.rough = ask_byte(ask_num(v, "roughness", 0.0, 1.0)? ?? 0.7) }
+    if ask_say(v, "metal") { s.metal = ask_byte(ask_num(v, "metal", 0.0, 1.0)? ?? 0.0) }
+    if ask_say(v, "shine") { s.spec = ask_byte(ask_num(v, "shine", 0.0, 1.0)? ?? 1.0) }
+    if ask_say(v, "glow") { s.glow = ask_color(v, "glow")? ?? s.glow }
+    if ask_say(v, "height") { s.bump = std.f32.clamp(128.0 + (ask_num(v, "height", -1.0, 1.0)? ?? 0.0) * 127.0, 1.0, 255.0).to_u8() }
+    if ask_say(v, "see_through") { s.clear = 255 - ask_byte(ask_num(v, "see_through", 0.0, 1.0)? ?? 0.0) }
+}
+/// Said, and not just switched off.
+priv fn ask_say(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { !x.is_null() && x.as_bool() != .Some(false) } else { false } }
+/// Everything that is said about a layer. `wear`: "use" names a layer of wear and not a material.
+priv fn App.ask_settings(mut a: App, v: std.json.Value, mut l: Layer, wear: bool = false) fails { AskError } {
+    if ask_word(v, "name") is .Some(s) && s.trim().len() > 0 && s.trim() != l.name { l.name = a.layer_name(s.trim()) }
+    l.opacity = ask_num(v, "opacity", 0.0, 1.0)? ?? l.opacity
+    if ask_choice(v, "blend", blend_names())? is .Some(i) { l.blend = i.to_u8() }
+    l.on = ask_yes(v, "on", l.on)
+    // Where it shows by itself.
+    if ask_choice(v, "where", auto_names())? is .Some(i) { l.auto.kind = i.to_u8() }
+    l.auto.amount = ask_num(v, "amount", 0.0, 1.0)? ?? l.auto.amount
+    l.auto.soft = ask_num(v, "soft", 0.0, 1.0)? ?? l.auto.soft
+    l.auto.rough = ask_num(v, "broken", 0.0, 1.0)? ?? l.auto.rough
+    l.auto.scale = ask_num(v, "grain", 0.005, 8.0)? ?? l.auto.scale
+    if ask_choice(v, "where_pattern", pattern_names())? is .Some(i) { l.auto.pattern = i.to_u8() }
+    l.auto.flip = ask_yes(v, "turned_over", l.auto.flip)
+    if l.kind == FILL {
+        if !wear { if ask_choice(v, "use", ask_ready())? is .Some(i) { let q: Layer = stuff_at(i).layer(); l.a = q.a; l.b = q.b; l.pattern = q.pattern; l.scale = q.scale; l.relief = q.relief; l.balance = q.balance; l.crisp = q.crisp } }
+        let was: [u8; 3] = l.a.color
+        ask_stuff(v, mut l.a)?
+        // The second material keeps its distance from the first.
+        if ask_word(v, "color").is_some() && l.pattern > 0 { for c in 0..3u64 { l.b.color[c] = std.num.clamp(l.b.color[c].to_i32() + l.a.color[c].to_i32() - was[c].to_i32(), 0, 255).to_u8() } }
+        if ask_has(v, "second") { let .Some(w) = v.get_view("second") else { return }; ask_known(w, KEYS_STUFF)?; l.b.on |= l.a.on; ask_stuff(w, mut l.b)? }
+        if ask_choice(v, "pattern", pattern_names())? is .Some(i) { l.pattern = i.to_u8() }
+        l.scale = ask_num(v, "repeat", 0.005, 64.0)? ?? l.scale
+        l.balance = ask_num(v, "balance", -1.0, 1.0)? ?? l.balance
+        l.crisp = ask_num(v, "hard_edge", 0.0, 1.0)? ?? l.crisp
+        l.relief = ask_num(v, "relief", -4.0, 4.0)? ?? l.relief
+        l.seed = (ask_num(v, "seed", 0.0, 100000.0)? ?? l.seed.to_f32()).to_u32()
+    }
+    if l.kind == PICTURE {
+        ask_stuff(v, mut l.a)?
+        l.a.on |= 1
+        l.place.size = ask_num(v, "size", 0.005, 1000.0)? ?? l.place.size
+        l.place.at = ask_v2(v, "shift")? ?? l.place.at
+        if ask_num(v, "turn", -360.0, 360.0)? is .Some(t) { l.place.turn = t * std.f32.PI / 180.0 }
+        l.place.flip = ask_yes(v, "flip", l.place.flip)
+        l.place.tile = ask_yes(v, "tile", l.place.tile)
+        l.bumpy = ask_num(v, "photo_height", -1.0, 1.0)? ?? l.bumpy
+        l.roughly = ask_num(v, "photo_roughness", 0.0, 1.0)? ?? l.roughly
+        l.shine = ask_num(v, "photo_glow", 0.0, 1.0)? ?? l.shine
+        l.even = ask_num(v, "even_light", 0.0, 1.0)? ?? l.even
+    }
+    if l.kind == PICTURE || l.kind == PIXELIZE { a.ask_tune(v, mut l.tune, l.kind == PIXELIZE)? }
+}
+/// The pixelizer. A palette can be a name or a list of colors, which becomes one of the project's own.
+priv fn App.ask_tune(mut a: App, v: std.json.Value, mut t: Tune, live: bool) fails { AskError } {
+    if ask_num(v, "dots", 0.0, 2048.0)? is .Some(n) { t.size = n.to_u32(); if live { let k: u32 = 1; while k * 2 <= t.size && k < 16 { k *= 2 }; t.size = k } }
+    if ask_num(v, "colors", 0.0, 256.0)? is .Some(n) { t.colors = n.to_u32(); t.palette = 0 }
+    if v.get_view("palette") is .Some(x) && !x.is_null() {
+        if x.as_str() is .Some(s) {
+            let found: u32 = 0
+            for i in 0..a.s.own.len() { if ask_low(a.s.own[i].name) == ask_low(s) { found = PAL_OWN + i.to_u32() } }
+            if found == 0 { for i in 0..palette_count() { if ask_low(palette_name(i)) == ask_low(s) { found = i.to_u32() + 1; break } } }
+            if found == 0 && ask_low(s) != "none" { fail AskError { why: "There is no palette \"$s\". Ask for \"names\" to see them, or give a list of colors." } }
+            t.palette = found
+        } else {
+            let c: Vec<[u8; 3]> = []
+            for i in 0..std.num.min(x.len(), 256) { if x.at_view(i) is .Some(q) { let .Some(h) = ask_hex(q.as_str() ?? "") else { fail AskError { why: "\"palette\" has to be a name or a list of colors such as \"#c0a060\"." } }; c.push(h) } }
+            if c.len() < 2 { fail AskError { why: "\"palette\" needs two colors or more." } }
+            a.s.own.push(Palette { name: a.palette_free("Claude's colors"), c })
+            t.palette = PAL_OWN + (a.s.own.len() - 1).to_u32()
+        }
+    }
+    if ask_choice(v, "dither", ask_dithers())? is .Some(i) { t.dither = DITHERS[i].0 }
+    t.spread = ask_num(v, "dither_amount", 0.0, 1.0)? ?? t.spread
+    t.strength = ask_num(v, "strength", 0.0, 1.0)? ?? t.strength
+    t.exposure = ask_num(v, "exposure", -1.0, 1.0)? ?? t.exposure
+    t.bright = ask_num(v, "brightness", -1.0, 1.0)? ?? t.bright
+    t.contrast = ask_num(v, "contrast", -1.0, 1.0)? ?? t.contrast
+    t.saturation = ask_num(v, "saturation", -1.0, 1.0)? ?? t.saturation
+    if ask_num(v, "hue", -180.0, 180.0)? is .Some(h) { t.hue = h / 360.0 }
+    if ask_color(v, "tint")? is .Some(c) { t.tint = c; if t.tinted == 0.0 { t.tinted = 0.3 } }
+    t.tinted = ask_num(v, "tint_amount", -1.0, 1.0)? ?? t.tinted
+    t.sharp = ask_num(v, "sharpen", 0.0, 1.0)? ?? t.sharp
+    t.blur = ask_num(v, "blur", 0.0, 1.0)? ?? t.blur
+    t.seamless = ask_yes(v, "seamless", t.seamless)
+    if ask_has(v, "lut") { if ask_low(ask_word(v, "lut") ?? "") == "none" { t.lut = 0 } else if ask_choice(v, "lut", ask_looks())? is .Some(i) { t.lut = i.to_u32() + 1 } }
+    t.lut_mix = ask_num(v, "lut_amount", 0.0, 1.0)? ?? t.lut_mix
+}
+
+// ---------- Layers in words ----------
+
+priv fn ask_stuff_words(s: Stuff) -> str {
+    let t: str = ""
+    if s.on & 1 != 0 { t.push(" color ${ask_show_color(s.color)}") }
+    if s.on & 2 != 0 { t.push(" roughness ${ask_part_of(s.rough)}") }
+    if s.on & 4 != 0 { t.push(" metal ${ask_part_of(s.metal)}") }
+    if s.on & 8 != 0 && s.spec != 255 { t.push(" shine ${ask_part_of(s.spec)}") }
+    if s.on & 64 != 0 && s.glow != [0, 0, 0] { t.push(" glow ${ask_show_color(s.glow)}") }
+    if s.on & 16 != 0 { t.push(" height ${ask_show(std.f32.round((s.bump.to_f32() - 128.0) / 1.27) / 100.0)}") }
+    if s.on & 256 != 0 && s.clear != 255 { t.push(" see_through ${ask_part_of(255 - s.clear)}") }
+    t
+}
+/// The stack, the top one first.
+pub fn App.ask_layers(a: App) -> str {
+    let n: u64 = a.s.layers.len()
+    if n == 0 { return "No layers on the texture yet.\n" }
+    let s: str = "Layers, the top one first:\n"
+    for j in 0..n {
+        let i: u64 = n - 1 - j
+        let l: view Layer = a.s.layers[i]
+        s.push("- ${l.name}: ${ask_low(layer_kinds()[std.num.min(l.kind.to_u64(), 3)])}")
+        if l.kind == FILL { s.push(ask_stuff_words(l.a)); if l.pattern > 0 { s.push(", pattern ${pattern_names()[std.num.min(l.pattern.to_u64(), pattern_names().len() - 1)]} repeat ${ask_show(l.scale)} m, second${ask_stuff_words(l.b)}") } }
+        if l.kind == PICTURE { s.push(" placed ${place_names()[std.num.min(l.place.mode.to_u64(), 4)]}, size ${ask_show(l.place.size)}, shift ${ask_show(l.place.at.x)} ${ask_show(l.place.at.y)}") }
+        if l.kind == PICTURE || l.kind == PIXELIZE { if l.tune.size > 0 { s.push(", dots ${l.tune.size}") }; if l.tune.palette > 0 { s.push(", palette ${palette_of(l.tune.palette, a.s.own).name}") } else if l.tune.colors > 0 { s.push(", ${l.tune.colors} colors") } }
+        if l.kind == PAINT { let m: str = ""; let all: [str; 9] = ["color", "roughness", "metal", "shine", "height", "normal", "glow", "shade", "see-through"]; for k in 0..std.num.min(l.planes.len(), 9) { if l.planes[k].px.len() > 0 { m.push(" "); m.push(all[k]) } }; s.push(m) }
+        if l.auto.kind > 0 { s.push(", where: ${auto_names()[std.num.min(l.auto.kind.to_u64(), 8)]} amount ${ask_show(l.auto.amount)}") }
+        if l.opacity < 1.0 { s.push(", opacity ${ask_show(l.opacity)}") }
+        if l.blend > 0 { s.push(", ${blend_names()[std.num.min(l.blend.to_u64(), 9)]}") }
+        if !l.on { s.push(", off") }
+        if l.mask.px.len() > 0 { let on: Vec<bool> = a.mask_on(i); let t: str = ""; for o in 0..on.len() { if on[o] { if t.len() > 0 { t.push(", ") }; t.push(a.m.objs[o].name) } }; s.push(", on ${if t.len() > 0 { t } else { "nothing" }}") }
+        s.push("\n")
+    }
+    s
+}
+/// Everything that can be named.
+pub fn App.ask_lists(a: App) -> str {
+    let p: Vec<str> = []
+    for i in 0..palette_count() { p.push(palette_name(i)) }
+    for q in a.s.own { p.push(q.name.clone()) }
+    "Materials: ${ask_names(ask_ready())}\nWear: ${ask_names(ask_wear())}\nPatterns: ${ask_names(pattern_names())}\nPalettes: ${ask_names(p)}\nLUTs: ${ask_names(ask_looks())}\nDither: ${ask_names(ask_dithers())}\nBlend: ${ask_names(blend_names())}\nWhere: ${ask_names(auto_names())}\nLight: ${ask_names(ask_lights())}"
+}
+
+// ---------- Steps ----------
+
+priv fn App.ask_layer(a: App, v: std.json.Value, key: str) -> u64 fails { AskError } {
+    let s: str = ask_word(v, key) ?? ""
+    let all: Vec<str> = []
+    for l in a.s.layers { all.push(l.name.clone()) }
+    let .Some(i) = ask_find(all, s) else { fail AskError { why: if all.len() == 0 { "There are no layers yet." } else { "\"$key\" has to be one of the layers: ${ask_names(all)}." } } }
+    i
+}
+/// Where a new layer goes: where it was said, or on top, but under what pixelizes everything.
+priv fn App.ask_place(a: App, v: std.json.Value) -> u64 fails { AskError } {
+    if ask_has(v, "above") { return a.ask_layer(v, "above")? + 1 }
+    if ask_has(v, "below") { return a.ask_layer(v, "below")? }
+    let n: u64 = a.s.layers.len()
+    while n > 0 && a.s.layers[n - 1].kind == PIXELIZE { n -= 1 }
+    n
+}
+/// Picks the faces that are meant, whole parts as all of their faces. False if none were named.
+priv fn App.ask_cover(mut a: App, v: std.json.Value) -> bool fails { AskError } {
+    if !ask_has(v, "part") && !ask_has(v, "faces") { a.pick_none(); a.kind = FACES; return false }
+    a.ask_pick(v)?
+    if a.kind == OBJECTS { for o in mut a.m.objs { if o.sel { o.select_all(FACES) }; o.sel = false }; a.kind = FACES }
+    if a.kind != FACES { fail AskError { why: "Textures go on parts and faces." } }
+    true
+}
+pub fn App.ask_texture(mut a: App, v: std.json.Value, bytes: [u8]) -> str fails { AskError } {
+    ask_known(v, ["do", "steps"])?
+    let .Some(all) = v.get_view("steps") else { fail AskError { why: "\"steps\" has to be a list of steps." } }
+    if !all.is_array() || all.len() == 0 { fail AskError { why: "\"steps\" has to be a list of steps." } }
+    a.mode = MODEL
+    a.settle()
+    for i in 0..all.len() {
+        let .Some(s) = all.at_view(i) else { continue }
+        // Palettes that came with a step that failed don't stay.
+        let was: u64 = a.s.own.len()
+        try { a.ask_coat(s, bytes)? } catch { AskError { why } => { a.s.own.truncate(was); fail AskError { why: if i == 0 && all.len() == 1 { why } else { "Step ${i + 1}: $why${if i > 0 { " The $i before it are done." } else { "" }}" } } } }
+    }
+    a.ask_layers()
+}
+priv fn App.ask_coat(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskError } {
+    let .Some(k) = ask_choice(v, "do", ASK_TEXTURE)? else { fail AskError { why: "Each step needs \"do\", one of: ${ask_names(ASK_TEXTURE)}." } }
+    match ASK_TEXTURE[k].clone() {
+        "material" => {
+            ask_known(v, ask_keys([ASK_PICK, KEYS_ALL, KEYS_STUFF, KEYS_FILL, KEYS_AUTO]))?
+            let some: bool = a.ask_cover(v)?
+            let l: Layer = Layer { kind: FILL, a: Stuff { on: 1 | 2 | 4, rough: 180 }, b: Stuff { on: 1 | 2 | 4, rough: 180 } }
+            let was: Head = a.s.head()
+            a.ask_settings(v, mut l)?
+            if l.name.len() == 0 { l.name = a.layer_name(ask_word(v, "use") ?? "Material") }
+            a.ask_lay(l, v, was, "Material", some)?
+        }
+        "wear" => {
+            ask_known(v, ask_keys([ASK_PICK, KEYS_ALL, KEYS_STUFF, KEYS_FILL, KEYS_AUTO]))?
+            let .Some(i) = ask_choice(v, "use", ask_wear())? else { fail AskError { why: "\"wear\" needs \"use\": ${ask_names(ask_wear())}." } }
+            let some: bool = a.ask_cover(v)?
+            let l: Layer = wear_at(i)
+            l.name = a.layer_name(l.name)
+            let was: Head = a.s.head()
+            a.ask_settings(v, mut l, true)?
+            a.ask_lay(l, v, was, "Wear", some)?
+        }
+        "pixelize" => {
+            ask_known(v, ask_keys([KEYS_ALL, KEYS_TUNE]))?
+            a.pick_none()
+            let l: Layer = Layer { name: a.layer_name("Pixelize"), kind: PIXELIZE, tune: Tune { colors: 32, dither: 2 } }
+            let was: Head = a.s.head()
+            a.ask_settings(v, mut l)?
+            a.ask_lay(l, v, was, "Pixelize", false)?
+        }
+        "picture" => { ask_known(v, ask_keys([ASK_PICK, KEYS_ALL, KEYS_STUFF, KEYS_AUTO, KEYS_PLACE, KEYS_PHOTO, KEYS_TUNE, ["file", "bytes"]]))?; a.ask_photo(v, bytes)? }
+        "paint" => { ask_known(v, ask_keys([ASK_PICK, ["layer", "marks", "above", "below"]]))?; a.ask_marks(v)? }
+        "set" => {
+            ask_known(v, ask_keys([["layer", "name", "opacity", "blend", "on"], KEYS_STUFF, KEYS_FILL, KEYS_AUTO, KEYS_PLACE, KEYS_PHOTO, KEYS_TUNE]))?
+            let i: u64 = a.ask_layer(v, "layer")?
+            let was: Head = a.s.head()
+            let l: Layer = a.s.layers[i].settings()
+            a.ask_settings(v, mut l)?
+            if ask_choice(v, "place", ["box", "straight", "texture", "faces"])? is .Some(m) { l.place.mode = m.to_u8() }
+            put_settings(mut a.s.layers[i], move l)
+            a.did_layers("Layer", was)
+        }
+        "mask" => {
+            // Where a layer shows: on these faces, or everywhere.
+            ask_known(v, ask_keys([ASK_PICK, ["layer", "add"]]))?
+            let i: u64 = a.ask_layer(v, "layer")?
+            let some: bool = a.ask_cover(v)?
+            let st: Step = Step { name: "Mask" }
+            if !some || !ask_yes(v, "add", false) || a.s.layers[i].mask.px.len() == 0 { let p: Patch = a.s.mask_all(i, if some { 1 } else { 0 }); if !p.none() { st.patch.push(p) } }
+            if some { let q: Patch = a.mask_faces(i); if !q.none() { st.patch.push(q) } }
+            if st.patch.len() > 0 { a.did(st); a.s.touch_all(); a.new_layers = true }
+        }
+        "remove" => { ask_known(v, ["do", "layer"])?; let i: u64 = a.ask_layer(v, "layer")?; let was: Head = a.s.head(); a.s.remove(i, mut was); a.did_layers("Delete layer", was) }
+        "order" => {
+            ask_known(v, ["do", "layer", "above", "below"])?
+            let i: u64 = a.ask_layer(v, "layer")?
+            let to: u64 = a.ask_place(v)?
+            let was: Head = a.s.head()
+            let l: Layer = a.s.layers.remove(i) catch { _ => return }
+            a.s.layers.insert(std.num.min(if to > i { to - 1 } else { to }, a.s.layers.len()), l) catch { _ => () }
+            a.did_layers("Order", was)
+        }
+        "size" => {
+            ask_known(v, ["do", "side"])?
+            let n: u32 = (ask_num(v, "side", 1.0, 100000.0)? ?? 0.0).to_u32()
+            if n < 32 || n > 2048 || n & (n - 1) != 0 { fail AskError { why: "\"side\" has to be 32, 64, 128, 256, 512, 1024 or 2048." } }
+            a.resize(n)
+        }
+        "layout" => { ask_known(v, ["do"])?; a.repack(true) }
+        _ => a.ask_finish(v)?
+    }
+}
+/// Puts a layer in its place, on the picked faces only if `some`.
+priv fn App.ask_lay(mut a: App, move l: Layer, v: std.json.Value, move was: Head, name: str, some: bool) fails { AskError } {
+    let i: u64 = a.s.add(l, a.ask_place(v)?)
+    let st: Step = Step { name: name.clone() }
+    if some { let p: Patch = a.mask_faces(i); if !p.none() { st.patch.push(p) } }
+    st.head.push(was)
+    a.did(st)
+    a.s.touch_all()
+    a.new_layers = true
+}
+priv fn App.ask_photo(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskError } {
+    // The bytes of all pictures come in one piece.
+    if !ask_has(v, "bytes") { fail AskError { why: "\"picture\" needs \"file\"." } }
+    let (from, to): (u64, u64) = (std.num.min(ask_at(v, 0), bytes.len()), std.num.min(ask_at(v, 1), bytes.len()))
+    if to <= from { fail AskError { why: "The picture is empty." } }
+    let file: str = ask_word(v, "file") ?? "Picture"
+    let got: image.Image = image.decode(bytes[from..to], image.Caps { max_pixels: 40_000_000 }) catch { _ => { fail AskError { why: "$file can't be read as a picture." } } }
+    if got.w == 0 || got.h == 0 { fail AskError { why: "$file is empty." } }
+    let dot: u64 = file.rfind(".") catch { _ => file.len() }
+    let p: Picture = Picture { name: file[..dot].clone(), w: got.w, h: got.h, px: move got.pixels }
+    while p.w > 2048 || p.h > 2048 { p = halved(p) }
+    let c: Vec<V3> = ask_points(v, "corners", 2)?
+    if c.len() == 4 {
+        p = straight(p, [v2(c[0].x, c[0].y), v2(c[1].x, c[1].y), v2(c[2].x, c[2].y), v2(c[3].x, c[3].y)])
+        if p.w == 0 { fail AskError { why: "\"corners\" has to go around clockwise: upper left, upper right, lower right, lower left, each from 0 to 1." } }
+    } else if c.len() > 0 { fail AskError { why: "\"corners\" has to be four points, each from 0 to 1." } }
+    let some: bool = a.ask_cover(v)?
+    let (lo, hi): (V3, V3) = a.bounds(some)
+    let size: f32 = std.f32.max(std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z)), 0.01)
+    let l: Layer = Layer { name: a.layer_name(p.name), kind: PICTURE, a: Stuff { on: 1 }, place: Place { size, mode: 0 }, tune: Tune { colors: 32, dither: 2, sharp: 0.25 } }
+    let want: Option<u64> = ask_choice(v, "place", ["box", "straight", "texture", "faces"])?
+    if want is .Some(m) { l.place.mode = m.to_u8(); if m >= 2 { l.place.size = 1.0 }; if m == 1 { let _ = a.aim_picked(mut l.place) } }
+    else if some { l.place.mode = 3; l.place.size = 1.0; if a.one_side() && a.aim_picked(mut l.place) { l.place.mode = 1 } }
+    let was: Head = a.s.head()
+    a.ask_settings(v, mut l)?
+    p.id = 1
+    for q in a.s.pictures { p.id = std.num.max(p.id, q.id + 1) }
+    l.picture = p.id
+    a.s.pictures.push(p)
+    a.thumbs = std.num.min(a.thumbs, THUMB_PICTURES)
+    a.ask_lay(l, v, was, "Add picture", some)?
+}
+priv fn ask_at(v: std.json.Value, i: u64) -> u64 { if v.get_view("bytes") is .Some(x) { if x.at_view(i) is .Some(q) { return q.as_u64() ?? 0 } }; 0 }
+
+// ---------- Paint ----------
+
+/// Marks on faces seen straight on, counted in dots from the upper left corner.
+priv fn App.ask_marks(mut a: App, v: std.json.Value) fails { AskError } {
+    let .Some(all) = v.get_view("marks") else { fail AskError { why: "\"paint\" needs \"marks\", a list." } }
+    if !all.is_array() || all.len() == 0 { fail AskError { why: "\"paint\" needs \"marks\", a list." } }
+    if !a.ask_cover(v)? { fail AskError { why: "\"paint\" needs \"part\" and \"faces\"." } }
+    // Everything is read before anything is painted.
+    let f: AskFrame = a.ask_frame(a.ask_faces())
+    let cells: Vec<(u32, i32, i32)> = a.ask_cells(f)
+    if cells.len() == 0 { fail AskError { why: "Those faces have no room on the texture." } }
+    let jobs: Vec<(Brush, Vec<u32>)> = []
+    for i in 0..all.len() {
+        let .Some(m) = all.at_view(i) else { continue }
+        let b: Brush = Brush { stuff: Stuff { on: 0 } }
+        let dots: Vec<u32> = ask_mark(m, mut b, cells, f) catch { AskError { why } => { fail AskError { why: "Mark ${i + 1}: $why" } } }
+        jobs.push((b, dots))
+    }
+    let st: Step = Step { name: "Paint" }
+    let was: Head = a.s.head()
+    let name: str = ask_word(v, "layer") ?? "Details"
+    let at: Option<u64> = .None
+    for i in 0..a.s.layers.len() { if ask_low(a.s.layers[i].name) == ask_low(name) { if a.s.layers[i].kind != PAINT { fail AskError { why: "\"$name\" isn't a paint layer." } }; at = .Some(i) } }
+    if at.is_none() { at = .Some(a.s.add(Layer { name: a.layer_name(name), kind: PAINT }, a.ask_place(v)?)); st.head.push(was) }
+    for j in jobs { let p: Patch = a.s.spots(at ?? 0, j.0, a.m, j.1); if !p.none() { st.patch.push(p) } }
+    if st.patch.len() == 0 { for h in mut st.head { a.s.swap_head(mut h) }; a.s.touch_all(); fail AskError { why: "None of that fell on those faces, or it was there already. They are ${ask_show(std.f32.round(f.size().x))} by ${ask_show(std.f32.round(f.size().y))} dots." } }
+    a.did(st)
+    a.s.touch_all()
+    a.new_layers = true
+}
+/// Every dot of the picked faces, and where it lies in the frame, counted in whole dots.
+priv fn App.ask_cells(a: App, k: AskFrame) -> Vec<(u32, i32, i32)> {
+    let r: Vec<(u32, i32, i32)> = []
+    let z: V2 = k.size()
+    let (w, h): (i32, i32) = (std.num.max(std.f32.round(z.x).to_i32(), 1), std.num.max(std.f32.round(z.y).to_i32(), 1))
+    // How far the dots of each face lie from whole numbers.
+    let off: Map<u64, (f32, f32)> = Map.new()
+    for i in 0..a.s.chart.face.len() {
+        let t: u32 = a.s.chart.face[i]
+        if t == 0 { continue }
+        let q: Tri = a.s.chart.tris[t.to_u64() - 1]
+        let (o, f): (u64, u64) = (q.obj.to_u64(), q.face.to_u64())
+        if o >= a.m.objs.len() || a.m.objs[o].hidden || f >= a.m.objs[o].f.len() || !a.m.objs[o].f[f].sel { continue }
+        let p: V2 = k.at(a.s.chart.point(i))
+        let key: u64 = (o << 32) | f
+        if off.lookup(key).is_none() { off.insert(key, (p.x - 0.5 - std.f32.round(p.x - 0.5), p.y - 0.5 - std.f32.round(p.y - 0.5))) }
+        let d: (f32, f32) = off.lookup(key) ?? (0.0, 0.0)
+        r.push((i.to_u32(), std.num.clamp(std.f32.round(p.x - 0.5 - d.0).to_i32(), 0, w - 1), std.num.clamp(std.f32.round(p.y - 0.5 - d.1).to_i32(), 0, h - 1)))
+    }
+    r
+}
+/// The dots of one mark, and what goes on them.
+priv fn ask_mark(v: std.json.Value, mut b: Brush, cells: [(u32, i32, i32)], k: AskFrame) -> Vec<u32> fails { AskError } {
+    ask_known(v, ask_keys([KEYS_MARK, KEYS_STUFF, ["center", "letter", "outline"]]))?
+    ask_stuff(v, mut b.stuff)?
+    b.erase = ask_yes(v, "erase", false)
+    if b.erase && b.stuff.on == 0 { b.stuff.on = 511 }
+    if b.stuff.on == 0 { fail AskError { why: "It needs a \"color\", \"roughness\" or another map." } }
+    let out: Vec<u32> = []
+    let (w, h): (f32, f32) = (std.f32.round(k.size().x), std.f32.round(k.size().y))
+    if ask_yes(v, "fill", false) { for c in cells { out.push(c.0) }; return out }
+    let round: bool = ask_has(v, "ellipse")
+    if round || ask_has(v, "rect") {
+        let key: str = if round { "ellipse" } else { "rect" }
+        let .Some(x) = v.get_view(key) else { return out }
+        let r: [f32; 4] = ask_four(x, key)?
+        let rim: f32 = ask_num(v, "outline", 0.0, 1000.0)? ?? 0.0
+        for c in cells {
+            let (px, py): (f32, f32) = (c.1.to_f32() + 0.5, c.2.to_f32() + 0.5)
+            if px < r[0] || py < r[1] || px > r[0] + r[2] || py > r[1] + r[3] { continue }
+            if round {
+                let far: f32 = ask_far(px, py, r, 0.0)
+                if far > 1.0 || (rim > 0.0 && r[2] > rim * 2.0 && r[3] > rim * 2.0 && ask_far(px, py, r, rim) <= 1.0) { continue }
+            } else if rim > 0.0 && px > r[0] + rim && py > r[1] + rim && px < r[0] + r[2] - rim && py < r[1] + r[3] - rim { continue }
+            out.push(c.0)
+        }
+        return out
+    }
+    if ask_has(v, "line") {
+        let .Some(x) = v.get_view("line") else { return out }
+        let r: [f32; 4] = ask_four(x, "line")?
+        let wide: f32 = (ask_num(v, "width", 1.0, 1000.0)? ?? 1.0) * 0.5
+        let (p, q): (V2, V2) = (v2(r[0] + 0.5, r[1] + 0.5), v2(r[2] + 0.5, r[3] + 0.5))
+        let d: V2 = q.sub(p)
+        // A thin line has one dot on every step of its longer way.
+        let (ax, ay): (f32, f32) = (std.f32.abs(d.x), std.f32.abs(d.y))
+        let thin: f32 = if ax + ay > 0.0 { wide * std.f32.max(ax, ay) / d.len() } else { wide }
+        for c in cells {
+            let m: V2 = v2(c.1.to_f32() + 0.5, c.2.to_f32() + 0.5)
+            let t: f32 = std.f32.clamp(m.sub(p).dot(d) / std.f32.max(d.dot(d), 1e-6), 0.0, 1.0)
+            let e: V2 = m.sub(p.lerp(q, t))
+            if wide > 0.6 { if std.f32.max(std.f32.abs(e.x), std.f32.abs(e.y)) < std.f32.max(wide, 0.51) && e.len() < wide + 0.01 { out.push(c.0) } }
+            else if (if ax >= ay { std.f32.abs(e.y) } else { std.f32.abs(e.x) }) * (if d.len() > 0.0 { d.len() / std.f32.max(ax, ay) } else { 1.0 }) <= 0.71 && e.len() <= std.f32.max(thin, 0.0) + 0.001 { out.push(c.0) }
+        }
+        return out
+    }
+    if ask_has(v, "dots") {
+        let p: Vec<V3> = ask_points(v, "dots", 2)?
+        for c in cells { for q in p { if std.f32.floor(q.x).to_i32() == c.1 && std.f32.floor(q.y).to_i32() == c.2 { out.push(c.0); break } } }
+        return out
+    }
+    if ask_word(v, "text") is .Some(s) {
+        let (tw, th, on): (u32, u32, Vec<bool>) = words_dots(s, 0)
+        let n: i32 = (ask_num(v, "letter", 1.0, 32.0)? ?? 1.0).to_i32()
+        let at: V2 = ask_v2(v, "at")? ?? v2(w * 0.5, h * 0.5)
+        let (x0, y0): (i32, i32) = (std.f32.round(at.x).to_i32(), std.f32.round(at.y).to_i32())
+        // Without a place, or if it is asked for, the place is the text's middle.
+        if ask_yes(v, "center", !ask_has(v, "at")) { x0 -= tw.to_i32() * n / 2; y0 -= th.to_i32() * n / 2 }
+        for c in cells { let (x, y): (i32, i32) = (c.1 - x0, c.2 - y0); if x < 0 || y < 0 || x >= tw.to_i32() * n || y >= th.to_i32() * n { continue }; if on[((y / n).to_u32() * tw + (x / n).to_u32()).to_u64()] { out.push(c.0) } }
+        return out
+    }
+    fail AskError { why: "It needs one of: rect, ellipse, line, dots, text, fill." }
+}
+/// How far out of an ellipse a place is, 1 on its edge. `less`: the ellipse is that much smaller all around.
+priv fn ask_far(x: f32, y: f32, r: [f32; 4], less: f32) -> f32 { let (rx, ry): (f32, f32) = (std.f32.max(r[2] * 0.5 - less, 0.01), std.f32.max(r[3] * 0.5 - less, 0.01)); let (dx, dy): (f32, f32) = ((x - r[0] - r[2] * 0.5) / rx, (y - r[1] - r[3] * 0.5) / ry); dx * dx + dy * dy }
+
+// ---------- The whole surface ----------
+
+priv fn App.ask_finish(mut a: App, v: std.json.Value) fails { AskError } {
+    ask_known(v, ["do", "relief", "corner_shade", "ground_shade", "glow", "bloom", "opacity", "both_sides", "smooth_dots"])?
+    if ask_has(v, "relief") || ask_has(v, "corner_shade") || ask_has(v, "ground_shade") {
+        let was: Head = a.s.head()
+        a.s.relief = ask_num(v, "relief", 0.0, 8.0)? ?? a.s.relief
+        a.s.shaded = ask_yes(v, "corner_shade", a.s.shaded)
+        let f: bool = a.s.floor
+        a.s.set_floor(ask_yes(v, "ground_shade", f))
+        a.did_layers("Surface", was)
+    }
+    if ask_has(v, "glow") || ask_has(v, "bloom") || ask_has(v, "opacity") || ask_has(v, "both_sides") || ask_has(v, "smooth_dots") {
+        let was: Stand = a.stand
+        let k: Shot = a.stand.k
+        k.glow = ask_num(v, "glow", 0.0, 8.0)? ?? k.glow
+        k.bloom = ask_num(v, "bloom", 0.0, 2.0)? ?? k.bloom
+        if ask_choice(v, "opacity", ["solid", "cut out", "see-through"])? is .Some(i) { k.alpha = i.to_u8() }
+        k.two_sided = ask_yes(v, "both_sides", k.two_sided)
+        if ask_has(v, "smooth_dots") { k.filter = if ask_yes(v, "smooth_dots", false) { 1 } else if k.style() == 0 { 2 } else { 0 } }
+        a.stand.k = k
+        a.did(Step { name: "Material", stand: [was] })
+    }
+}

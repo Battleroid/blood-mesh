@@ -23,8 +23,8 @@ pub const POINTS: u8 = 3
 /// The light and how the finished model is looked at.
 @derive(Copy) pub struct Stand { pub l: Lights = Lights {}, pub k: Shot = Shot { filter: 2, bloom: 0.2 } }
 
-/// One step back. Every part that is there changes places with what is current, and so becomes the step forward.
-pub struct Step { pub name: str = "", pub shape: Vec<Model> = [], pub head: Vec<Head> = [], pub patch: Vec<Patch> = [], pub kept: Vec<Kept> = [], pub stand: Vec<Stand> = [], pub loose: Vec<LooseSet> = [], pub auto_places: bool = true, pub layer: u32 = 0 }
+/// One step back. Every part that is there changes places with what is current, and so becomes the step forward. `asked`: Claude did it.
+pub struct Step { pub name: str = "", pub shape: Vec<Model> = [], pub head: Vec<Head> = [], pub patch: Vec<Patch> = [], pub kept: Vec<Kept> = [], pub stand: Vec<Stand> = [], pub loose: Vec<LooseSet> = [], pub auto_places: bool = true, pub layer: u32 = 0, pub asked: bool = false }
 
 /// Something for JavaScript to do. `kind`: 1 save `bytes` as `name`, 2 let a file be chosen (`name`: which kinds, `about`: what for), 3 keep `bytes` in case the page closes, 4 save the project again where it was, 5 save a picture of the first view, 6 keep `bytes` as how the person likes the window, 7 keep `bytes` as the palettes for every project, 8 keep `bytes` as the loose picture with the number `name`, 9 forget all of those but the numbers in `name`.
 pub struct Errand { pub kind: u32, pub about: u32 = 0, pub name: str = "", pub bytes: Vec<u8> = [] }
@@ -212,6 +212,17 @@ pub struct App {
     pub new_layers: bool = true
     pub saved: bool = true
     pub changes: u64 = 0
+    /// What is done right now is done by Claude, the names of what it did so far, what its last step left picked, and what the person has picked.
+    pub asked: bool = false
+    pub asked_for: Vec<str> = []
+    pub hand: Hand = Hand {}
+    pub theirs: Hand = Hand {}
+    /// Picked faces are not tinted in the picture that is being made.
+    pub bare: bool = false
+    pub shown: AskShot = AskShot {}
+    pub answer: str = ""
+    /// The project is the one that `start` makes, and not one that was opened.
+    pub blank: bool = true
     pub kept_at: u64 = 0
     pub quiet: f64 = 0.0
     pub dots: f32 = 0.0
@@ -262,6 +273,8 @@ pub fn App.start(mut a: App) {
     a.ports[0].cam.dist *= 1.5
     a.renew()
     a.saved = true
+    a.blank = true
+    a.hand = Hand {}
 }
 /// Everything that is derived from the project is made again.
 pub fn App.renew(mut a: App) { a.new_shape = true; a.new_tint = true; a.old_places = true; a.new_sky = 2; a.new_layers = true; a.s.fit(a.m); a.dots = a.m.density(a.s.side) }
@@ -280,6 +293,8 @@ pub fn Step.bytes(s: Step) -> u64 {
 /// Remembers how things were before what was just done.
 pub fn App.did(mut a: App, move s: Step) {
     s.auto_places = a.auto_places
+    s.asked = a.asked
+    if a.asked { a.asked_for.push(s.name.clone()) }
     a.undo.push(s)
     a.redo = []
     a.fresh = Fresh {}

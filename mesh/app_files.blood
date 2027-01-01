@@ -125,6 +125,7 @@ pub fn App.load(mut a: App, bytes: [u8], kept: bool = false) fails { FileError }
     let (w, h, z): (u32, u32, u64) = (file_get(bytes, mut at), file_get(bytes, mut at), file_get(bytes, mut at).to_u64())
     let files: Vec<LooseFile> = if kept { std.mem.take(mut a.loose_files) } else { [] }
     a.start()
+    a.blank = false
     a.loose_files = files
     a.m = m
     a.s = s
@@ -229,7 +230,7 @@ pub fn App.set_sky(mut a: App, move s: Sphere) {
 // ---------- Models from other programs ----------
 
 /// Nothing was made yet.
-pub fn App.untouched(a: App) -> bool { a.undo.len() == 0 && a.redo.len() == 0 && a.s.layers.len() == 0 }
+pub fn App.untouched(a: App) -> bool { a.blank && a.undo.len() == 0 && a.redo.len() == 0 && a.s.layers.len() == 0 }
 /// Puts the shapes of a file into the project, and what they look like onto a layer.
 pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     let was: Model = a.m.clone()
