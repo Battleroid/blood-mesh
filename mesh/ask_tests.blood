@@ -1,0 +1,60 @@
+namespace blood_mesh
+priv fn ask_json(s: str) -> std.json.Value { std.json.Value.parse(s) catch { _ => .Null } }
+priv fn ask_does(mut a: App, s: str) -> str { a.ask(std.bytes.of_str(s), []) }
+
+test "numbers and colors are read, and wrong ones are refused" {
+    let v: std.json.Value = ask_json("{\"a\": 3, \"b\": [1, 2, 3], \"c\": \"#c0a\", \"d\": \"red\", \"e\": [[1, 2, 3], [4, 5, 6]]}")
+    assert ask_num(v, "a", 0.0, 2.0)? == .Some(2.0)
+    assert ask_num(v, "z", 0.0, 2.0)?.is_none()
+    assert (ask_v3(v, "b")? ?? V3 {}).z == 3.0
+    assert ask_color(v, "c")? == .Some([204, 0, 170])
+    assert ask_points(v, "b", 3)?.len() == 1 && ask_points(v, "e", 3)?.len() == 2
+    assert (ask_color(v, "d") catch { _ => .Some([1, 2, 3]) }) == .Some([1, 2, 3])
+    assert (ask_num(v, "b", 0.0, 1.0) catch { _ => .Some(9.0) }) == .Some(9.0)
+    assert ask_show(0.5) == "0.5" && ask_show(-0.0001) == "0" && ask_show(12.0) == "12" && ask_show_color([0, 171, 255]) == "#00abff"
+}
+test "what isn't readable or known changes nothing" {
+    let a: App = App.new()
+    for s in ["", "[", "{}", "7", "null", "{\"do\": 3}", "{\"do\": \"model\"}", "{\"do\": \"model\", \"steps\": []}", "{\"do\": \"model\", \"steps\": [3]}", "{\"do\": \"texture\", \"steps\": [{\"do\": \"picture\", \"file\": \"a\", \"bytes\": [0, 99]}]}", "{\"do\": \"import\", \"name\": \"a.glb\"}", "{\"do\": \"open\"}"] { assert ask_does(mut a, s).starts_with("-") }
+    assert a.m.objs.len() == 1 && a.undo.len() == 0 && a.saved
+}
+test "picks stay as they were, also in what undo brings back" {
+    let a: App = App.new()
+    a.set_kind(FACES)
+    a.pick_none()
+    a.m.objs[0].f[2].sel = true
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"add\", \"shape\": \"Ball\"}, {\"do\": \"move\", \"part\": \"Ball\", \"by\": [0, 1, 0]}]}").starts_with("+")
+    assert a.kind == FACES && a.m.objs[0].f[2].sel && a.undo.len() == 2 && a.undo[1].asked
+    a.go_back()
+    a.go_back()
+    assert a.m.objs.len() == 1 && a.m.objs[0].f[2].sel && !a.m.objs[0].f[0].sel
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"extrude\", \"part\": \"Box\", \"faces\": \"picked\", \"by\": 0.5}]}").starts_with("+")
+    let (lo, hi): (V3, V3) = a.m.objs[0].bounds()
+    assert std.f32.abs(hi.sub(lo).x + hi.sub(lo).y + hi.sub(lo).z - 3.5) < 0.001
+}
+test "the person's steps, drags and work that isn't saved are left alone" {
+    let a: App = App.new()
+    a.add_shape(3)
+    assert ask_does(mut a, "{\"do\": \"undo\"}").starts_with("-") && a.m.objs.len() == 2
+    assert ask_does(mut a, "{\"do\": \"new\"}").starts_with("-") && a.m.objs.len() == 2
+    a.grip.what = DO_MOVE
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"add\", \"shape\": \"Box\"}]}").starts_with("~") && a.m.objs.len() == 2
+    a.grip = Grip {}
+    assert ask_does(mut a, "{\"do\": \"undo\", \"theirs\": true}").starts_with("+") && a.m.objs.len() == 1
+}
+test "locked parts can't be changed" {
+    let a: App = App.new()
+    a.m.objs[0].locked = true
+    assert ask_does(mut a, "{\"do\": \"model\", \"steps\": [{\"do\": \"delete\", \"part\": \"Box\"}]}").contains("locked") && a.m.objs.len() == 1
+}
+test "marks land on the dots that are named" {
+    let a: App = App.new()
+    assert ask_does(mut a, "{\"do\": \"texture\", \"steps\": [{\"do\": \"paint\", \"part\": \"Box\", \"faces\": \"front\", \"marks\": [{\"rect\": [3, 4, 5, 2], \"color\": \"#ff0000\"}]}]}").starts_with("+")
+    a.finish()
+    let n: u64 = 0
+    let (lo, hi): (V3, V3) = (v3(9.0, 9.0, 9.0), v3(-9.0, -9.0, -9.0))
+    for i in 0..a.s.chart.face.len() { if a.s.chart.face[i] != 0 && a.s.out.color[i * 4] == 255 && a.s.out.color[i * 4 + 1] == 0 { n += 1; let p: V3 = a.s.chart.point(i); lo = lo.min(p); hi = hi.max(p) } }
+    assert n == 10
+    let dot: f32 = 1.0 / a.dots
+    assert hi.x - lo.x > dot * 3.5 && hi.x - lo.x < dot * 4.5 && hi.y > 1.0 - dot * 5.0 && hi.y < 1.0 - dot * 4.0
+}

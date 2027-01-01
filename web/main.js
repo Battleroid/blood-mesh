@@ -1,6 +1,7 @@
 // The browser page: canvas, files, and the copy that is kept in case the page closes.
 import { Desk } from './desk.js';
 import { CURSORS, listen } from './ui.js';
+import { claude } from './claude.js';
 
 const canvas = document.querySelector('canvas'), note = document.querySelector('#note');
 const say = (text) => { note.textContent = text; note.hidden = false; canvas.hidden = true; };
@@ -26,12 +27,7 @@ async function save(name, bytes, again) {
     const w = await handle.createWritable(); await w.write(bytes); await w.close();
   } catch (e) { if (e.name !== 'AbortError') give(new Blob([bytes]), name); }
 }
-async function picture(desk, name) {
-  const v = desk.gpu.views[0], row = Math.ceil(v.w * 4 / 256) * 256, buf = desk.device.createBuffer({ size: row * v.h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), e = desk.device.createCommandEncoder();
-  e.copyTextureToBuffer({ texture: v.tex }, { buffer: buf, bytesPerRow: row }, [v.w, v.h]); desk.device.queue.submit([e.finish()]); await buf.mapAsync(GPUMapMode.READ);
-  const src = new Uint8Array(buf.getMappedRange()), px = new Uint8ClampedArray(v.w * v.h * 4); for (let y = 0; y < v.h; y++) px.set(src.subarray(y * row, y * row + v.w * 4), y * v.w * 4); buf.destroy();
-  const c = new OffscreenCanvas(v.w, v.h); c.getContext('2d').putImageData(new ImageData(px, v.w, v.h), 0, 0); give(await c.convertToBlob(), name);
-}
+async function picture(desk, name) { const { w, h, px } = await desk.dots(0), c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0); give(await c.convertToBlob(), name); }
 
 // ---------- Start ----------
 async function start() {
@@ -72,6 +68,6 @@ async function start() {
   addEventListener('dragover', (e) => e.preventDefault());
   addEventListener('drop', (e) => { e.preventDefault(); read(ANYTHING, e.dataTransfer.files); });
   addEventListener('paste', (e) => { read(PICTURE, [...e.clipboardData?.files ?? []].filter((f) => f.type.startsWith('image/'))); });
-  canvas.focus(); wake(); window.desk = desk;
+  canvas.focus(); wake(); window.desk = desk; claude(desk, wake, () => desk.frame(canvas.clientWidth || 1280, canvas.clientHeight || 720, 1, performance.now(), null));
 }
 start().catch((e) => { console.error(e); say(`blood-mesh could not start: ${e.message}`); });

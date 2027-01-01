@@ -1,0 +1,617 @@
+namespace blood_mesh
+// What Claude can do: modeling, pictures, files, and undo. Every change is a step that undo takes back, and what the person has open and picked stays as it was.
+
+/// A picture made for Claude: what its shaders are told, its size, and the surroundings if they are seen.
+pub struct AskShot { pub shot: Vec<f32> = [], pub w: u32 = 0, pub h: u32 = 0, pub sky: Vec<f32> = [], pub sky_w: u32 = 0 }
+
+/// What belongs to the person at the page.
+priv struct Mine { mode: u64, kind: u8, tool: u64, layer: u32, active: u64, on_mask: bool, fresh: Fresh, lo: V3, hi: V3 }
+
+priv const ASK_ALL: [str; 15] = ["faults", "look", "names", "picture", "model", "texture", "show", "undo", "import", "export", "save", "saved", "open", "new", "title"]
+
+/// Does what Claude asks for, written as JSON, with the bytes of a file if one belongs to it. The answer starts with "+" if it is done, "-" if it can't be done, and "~" if the person is in the middle of something.
+pub fn App.ask(mut a: App, text: [u8], bytes: [u8]) -> str {
+    let v: std.json.Value = std.json.Value.parse_bytes(text) catch { _ => return "-This can't be read." }
+    let what: str = ask_low(ask_word(v, "do") ?? "")
+    if ask_find(ASK_ALL, what).is_none() { return "-\"$what\" isn't known. Known: ${ask_names(ASK_ALL)}." }
+    // Reading is always possible. Everything else waits until the person has let go.
+    if what != "look" && what != "names" && what != "saved" && what != "faults" && (a.grip.what != 0 || (what != "picture" && a.busy())) { return "~The person is in the middle of something." }
+    let (lo, hi): (V3, V3) = a.bounds(false)
+    let mine: Mine = Mine { mode: a.mode, kind: a.kind, tool: a.tool, layer: a.layer, active: a.active, on_mask: a.on_mask, fresh: a.fresh, lo, hi }
+    a.theirs = a.m.hand(a.kind)
+    if what == "saved" { if (ask_num(v, "changes", 0.0, 1e9) catch { _ => .None }) is .Some(n) { if n.to_u64() == a.changes % 1000000 { a.saved = true } }; return "+" }
+    if what == "faults" { let s: str = ""; for c in std.text.from_utf8_lossy(bytes).split("\n") { if c.len() > 0 { let w: str = fault_words(c); if !s.contains(w) { s.push("\nIt may not work in other programs: $w.") } } }; return "+$s" }
+    if what == "open" || what == "new" { return a.ask_open(v, what, bytes) catch { AskError { why } => "-$why" } }
+    a.asked = true
+    a.asked_for = []
+    let notes: Vec<(str, f64)> = std.mem.take(mut a.u.notes)
+    let said: str = ""
+    let bad: str = ""
+    {
+        let r: str = try { match what {
+            "look" => a.ask_look(v)?
+            "names" => a.ask_lists()
+            "picture" => a.ask_picture(v)?
+            "model" => a.ask_model(v)?
+            "texture" => a.ask_texture(v, bytes)?
+            "undo" => a.ask_undo(v)?
+            "import" => a.ask_import(v, bytes)?
+            "export" => a.ask_export(v)?
+            "save" => a.ask_save()
+            "title" => a.ask_title(v)?
+            _ => a.ask_show(v)?
+        } } catch { AskError { why } => { bad = why; "" } }
+        said = r
+    }
+    a.asked = false
+    // What the program said along the way belongs into the answer.
+    for n in a.u.notes { if !n.0.starts_with("Claude ") && !bad.contains(n.0) && !said.contains(n.0) { said = if said.len() > 0 { "$said\n${n.0}" } else { n.0.clone() } } }
+    a.u.notes = notes
+    if what == "show" { if bad.len() > 0 { return "-$bad" }; return "+$said" }
+    a.ask_end(mine, what)
+    let n: u64 = a.asked_for.len()
+    if n > 0 {
+        a.u.toast("Claude: ${ask_steps(a.asked_for)}")
+        if what == "model" || what == "texture" { said = "$said\nDone: ${ask_steps(a.asked_for)}. ${if n == 1 { "1 step" } else { "$n steps" }} to undo." }
+    }
+    if bad.len() > 0 { return if n > 0 { "-$bad\n$said" } else { "-$bad" } }
+    "+${said.trim()}"
+}
+fn App.busy(a: App) -> bool { a.grip.what != 0 || a.u.pointer.buttons != 0 || !a.u.keys_free() || a.asking != 0 || a.cut.on || a.held.len() + a.held_shape.len() + a.held_stand.len() > 0 }
+/// Names of steps, each once.
+fn ask_steps(all: [str]) -> str {
+    let s: str = ""
+    let i: u64 = 0
+    while i < all.len() { let n: u64 = 1; while i + n < all.len() && all[i + n] == all[i] { n += 1 }; if s.len() > 0 { s.push(", ") }; s.push(all[i]); if n > 1 { s.push(" $n times") }; i += n }
+    s
+}
+/// Gives the person back what was open and picked, also in what undo brings back.
+priv fn App.ask_end(mut a: App, mine: Mine, what: str) {
+    let n: u64 = a.asked_for.len()
+    if what == "model" { a.hand = a.m.hand(a.kind) }
+    a.mode = mine.mode
+    a.tool = mine.tool
+    a.active = mine.active
+    a.kind = mine.kind
+    let t: Hand = a.theirs.clone()
+    a.m.give_hand(t)
+    for i in 0..std.num.min(n, a.undo.len()) { let k: u64 = a.undo.len() - 1 - i; for m in mut a.undo[k].shape { m.give_hand(t) } }
+    if a.s.find(mine.layer) is .Some(_) { a.layer = mine.layer; a.on_mask = mine.on_mask } else { a.on_mask = false }
+    a.near = []; a.near_hit = []; a.ahead = []
+    a.new_tint = true
+    if n == 0 { if what != "undo" { a.fresh = mine.fresh }; a.fix(); return }
+    a.fresh = Fresh {}
+    a.fix()
+    // The view only moves if the model is a very different one now.
+    if what == "model" {
+        let (lo, hi): (V3, V3) = a.bounds(false)
+        let (was, now): (f32, f32) = (mine.hi.dist(mine.lo), hi.dist(lo))
+        if now > was * 1.5 || now < was * 0.6 || mine.lo.lerp(mine.hi, 0.5).dist(lo.lerp(hi, 0.5)) > was * 0.5 { a.look_home(false) }
+    }
+    if a.mode != MODEL { a.settle() }
+}
+
+// ---------- Looking ----------
+
+/// One line about an object.
+priv fn App.ask_part(a: App, i: u64) -> str {
+    let o: view Obj = a.m.objs[i]
+    let (lo, hi): (V3, V3) = o.bounds()
+    let n: u64 = 0
+    for f in 0..o.f.len() { n += triangle_count(o, f) }
+    let s: str = "- ${o.name}: size ${ask_show3(hi.sub(lo))}, at ${ask_show3(v3((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5))}, ${o.f.len()} faces, $n triangles"
+    if o.mirror > 0 { s.push(", mirrored across ${["", "x", "y", "z"][std.num.min(o.mirror.to_u64(), 3)]} at ${ask_show(o.pivot.at(std.num.min(o.mirror.to_u64(), 3) - 1))}") }
+    if o.smooth > 0.0 { s.push(", smooth ${ask_show(o.smooth)}") }
+    if a.m.find(o.up) is .Some(u) { s.push(", attached to ${a.m.objs[u].name}") }
+    if o.hidden { s.push(", hidden") }
+    if o.locked { s.push(", locked") }
+    s
+}
+priv fn App.ask_state(a: App) -> str {
+    let (n, v): (u64, u64) = a.count()
+    let s: str = "\"${a.title}\", ${if a.saved { "saved" } else { "not saved" }}. Texture ${a.s.side} by ${a.s.side}, ${ask_show(std.f32.round(a.dots))} dots for each meter. $n triangles.\n"
+    if a.m.objs.len() == 0 { s.push("No parts.\n") } else { s.push("Parts (meters; x to the right, y up, z to the front; \"at\" is the middle of the underside):\n") }
+    for i in 0..a.m.objs.len() { s.push(a.ask_part(i)); s.push("\n") }
+    s.push(a.ask_layers())
+    s.push("The person has ${["Model", "Texture", "Paint", "Preview", "Pictures"][std.num.min(a.mode, 4)]} open")
+    s.push(", picked: ${a.ask_picked()}.")
+    if a.undo.len() > 0 { s.push("\nLast steps: "); for i in 0..std.num.min(a.undo.len(), 6) { let k: view Step = a.undo[a.undo.len() - 1 - i]; if i > 0 { s.push(", ") }; s.push(k.name); s.push(if k.asked { " (Claude)" } else { " (the person)" }) }; s.push(".") }
+    s
+}
+priv fn App.ask_picked(a: App) -> str {
+    let s: str = ""
+    for o in a.m.objs {
+        let t: str = ""
+        if a.kind == OBJECTS { if !o.sel { continue } }
+        else {
+            let all: Vec<u64> = []
+            if a.kind == FACES { for i in 0..o.f.len() { if o.f[i].sel { all.push(i) } } } else if a.kind == POINTS { for i in 0..o.v.len() { if o.v[i].sel { all.push(i) } } } else { all = o.marks.clone() }
+            if all.len() == 0 { continue }
+            if a.kind == EDGES { t = " ${all.len()} edges" } else { t = if a.kind == FACES { " faces" } else { " points" }; for i in 0..std.num.min(all.len(), 40) { t.push(" ${all[i]}") }; if all.len() > 40 { t.push(" and ${all.len() - 40} more") } }
+        }
+        if s.len() > 0 { s.push(", ") }
+        s.push(o.name); s.push(t)
+    }
+    if s.len() == 0 { "nothing" } else { s }
+}
+priv fn App.ask_look(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "part", "faces", "near", "within"])?
+    if a.grip.what == 0 { a.settle() }
+    if !ask_has(v, "part") { return a.ask_state() }
+    if a.grip.what != 0 { fail AskError { why: "The person is pulling on the model right now. Look again in a moment." } }
+    a.mode = MODEL
+    let on: Vec<bool> = a.ask_parts(v)?
+    let chosen: bool = ask_has(v, "faces")
+    if chosen { a.ask_pick(v)? }
+    let s: str = ""
+    let left: u64 = 120
+    for i in 0..on.len() {
+        if !on[i] { continue }
+        s.push(a.ask_part(i)); s.push("\n")
+        let o: view Obj = a.m.objs[i]
+        let more: u64 = 0
+        for f in 0..o.f.len() {
+            if chosen && !o.f[f].sel { continue }
+            if left == 0 { more += 1; continue }
+            left -= 1
+            let k: AskFrame = a.ask_frame([(i, f)])
+            let z: V2 = k.size()
+            s.push("  face $f: ${ask_side(k.n)}, middle ${ask_show3(o.middle(f))}, ${ask_show(k.hi.x - k.lo.x)} by ${ask_show(k.hi.y - k.lo.y)} m, ${ask_show(std.f32.round(z.x))} by ${ask_show(std.f32.round(z.y))} dots")
+            if o.f[f].c.len() != 4 { s.push(", ${o.f[f].c.len()} corners") }
+            s.push("\n")
+        }
+        if more > 0 { s.push("  and $more more faces. Name \"faces\", \"near\" or \"within\" to see fewer.\n") }
+    }
+    if chosen { let all: Vec<(u64, u64)> = a.ask_faces(); if all.len() > 1 { let k: AskFrame = a.ask_frame(all); s.push("Together: ${ask_show(k.hi.x - k.lo.x)} by ${ask_show(k.hi.y - k.lo.y)} m, ${ask_show(std.f32.round(k.size().x))} by ${ask_show(std.f32.round(k.size().y))} dots, seen from ${ask_side(k.n)}.\n") } }
+    s.trim()
+}
+
+// ---------- Modeling ----------
+
+priv const ASK_MODEL: [str; 37] = ["add", "cable", "extrude", "inset", "bevel", "round", "bulge", "cut", "split", "triangles", "flip", "outward", "delete", "detach", "join", "bridge", "fill", "dissolve", "merge", "weld", "move", "scale", "turn", "repeat", "duplicate", "mirror", "smooth", "rename", "hide", "show", "attach", "ground", "middle", "detail", "seam", "pick", "pivot"]
+
+priv fn App.ask_model(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "steps"])?
+    let .Some(all) = v.get_view("steps") else { fail AskError { why: "\"steps\" has to be a list of steps." } }
+    if !all.is_array() || all.len() == 0 { fail AskError { why: "\"steps\" has to be a list of steps." } }
+    a.mode = MODEL
+    for i in 0..all.len() {
+        let .Some(s) = all.at_view(i) else { continue }
+        let n: u64 = a.asked_for.len()
+        try { a.ask_step(s)? } catch { AskError { why } => { a.fix(); fail AskError { why: if i == 0 && all.len() == 1 { why } else { "Step ${i + 1}: $why${if i > 0 { " The $i before it are done." } else { "" }}" } } } }
+        // A step that did nothing said why.
+        if a.asked_for.len() == n && ask_low(ask_word(s, "do") ?? "") != "pick" { let why: str = if a.u.notes.len() > 0 { a.u.notes[a.u.notes.len() - 1].0.clone() } else { "nothing changed" }; fail AskError { why: "Step ${i + 1}: $why.${if i > 0 { " The $i before it are done." } else { "" }}" } }
+        a.hand = a.m.hand(a.kind)
+    }
+    let r: str = ""
+    for i in 0..a.m.objs.len() { if a.m.objs[i].sel || a.m.objs[i].selected_verts(a.kind).len() > 0 { r.push(a.ask_part(i)); r.push("\n") } }
+    if a.kind != OBJECTS { r.push("Left picked as \"last\": ${a.ask_picked()}.") }
+    r.trim()
+}
+/// The names of what is allowed in a step, with the ones that pick.
+priv fn ask_step_names(v: std.json.Value, more: [str]) fails { AskError } { let all: Vec<str> = ["do"]; for s in ASK_PICK { all.push(s.clone()) }; for s in more { all.push(s.clone()) }; ask_known(v, all)? }
+priv fn App.ask_kind(a: App, want: u8, what: str) fails { AskError } { if a.kind != want { fail AskError { why: "\"$what\" needs \"${["part", "faces", "edges", "points"][want.to_u64()]}\"." } } }
+priv fn App.ask_step(mut a: App, v: std.json.Value) fails { AskError } {
+    let .Some(k) = ask_choice(v, "do", ASK_MODEL)? else { fail AskError { why: "Each step needs \"do\", one of: ${ask_names(ASK_MODEL)}." } }
+    let what: str = ASK_MODEL[k].clone()
+    let (lo0, hi0): (V3, V3) = a.bounds(false)
+    let whole: f32 = std.f32.max(hi0.dist(lo0), 0.1)
+    match what {
+        "add" => { ask_step_names(v, ["shape", "name", "size", "at", "toward", "sides", "rings", "wall"])?; a.ask_add(v)? }
+        "cable" => { ask_known(v, ["do", "name", "points", "thick", "sides", "steps", "coils", "wide"])?; a.ask_cable(v)? }
+        "pick" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.hand = a.m.hand(a.kind) }
+        "extrude" => {
+            ask_step_names(v, ["by", "size"])?
+            a.ask_pick(v)?
+            a.ask_kind(FACES, what)?
+            a.step_now(Fresh { op: OP_EXTRUDE, a: ask_num(v, "by", -1000.0, 1000.0)? ?? 0.0, b: ask_num(v, "size", 0.01, 10.0)? ?? 1.0 })
+        }
+        "inset" => {
+            ask_step_names(v, ["by", "depth", "round", "bow", "steps"])?
+            a.ask_pick(v)?
+            a.ask_kind(FACES, what)?
+            let .Some(by) = ask_num(v, "by", 0.0, 1000.0)? else { fail AskError { why: "\"inset\" needs \"by\", how wide the rim is." } }
+            a.step_now(Fresh { op: OP_INSET, a: by, b: ask_num(v, "depth", -1000.0, 1000.0)? ?? 0.0, n: (ask_num(v, "steps", 1.0, 8.0)? ?? 3.0).to_u32(), gap: v3(ask_num(v, "round", 0.0, 1000.0)? ?? 0.0, ask_num(v, "bow", 0.0, 0.1)? ?? 0.0, 0.0) })
+        }
+        "bevel" => {
+            ask_step_names(v, ["by", "steps"])?
+            a.ask_pick(v)?
+            if a.kind != EDGES && a.kind != FACES { fail AskError { why: "\"bevel\" needs \"edges\" or \"faces\". For all sharp edges of a part use \"round\"." } }
+            a.step_now(Fresh { op: OP_BEVEL, a: ask_num(v, "by", 0.0001, 1000.0)? ?? whole * 0.02, n: (ask_num(v, "steps", 1.0, 8.0)? ?? 1.0).to_u32() })
+        }
+        "round" => {
+            ask_step_names(v, ["by", "steps"])?
+            a.ask_pick(v)?
+            a.ask_kind(OBJECTS, what)?
+            a.step_now(Fresh { op: OP_ROUND, a: ask_num(v, "by", 0.0001, 1000.0)? ?? whole * 0.02, n: (ask_num(v, "steps", 1.0, 8.0)? ?? 1.0).to_u32() })
+        }
+        "bulge" => {
+            ask_step_names(v, ["by", "steps"])?
+            a.ask_pick(v)?
+            a.ask_kind(FACES, what)?
+            a.step_now(Fresh { op: OP_BULGE, a: ask_num(v, "by", -1000.0, 1000.0)? ?? whole * 0.05, n: (ask_num(v, "steps", 2.0, 12.0)? ?? 4.0).to_u32() })
+        }
+        "cut" => { ask_step_names(v, ["axis", "where", "through", "facing"])?; a.ask_pick(v)?; a.ask_cut(v)? }
+        "split" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_SPLIT) }
+        "triangles" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_TRIANGLES) }
+        "flip" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_FLIP) }
+        "outward" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.act(ACT_OUT) }
+        "delete" => { ask_step_names(v, [])?; if !ask_has(v, "part") { fail AskError { why: "\"delete\" needs \"part\"." } }; a.ask_pick(v)?; a.act(ACT_DELETE) }
+        "detach" => { ask_step_names(v, ["name"])?; a.ask_pick(v)?; a.ask_kind(FACES, what)?; let n: u64 = a.m.objs.len(); a.act(ACT_DETACH); if ask_word(v, "name") is .Some(s) { for i in n..a.m.objs.len() { a.m.objs[i].name = ""; a.m.objs[i].name = a.free_name(s.trim()) } } }
+        "join" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; let n: u64 = 0; for o in a.m.objs { if o.sel { n += 1 } }; if n < 2 { fail AskError { why: "\"join\" needs two parts or more." } }; a.act(ACT_JOIN) }
+        "bridge" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_BRIDGE) }
+        "fill" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_FILL) }
+        "dissolve" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_DISSOLVE) }
+        "merge" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_MERGE) }
+        "weld" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.act(ACT_WELD) }
+        "seam" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(EDGES, what)?; a.act(ACT_CUT) }
+        "ground" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.act(ACT_GROUND) }
+        "middle" => { ask_step_names(v, [])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.act(ACT_MIDDLE) }
+        "pivot" => { ask_step_names(v, ["at"])?; a.ask_pick(v)?; let (lo, hi): (V3, V3) = a.bounds(true); a.set_pivot(ask_v3(v, "at")? ?? lo.lerp(hi, 0.5)) }
+        "move" | "scale" | "turn" => { ask_step_names(v, ["by", "to", "axis", "degrees", "around", "size"])?; a.ask_pick(v)?; a.ask_carry(v, what)? }
+        "repeat" => {
+            ask_step_names(v, ["many", "gap"])?
+            a.ask_pick(v)?
+            a.ask_kind(OBJECTS, what)?
+            let (count, gap): (V3, V3) = (ask_v3(v, "many")? ?? v3(2.0, 1.0, 1.0), ask_v3(v, "gap")? ?? V3 {})
+            let many: [u32; 3] = [1, 1, 1]
+            for j in 0..3u64 { many[j] = std.f32.clamp(count.at(j), 1.0, 64.0).to_u32(); if many[j] > 1 && gap.at(j) == 0.0 { fail AskError { why: "\"repeat\" needs a \"gap\" along every axis it repeats: [x, y, z] from one copy to the next." } } }
+            let n: u64 = 0
+            for o in a.m.objs { if o.sel { n += o.f.len() } }
+            if n * (many[0] * many[1] * many[2]).to_u64() > 20000 { fail AskError { why: "That would be too many faces." } }
+            a.step_now(Fresh { op: OP_REPEAT, many, gap })
+        }
+        "duplicate" => { ask_step_names(v, ["by", "name"])?; a.ask_pick(v)?; a.ask_kind(OBJECTS, what)?; a.ask_copy(v)? }
+        _ => { ask_step_names(v, ["across", "at", "degrees", "name", "to", "level"])?; a.ask_trait(v, what)? }
+    }
+}
+priv fn App.ask_add(mut a: App, v: std.json.Value) fails { AskError } {
+    let .Some(kind) = ask_choice(v, "shape", SHAPES[..11])? else { fail AskError { why: "\"add\" needs a \"shape\": ${ask_names(SHAPES[..11])}." } }
+    let k: Fresh = Fresh { kind: kind.to_u8() }
+    if kind == 6 { k.sides = 10; k.rings = 6 }
+    if kind == 7 { k.sides = 12; k.rings = 6 }
+    if kind == 9 { k.rings = 4 }
+    if kind == 10 { k.size = v3(1.0, 1.0, 0.25) }
+    k.size = ask_v3(v, "size")? ?? k.size
+    for j in 0..3u64 { if !(k.size.at(j) >= 0.001) { k.size = k.size.with(j, 0.001) } }
+    k.sides = (ask_num(v, "sides", 3.0, 32.0)? ?? k.sides.to_f32()).to_u32()
+    k.rings = (ask_num(v, "rings", 1.0, 24.0)? ?? k.rings.to_f32()).to_u32()
+    k.wall = std.f32.clamp(ask_num(v, "wall", 0.0005, 1000.0)? ?? k.size.x * 0.12, 0.0005, k.size.x * 0.49)
+    let on: bool = ask_has(v, "faces")
+    if on {
+        // Standing on what was picked.
+        a.ask_pick(v)?
+        let t: Fresh = k
+        if a.stand_on(mut t) { k.at = t.at; k.up = t.up; k.across = t.across }
+    } else if ask_has(v, "part") { fail AskError { why: "\"add\" with a \"part\" needs \"faces\" to stand on. The new part is named by \"name\"." } }
+    k.at = ask_v3(v, "at")? ?? k.at
+    if ask_choice(v, "toward", ASK_SIDES)? is .Some(s) { k.up = ask_way(s); k.across = if s < 2 { v3(if s == 0 { 1.0 } else { -1.0 }, 0.0, 0.0) } else if s < 4 { v3(0.0, 0.0, if s == 2 { -1.0 } else { 1.0 }) } else { v3(1.0, 0.0, 0.0) } }
+    let was: Model = a.m.clone()
+    let o: Obj = k.obj()
+    a.m.next += 1
+    o.id = a.m.next
+    o.name = a.free_name(ask_word(v, "name") ?? SHAPES[kind])
+    k.place(mut o, k.at)
+    a.pick_none()
+    a.kind = OBJECTS
+    o.sel = true
+    a.m.objs.push(o)
+    a.did_shape("Add shape", was)
+}
+priv fn App.ask_cable(mut a: App, v: std.json.Value) fails { AskError } {
+    let p: Vec<V3> = ask_points(v, "points", 3)?
+    if p.len() < 2 || p.len() > 64 { fail AskError { why: "\"cable\" needs 2 to 64 \"points\", each [x, y, z]." } }
+    let w: Wire = Wire { at: p, thick: ask_num(v, "thick", 0.0005, 10.0)? ?? 0.02, sides: (ask_num(v, "sides", 3.0, 16.0)? ?? 5.0).to_u32(), steps: (ask_num(v, "steps", 1.0, 12.0)? ?? 3.0).to_u32(), coils: (ask_num(v, "coils", 0.0, 60.0)? ?? 0.0).to_u32(), wide: ask_num(v, "wide", 0.0, 10.0)? ?? 0.08 }
+    let was: Model = a.m.clone()
+    let o: Obj = Obj.cable(w)
+    a.m.next += 1
+    o.id = a.m.next
+    o.name = a.free_name(ask_word(v, "name") ?? "Cable")
+    a.pick_none()
+    a.kind = OBJECTS
+    o.sel = true
+    a.m.objs.push(o)
+    a.did_shape("Add cable", was)
+}
+priv fn App.ask_cut(mut a: App, v: std.json.Value) fails { AskError } {
+    let all: Vec<(V3, V3)> = []
+    if ask_choice(v, "axis", ["x", "y", "z"])? is .Some(k) {
+        let n: V3 = V3 {}.with(k, 1.0)
+        let .Some(w) = v.get_view("where") else { fail AskError { why: "\"cut\" along an axis needs \"where\", one place or several." } }
+        if w.as_f64() is .Some(x) { all.push((n.scale(ask_fit(x, -10000.0, 10000.0)), n)) }
+        else { for i in 0..std.num.min(w.len(), 64) { if w.at_view(i) is .Some(q) { if q.as_f64() is .Some(x) { all.push((n.scale(ask_fit(x, -10000.0, 10000.0)), n)) } } } }
+    } else if ask_v3(v, "facing")? is .Some(n) && ask_v3(v, "through")? is .Some(p) { if n.len() > 1e-6 { all.push((p, n.unit())) } }
+    if all.len() == 0 { fail AskError { why: "\"cut\" needs \"axis\" and \"where\", or \"through\" and \"facing\"." } }
+    let was: Model = a.m.clone()
+    let kind: u8 = a.kind
+    let on: Vec<bool> = []
+    let n: u64 = 0
+    for o in a.m.objs { on.push(if kind == OBJECTS { o.sel } else { o.selected_verts(kind).len() > 0 } && !o.hidden && !o.locked); n += o.f.len() }
+    for q in all { for i in 0..on.len() { if !on[i] { continue }; if kind != FACES { a.m.objs[i].select_none() }; a.m.objs[i].knife(q.0, q.1); if kind == FACES { a.m.objs[i].marks = [] } } }
+    let m: u64 = 0
+    for o in a.m.objs { m += o.f.len() }
+    if m == n { a.m = was; fail AskError { why: "The cut doesn't meet any face." } }
+    a.did_shape("Knife", was)
+}
+/// Moving, scaling and turning.
+priv fn App.ask_carry(mut a: App, v: std.json.Value, what: str) fails { AskError } {
+    let (lo, hi): (V3, V3) = a.bounds(true)
+    let whole: bool = a.kind == OBJECTS
+    let mid: V3 = lo.lerp(hi, 0.5)
+    let base: V3 = if whole { v3(mid.x, lo.y, mid.z) } else { mid }
+    if what == "turn" {
+        let .Some(k) = ask_choice(v, "axis", ["x", "y", "z"])? else { fail AskError { why: "\"turn\" needs \"axis\", x, y or z, and \"degrees\"." } }
+        let .Some(d) = ask_num(v, "degrees", -3600.0, 3600.0)? else { fail AskError { why: "\"turn\" needs \"degrees\"." } }
+        a.step_now(Fresh { op: OP_TURN, n: k.to_u32(), a: d, b: if whole { 0.0 } else { 1.0 }, gap: ask_v3(v, "around")? ?? (if whole { a.m.hub() ?? mid } else { mid }) })
+        return
+    }
+    let m: M4 = m4_move(V3 {})
+    if what == "move" {
+        let d: V3 = if ask_v3(v, "to")? is .Some(t) { t.sub(base) } else if ask_v3(v, "by")? is .Some(b) { b } else { fail AskError { why: "\"move\" needs \"by\" or \"to\"." } }
+        m = m4_move(d)
+    } else {
+        let s: V3 = v3(1.0, 1.0, 1.0)
+        let size: V3 = hi.sub(lo)
+        if ask_v3(v, "size")? is .Some(w) { for j in 0..3u64 { if size.at(j) > 1e-5 { s = s.with(j, std.f32.max(w.at(j), 0.0001) / size.at(j)) } } }
+        else if v.get_view("by") is .Some(x) { if x.as_f64() is .Some(f) { let q: f32 = ask_fit(f, 0.0, 1000.0); s = v3(q, q, q) } else { s = ask_v3(v, "by")? ?? s } }
+        else { fail AskError { why: "\"scale\" needs \"by\" or \"size\"." } }
+        for j in 0..3u64 { s = s.with(j, std.f32.clamp(s.at(j), 0.0, 10000.0)) }
+        m = m4_scale(s, ask_v3(v, "around")? ?? base)
+    }
+    let was: Model = a.m.clone()
+    a.move_by(m, !whole)
+    a.did_shape(if what == "move" { "Move" } else { "Scale" }, was)
+}
+priv fn App.ask_copy(mut a: App, v: std.json.Value) fails { AskError } {
+    let .Some(by) = ask_v3(v, "by")? else { fail AskError { why: "\"duplicate\" needs \"by\": [x, y, z] from the part to its copy." } }
+    let was: Model = a.m.clone()
+    let more: Vec<Obj> = []
+    let ids: Vec<(u32, u32)> = []
+    for o in mut a.m.objs { if o.sel { let c: Obj = o.clone(); o.sel = false; for f in mut c.f { f.mapped = false }; more.push(c) } }
+    for c in mut more {
+        a.m.next += 1
+        ids.push((c.id, a.m.next))
+        c.id = a.m.next
+        c.name = ask_word(v, "name") ?? c.name
+        c.transform(m4_move(by), false)
+    }
+    for c in mut more { for q in ids { if c.up == q.0 { c.up = q.1; break } } }
+    let at: u64 = a.m.objs.len()
+    a.m.objs.append_move(more)
+    for i in at..a.m.objs.len() { let s: str = a.m.objs[i].name.clone(); a.m.objs[i].name = ""; a.m.objs[i].name = a.free_name(s) }
+    a.fix()
+    a.did_shape("Duplicate", was)
+}
+/// What a part is, and not where its points are.
+priv fn App.ask_trait(mut a: App, v: std.json.Value, what: str) fails { AskError } {
+    if !ask_has(v, "part") { fail AskError { why: "\"$what\" needs \"part\"." } }
+    if what == "detail" {
+        let .Some(k) = ask_choice(v, "level", ["quarter", "half", "normal", "double", "4 times"])? else { fail AskError { why: "\"detail\" needs \"level\": quarter, half, normal, double or 4 times." } }
+        a.ask_pick(v)?
+        if a.kind != OBJECTS && a.kind != FACES { fail AskError { why: "\"detail\" works on parts and faces." } }
+        let was: Model = a.m.clone()
+        let kind: u8 = a.kind
+        for o in mut a.m.objs { if o.hidden || o.locked { continue }; let all: bool = kind == OBJECTS && o.sel; for f in mut o.f { if all || (kind == FACES && f.sel) { f.fine = k.to_i32() - 2 } } }
+        a.did_shape("Texture detail", was)
+        a.repack(false)
+        return
+    }
+    let on: Vec<bool> = a.ask_parts(v)?
+    let was: Model = a.m.clone()
+    let step: str = ""
+    for i in 0..on.len() {
+        if !on[i] { continue }
+        match what {
+            "hide" => { a.m.objs[i].hidden = true; step = "Hide" }
+            "show" => { a.m.objs[i].hidden = false; step = "Show" }
+            "smooth" => { a.m.objs[i].smooth = ask_num(v, "degrees", 0.0, 180.0)? ?? 40.0; step = "Round shading" }
+            "rename" => { let .Some(s) = ask_word(v, "name") else { fail AskError { why: "\"rename\" needs \"name\"." } }; a.m.objs[i].name = ""; a.m.objs[i].name = a.free_name(s.trim()); step = "Rename" }
+            "mirror" => {
+                let .Some(k) = ask_choice(v, "across", ["off", "x", "y", "z"])? else { fail AskError { why: "\"mirror\" needs \"across\": x, y, z or off." } }
+                a.m.objs[i].mirror = k.to_u8()
+                if k > 0 { a.m.objs[i].pivot = a.m.objs[i].pivot.with(k - 1, ask_num(v, "at", -10000.0, 10000.0)? ?? 0.0); a.m.objs[i].pin = true }
+                step = "Mirror"
+            }
+            _ => {
+                let to: str = ask_word(v, "to") ?? ""
+                if ask_low(to) == "nothing" { a.m.objs[i].up = 0 } else {
+                    let .Some(j) = ask_find(a.m.ask_part_names(), to) else { fail AskError { why: "\"attach\" needs \"to\", the name of a part, or \"nothing\"." } }
+                    if j == i || a.m.hangs_on(j, i) { fail AskError { why: "\"$to\" already hangs on that part." } }
+                    a.m.objs[i].up = a.m.objs[j].id
+                }
+                if ask_v3(v, "at")? is .Some(p) { a.m.objs[i].pivot = p; a.m.objs[i].pin = true }
+                step = "Attach"
+            }
+        }
+    }
+    a.pick_none()
+    a.kind = OBJECTS
+    for i in 0..on.len() { a.m.objs[i].sel = on[i] && !a.m.objs[i].hidden }
+    a.did_shape(step, was)
+}
+fn Model.ask_part_names(m: Model) -> Vec<str> { let r: Vec<str> = []; for o in m.objs { r.push(o.name.clone()) }; r }
+
+// ---------- Undo ----------
+
+priv fn App.ask_undo(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "steps", "redo", "theirs"])?
+    let n: u64 = (ask_num(v, "steps", 1.0, 400.0)? ?? 1.0).to_u64()
+    let (redo, theirs): (bool, bool) = (ask_yes(v, "redo", false), ask_yes(v, "theirs", false))
+    let done: Vec<str> = []
+    let why: str = ""
+    for _ in 0..n {
+        let all: view Vec<Step> = if redo { a.redo } else { a.undo }
+        if all.len() == 0 { why = if redo { "There is nothing more to redo." } else { "There is nothing more to undo." }; break }
+        let s: view Step = all[all.len() - 1]
+        if !s.asked && !theirs { why = "The next step, \"${s.name}\", is the person's. Ask them before you take it back, then say \"theirs\": true."; break }
+        done.push(s.name.clone())
+        if redo { a.go_on() } else { a.go_back() }
+    }
+    if done.len() == 0 { fail AskError { why } }
+    a.u.toast("Claude ${if redo { "redid" } else { "undid" }}: ${ask_steps(done)}")
+    "${if redo { "Redone" } else { "Undone" }}: ${ask_steps(done)}. $why"
+}
+
+// ---------- Pictures ----------
+
+priv const ASK_MAPS: [str; 12] = ["finished", "color", "normal", "roughness", "metal", "specular", "height", "shade", "glow", "clay", "checks", "wire"]
+priv const ASK_FROM: [str; 8] = ["front", "back", "right", "left", "top", "bottom", "corner", "back corner"]
+fn ask_lights() -> Vec<str> { let r: Vec<str> = []; for i in 0..lights_count() { r.push(lights_name(i)) }; r }
+/// A camera from "from": a side, a corner, or degrees around and up.
+priv fn ask_camera(mut c: Camera, v: std.json.Value) -> bool fails { AskError } {
+    if !ask_has(v, "from") { return false }
+    if ask_word(v, "from").is_none() { let .Some(t) = ask_v2(v, "from")? else { return false }; c.yaw = t.x * std.f32.PI / 180.0; c.pitch = std.f32.clamp(t.y, -90.0, 90.0) * std.f32.PI / 180.0; c.flat = false; return true }
+    let .Some(k) = ask_choice(v, "from", ASK_FROM)? else { return false }
+    if k < 6 { c = c.from_side(k.to_u8()) } else { c.flat = false; c.yaw = if k == 6 { 0.6 } else { 0.6 + std.f32.PI }; c.pitch = 0.36 }
+    true
+}
+priv fn App.ask_picture(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "part", "faces", "near", "within", "from", "map", "flat", "light", "turn", "style", "close", "size", "alone", "mark"])?
+    let show: u64 = ask_choice(v, "map", ASK_MAPS)? ?? 0
+    let (none, mode): (Hand, u64) = (a.m.hand(a.kind), a.mode)
+    a.mode = MODEL
+    a.finish()
+    let some: bool = ask_has(v, "part") || ask_has(v, "faces")
+    if some { a.ask_pick(v)? } else { a.pick_none() }
+    let side: u32 = a.s.side
+    if ask_yes(v, "flat", false) {
+        // The texture itself, whole or the part that holds the faces.
+        if show > 8 { fail AskError { why: "The flat texture has no $show." } }
+        let (x0, y0, x1, y1): (u32, u32, u32, u32) = (0, 0, side, side)
+        if some {
+            let (lo, hi): (V2, V2) = (v2(1e9, 1e9), v2(-1e9, -1e9))
+            for o in a.m.objs { for f in o.f { if (a.kind == OBJECTS && o.sel) || f.sel { for c in f.c { lo = v2(std.f32.min(lo.x, c.uv.x), std.f32.min(lo.y, c.uv.y)); hi = v2(std.f32.max(hi.x, c.uv.x), std.f32.max(hi.y, c.uv.y)) } } } }
+            let s: f32 = side.to_f32()
+            let fit: F32ToDot = F32ToDot { most: s }
+            x0 = fit.at(std.f32.floor(lo.x * s) - 1.0); y0 = fit.at(std.f32.floor(lo.y * s) - 1.0); x1 = fit.at(std.f32.ceil(hi.x * s) + 1.0); y1 = fit.at(std.f32.ceil(hi.y * s) + 1.0)
+            if x1 <= x0 || y1 <= y0 { x0 = 0; y0 = 0; x1 = side; y1 = side }
+        }
+        a.new_shape = true
+        return "@map $show $x0 $y0 $x1 $y1\nThe ${ASK_MAPS[show]} of the flat texture, dots $x0 to $x1 across and $y0 to $y1 down."
+    }
+    let (lo, hi): (V3, V3) = a.bounds(some)
+    if hi.dist(lo) < 1e-6 { lo = lo.sub(v3(0.05, 0.05, 0.05)); hi = hi.add(v3(0.05, 0.05, 0.05)) }
+    let h: u32 = (ask_num(v, "size", 128.0, 1536.0)? ?? 640.0).to_u32()
+    let w: u32 = h * 4 / 3
+    let c: Camera = Camera {}
+    c.yaw = 0.6; c.pitch = 0.36
+    if !ask_camera(mut c, v)? && some && a.kind == FACES {
+        // Straight at the faces.
+        let n: V3 = a.ask_frame(a.ask_faces()).n
+        c.yaw = if std.f32.abs(n.y) > 0.99 { 0.0 } else { std.f32.atan2(n.x, n.z) }
+        c.pitch = std.f32.asin(std.f32.clamp(n.y, -1.0, 1.0))
+        c.flat = true
+    }
+    c.frame(lo, hi, w.to_f32() / h.to_f32())
+    c.dist /= ask_num(v, "close", 0.1, 20.0)? ?? 1.15
+    let (alone, mark): (bool, bool) = (some && ask_yes(v, "alone", false), some && ask_yes(v, "mark", false))
+    let hidden: Vec<bool> = []
+    let kind: u8 = a.kind
+    for o in mut a.m.objs { hidden.push(o.hidden); if alone && !(if kind == OBJECTS { o.sel } else { o.selected_verts(kind).len() > 0 }) { o.hidden = true }; if mark && kind == OBJECTS && o.sel { o.select_all(FACES) } }
+    a.bare = !mark
+    if mark { a.kind = FACES }
+    a.build_shape()
+    a.bare = false
+    let (all_lo, all_hi): (V3, V3) = a.bounds(false)
+    let st: Stage = if all_hi.dist(all_lo) < 1e-6 { Stage {} } else { Stage.of(all_lo, all_hi) }
+    for i in 0..hidden.len() { a.m.objs[i].hidden = hidden[i] }
+    let k: Shot = a.stand.k
+    let l: Lights = a.stand.l
+    if ask_choice(v, "light", ask_lights())? is .Some(i) { l = lights_at(i) }
+    if ask_num(v, "turn", -360.0, 360.0)? is .Some(t) { l.turn = t }
+    if ask_choice(v, "style", ["clean", "playstation", "32x"])? is .Some(s) { k.styled(s.to_u8()); if s == 0 { k.filter = 2 } }
+    k.show = show.to_u8()
+    if show >= 9 { k = Shot { show: show.to_u8(), filter: 2, tint: [255, 138, 40] } }
+    a.shown = AskShot { shot: k.pack(c, l, st, w.to_f32(), h.to_f32(), 1.0, side, (a.now / 1000.0).to_f32()), w, h }
+    if show == 0 { let photo: Option<Sphere> = if l.picture != 0 && a.sky.len() > 0 { .Some(a.sky[0].clone()) } else { .None }; a.shown.sky_w = if l.picture != 0 { 512 } else { 256 }; a.shown.sky = l.env(photo, a.shown.sky_w) }
+    // The page draws its own again afterwards.
+    a.new_shape = true
+    a.new_sky = 2
+    a.m.give_hand(none)
+    a.mode = mode
+    "@shot $w $h ${a.shown.sky.len()} ${a.shown.sky_w}"
+}
+@derive(Copy) priv struct F32ToDot { most: f32 }
+priv fn F32ToDot.at(k: F32ToDot, x: f32) -> u32 { std.f32.clamp(x, 0.0, k.most).to_u32() }
+
+/// Changes what the person sees: the tab, the side, the map, the light, and what is picked.
+priv fn App.ask_show(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "tab", "from", "map", "light", "turn", "exposure", "style", "part", "faces", "near", "within"])?
+    let light: bool = ask_has(v, "light") || ask_has(v, "turn") || ask_has(v, "exposure") || ask_has(v, "style")
+    let tab: Option<u64> = ask_choice(v, "tab", ["model", "texture", "paint", "preview"])?
+    let map: Option<u64> = ask_choice(v, "map", ASK_MAPS[..9])?
+    let was: Stand = a.stand
+    let now: Stand = a.stand
+    if ask_choice(v, "light", ask_lights())? is .Some(i) { let t: f32 = now.l.turn; now.l = lights_at(i); now.l.turn = t }
+    now.l.turn = ask_num(v, "turn", -180.0, 180.0)? ?? now.l.turn
+    now.l.exposure = ask_num(v, "exposure", -4.0, 4.0)? ?? now.l.exposure
+    if ask_choice(v, "style", ["clean", "playstation", "32x"])? is .Some(s) { now.k.styled(s.to_u8()); if s == 0 { now.k.filter = 2 } }
+    let to: Camera = a.ports[0].cam
+    let turned: bool = ask_camera(mut to, v)?
+    if ask_has(v, "part") || ask_has(v, "faces") {
+        let t: u64 = tab ?? a.mode
+        let (kind, mode): (u8, u64) = (a.kind, a.mode)
+        a.mode = MODEL
+        try { a.ask_pick(v)? } catch { AskError { why } => { a.kind = kind; a.mode = mode; let h: Hand = a.theirs.clone(); a.m.give_hand(h); fail AskError { why } } }
+        a.mode = mode
+        if t != MODEL && a.kind != FACES { a.set_kind(FACES) }
+        a.fresh = Fresh {}
+        a.new_tint = true
+    }
+    if tab is .Some(t) { a.go(t) } else if (light || map.is_some()) && a.mode != PREVIEW { a.go(PREVIEW) }
+    if light { a.stand = now; a.new_sky = 2; a.asked = true; a.did(Step { name: "Light", stand: [was] }); a.asked = false }
+    if map is .Some(k) { if a.mode == MODEL { a.go(PREVIEW) }; a.show = k.to_u8() }
+    if turned {
+        let (lo, hi): (V3, V3) = a.bounds(false)
+        let r: Rect = a.ports[0].r
+        to.frame(lo, hi, if r.h > 1.0 { r.w / r.h } else { 1.4 })
+        a.turn = [Turn { from: a.ports[0].cam, to }]
+    }
+    "The person sees it."
+}
+
+// ---------- Files ----------
+
+priv fn App.ask_import(mut a: App, v: std.json.Value, bytes: [u8]) -> str fails { AskError } {
+    ask_known(v, ["do", "name", "replace"])?
+    let name: str = ask_word(v, "name") ?? "model.glb"
+    let dot: u64 = name.rfind(".") catch { _ => name.len() }
+    let (base, end): (str, str) = (name[..dot].clone(), std.text.ascii_lower_str(name[dot..].clone()))
+    let got: Loaded = try { if end == ".obj" { ObjFile.read(bytes)? } else if end == ".fbx" { Fbx.read(bytes)? } else { Glb.read(bytes, std.mem.take(mut a.ktx))? } } catch { FileError { why } => { fail AskError { why: "$name: $why" } } }
+    let n: u64 = a.asked_for.len()
+    a.mode = MODEL
+    a.take_in(got, base)
+    if a.asked_for.len() == n { fail AskError { why: if a.u.notes.len() > 0 { a.u.notes[a.u.notes.len() - 1].0.clone() } else { "$name holds nothing to bring in." } } }
+    a.hand = a.m.hand(OBJECTS)
+    // The state is told as the person will find it.
+    a.ask_state()
+}
+priv fn App.ask_export(mut a: App, v: std.json.Value) -> str fails { AskError } {
+    ask_known(v, ["do", "kind"])?
+    let k: u64 = ask_choice(v, "kind", ["glb", "obj", "textures"])? ?? 0
+    a.mode = MODEL
+    let n: u64 = a.errands.len()
+    a.export(k.to_u8())
+    if a.errands.len() == n { fail AskError { why: "There is nothing to export." } }
+    let s: str = ""
+    for w in a.made_wrong { s.push("It may not work in other programs: $w.\n") }
+    a.made = ""
+    s.trim()
+}
+/// The project as a file. It counts as saved once the file is there, and if nothing changed since.
+priv fn App.ask_save(mut a: App) -> str { a.errands.push(Errand { kind: 1, about: FOR_PROJECT, name: "${file_name(a.title)}.bmesh", bytes: a.project(true) }); "@changes ${a.changes % 1000000}" }
+priv fn App.ask_title(mut a: App, v: std.json.Value) -> str fails { AskError } { let .Some(t) = ask_word(v, "name") else { fail AskError { why: "\"name\" is missing." } }; if t.trim().len() == 0 { fail AskError { why: "\"name\" is empty." } }; a.title = t.trim(); a.touched(); "The project is called \"${a.title}\"." }
+priv fn App.ask_open(mut a: App, v: std.json.Value, what: str, bytes: [u8]) -> str fails { AskError } {
+    ask_known(v, ["do", "name", "lose"])?
+    if !a.saved && !ask_yes(v, "lose", false) { fail AskError { why: "\"${a.title}\" isn't saved. Save it first, or ask the person whether it can go." } }
+    if what == "new" { a.start(); return "+A new project with one box." }
+    let name: str = ask_word(v, "name") ?? "project.bmesh"
+    a.load(bytes) catch { FileError { why } => { fail AskError { why: "$name: $why" } } }
+    let dot: u64 = name.rfind(".") catch { _ => name.len() }
+    a.title = name[..dot].clone()
+    a.saved = true
+    a.kept_at = a.changes
+    a.errands.push(Errand { kind: 3, bytes: a.project(false) })
+    a.u.toast("Claude opened ${a.title}")
+    "+${a.ask_state()}"
+}

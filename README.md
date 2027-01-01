@@ -66,6 +66,20 @@ Preview > Export makes GLBs smaller, often by half. Blender and web pages open t
 
 Where the palettes come from: [docs/palettes.md](docs/palettes.md).
 
+## Let Claude work in it
+
+Run this once in the folder of blood-mesh:
+
+```
+claude mcp add --scope user blood-mesh -- node "$PWD/mcp.mjs"
+```
+
+Then start Claude Code anywhere and say what to make, such as "make a CRT TV in blood-mesh". The page opens by itself, and Claude works in it while you watch. It makes the shape, then goes through the textures and maps part by part and asks you about each.
+
+![A wood grain television that Claude made in the page: the shape, textured, and from behind](docs/pictures/claude.jpg)
+
+You can work in the page at the same time. Claude waits while you hold the mouse, every step of Claude's can be undone with Ctrl Z, and Claude asks before it undoes one of yours. With [Bob](https://github.com/Bndrwe/bob) or [Sculta](https://github.com/wrong-nebula/sculta) installed, Claude writes the shape as a script. Without them it builds with the tools here. Only programs on your computer can reach it, other websites can't.
+
 ## Change it
 
 Needs Blood 0.0.29.

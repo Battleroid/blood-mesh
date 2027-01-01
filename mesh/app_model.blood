@@ -575,7 +575,7 @@ pub fn App.free_name(a: App, name: str) -> str {
 // ---------- Ready-made shapes ----------
 
 const SHAPES: [str; 12] = ["Box", "Wedge", "Pyramid", "Cylinder", "Cone", "Tube", "Ball", "Ring", "Plane", "Stairs", "Arch", "Cable"]
-priv fn Fresh.obj(k: Fresh) -> Obj {
+fn Fresh.obj(k: Fresh) -> Obj {
     let r: f32 = k.size.x * 0.5
     let o: Obj = match k.kind {
         1 => Obj.wedge(k.size), 2 => Obj.pyramid(k.size), 3 => Obj.cylinder(r, k.size.y, k.sides), 4 => Obj.cone(r, k.size.y, k.sides), 5 => Obj.tube(r, std.f32.max(r - k.wall, r * 0.02), k.size.y, k.sides),

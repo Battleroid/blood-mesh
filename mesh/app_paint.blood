@@ -628,7 +628,7 @@ pub fn App.aim(a: App, mut p: Place) -> bool {
     if a.kind != FACES { return false }
     a.aim_picked(mut p)
 }
-priv fn App.aim_picked(a: App, mut p: Place) -> bool {
+fn App.aim_picked(a: App, mut p: Place) -> bool {
     for o in a.m.objs {
         if o.hidden || o.selected_verts(FACES).len() == 0 { continue }
         let n: V3 = V3 {}
@@ -650,7 +650,7 @@ priv fn App.aim_picked(a: App, mut p: Place) -> bool {
     false
 }
 /// The picked faces hang together and look about the same way, like curved glass: one picture goes on all of them.
-priv fn App.one_side(a: App) -> bool {
+fn App.one_side(a: App) -> bool {
     let n: u64 = 0
     let one: bool = true
     for o in a.m.objs {

@@ -1,0 +1,270 @@
+namespace blood_mesh
+// Reads what Claude asks for: words, numbers and colors out of JSON, and which parts, faces, edges and points are meant.
+
+/// Why something can't be done, in words for Claude.
+pub struct AskError { pub why: str }
+
+// ---------- Values ----------
+
+/// Every name has to be one of `known`, so that a wrong one isn't passed over in silence.
+fn ask_known(v: std.json.Value, known: [str]) fails { AskError } {
+    match v {
+        .Object { keys, .. } => { for i in 0..v.len() { let k: str = keys[i].clone(); if !ask_in(known, k) { fail AskError { why: "\"$k\" isn't known here. Known: ${ask_names(known)}." } } } }
+        _ => { fail AskError { why: "This has to be an object." } }
+    }
+}
+fn ask_in(all: [str], s: str) -> bool { for n in all { if n == s { return true } }; false }
+fn ask_names(all: [str]) -> str { let s: str = ""; for n in all { if n.len() == 0 { continue }; if s.len() > 0 { s.push(", ") }; s.push(n) }; s }
+fn ask_low(s: str) -> str { std.text.ascii_lower_str(s.trim()) }
+/// Where a name is in a list, upper and lower case being the same.
+fn ask_find(all: [str], s: str) -> Option<u64> { let w: str = ask_low(s); for i in 0..all.len() { if ask_low(all[i]) == w { return .Some(i) } }; .None }
+fn ask_has(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { !x.is_null() } else { false } }
+fn ask_word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+fn ask_yes(v: std.json.Value, key: str, or: bool) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? or } else { or } }
+/// One of a list of names, as its place in it.
+fn ask_choice(v: std.json.Value, key: str, all: [str]) -> Option<u64> fails { AskError } {
+    if !ask_has(v, key) { return .None }
+    let .Some(s) = ask_word(v, key) else { fail AskError { why: "\"$key\" has to be one of: ${ask_names(all)}." } }
+    let .Some(i) = ask_find(all, s) else { fail AskError { why: "\"$s\" isn't known for \"$key\". There are: ${ask_names(all)}." } }
+    .Some(i)
+}
+fn ask_num(v: std.json.Value, key: str, lo: f32, hi: f32) -> Option<f32> fails { AskError } {
+    if !ask_has(v, key) { return .None }
+    let .Some(x) = v.get_view(key) else { return .None }
+    let .Some(n) = x.as_f64() else { fail AskError { why: "\"$key\" has to be a number." } }
+    .Some(ask_fit(n, lo, hi))
+}
+fn ask_fit(n: f64, lo: f32, hi: f32) -> f32 { let x: f32 = n.to_f32(); if x > lo { if x < hi { x } else { hi } } else { lo } }
+priv fn ask_row(x: std.json.Value, key: str, n: u64) -> [f32; 4] fails { AskError } {
+    let o: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if !x.is_array() || x.len() != n { fail AskError { why: "\"$key\" has to be $n numbers in a list." } }
+    for i in 0..std.num.min(n, 4) { let .Some(q) = x.at_view(i) else { continue }; let .Some(f) = q.as_f64() else { fail AskError { why: "\"$key\" has to be $n numbers in a list." } }; o[i] = ask_fit(f, -10000.0, 10000.0) }
+    o
+}
+fn ask_four(x: std.json.Value, key: str) -> [f32; 4] fails { AskError } { ask_row(x, key, 4)? }
+fn ask_v3(v: std.json.Value, key: str) -> Option<V3> fails { AskError } { if !ask_has(v, key) { return .None }; let .Some(x) = v.get_view(key) else { return .None }; let r: [f32; 4] = ask_row(x, key, 3)?; .Some(v3(r[0], r[1], r[2])) }
+fn ask_v2(v: std.json.Value, key: str) -> Option<V2> fails { AskError } { if !ask_has(v, key) { return .None }; let .Some(x) = v.get_view(key) else { return .None }; let r: [f32; 4] = ask_row(x, key, 2)?; .Some(v2(r[0], r[1])) }
+/// A list of points. One point alone counts as a list.
+fn ask_points(v: std.json.Value, key: str, wide: u64) -> Vec<V3> fails { AskError } {
+    let o: Vec<V3> = []
+    if !ask_has(v, key) { return o }
+    let .Some(x) = v.get_view(key) else { return o }
+    let many: bool = if x.at_view(0) is .Some(q) { q.is_array() } else { false }
+    if !many { let r: [f32; 4] = ask_row(x, key, wide)?; o.push(v3(r[0], r[1], r[2])); return o }
+    for i in 0..std.num.min(x.len(), 20000) { let .Some(q) = x.at_view(i) else { continue }; let r: [f32; 4] = ask_row(q, key, wide)?; o.push(v3(r[0], r[1], r[2])) }
+    o
+}
+/// A color such as "#c0a060".
+fn ask_color(v: std.json.Value, key: str) -> Option<[u8; 3]> fails { AskError } {
+    if !ask_has(v, key) { return .None }
+    if ask_hex(ask_word(v, key) ?? "") is .Some(c) { return .Some(c) }
+    fail AskError { why: "\"$key\" has to be a color such as \"#c0a060\"." }
+}
+fn ask_hex(s: str) -> Option<[u8; 3]> {
+    let n: Vec<u8> = []
+    for c in std.bytes.of_str(s) { if c == 35 && n.len() == 0 { continue }; let h: u8 = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { return .None }; n.push(h) }
+    if n.len() == 3 { return .Some([n[0] * 17, n[1] * 17, n[2] * 17]) }
+    if n.len() != 6 { return .None }
+    .Some([n[0] * 16 + n[1], n[2] * 16 + n[3], n[4] * 16 + n[5]])
+}
+
+// ---------- Writing ----------
+
+/// A number with as few digits as it needs, three behind the point at the most.
+fn ask_show(x: f32) -> str {
+    let s: str = ui_number(x, 3, "")
+    let n: u64 = s.len()
+    while n > 1 && s.contains(".") && s.byte(n - 1) == '0' { n -= 1 }
+    if n > 1 && s.byte(n - 1) == '.' { n -= 1 }
+    s[0..n].clone()
+}
+fn ask_show3(p: V3) -> str { "${ask_show(p.x)}, ${ask_show(p.y)}, ${ask_show(p.z)}" }
+fn ask_show_color(c: [u8; 3]) -> str { let d: str = "0123456789abcdef"; let b: Vec<u8> = [35]; for x in c { b.push(d.byte((x / 16).to_u64())); b.push(d.byte((x % 16).to_u64())) }; std.text.from_utf8_lossy(b) }
+
+// ---------- What is picked ----------
+
+/// What is picked in a shape, kept apart from it. It can be put back as long as an object has as many faces and points as before.
+pub struct Hand { pub kind: u8 = 0, pub all: Vec<HandPart> = [] }
+pub struct HandPart { pub id: u32, pub sel: bool, pub faces: u64, pub points: u64, pub f: Vec<u64> = [], pub v: Vec<u64> = [], pub e: Vec<u64> = [] }
+pub fn Model.hand(m: Model, kind: u8) -> Hand {
+    let h: Hand = Hand { kind }
+    for o in m.objs {
+        let p: HandPart = HandPart { id: o.id, sel: o.sel, faces: o.f.len(), points: o.v.len(), e: o.marks.clone() }
+        for i in 0..o.f.len() { if o.f[i].sel { p.f.push(i) } }
+        for i in 0..o.v.len() { if o.v[i].sel { p.v.push(i) } }
+        h.all.push(move p)
+    }
+    h
+}
+pub fn Model.give_hand(mut m: Model, h: Hand) {
+    for o in mut m.objs {
+        o.sel = false
+        o.select_none()
+        for p in h.all {
+            if p.id != o.id { continue }
+            o.sel = p.sel
+            if p.faces != o.f.len() || p.points != o.v.len() { continue }
+            for i in p.f { o.f[i].sel = true }
+            for i in p.v { o.v[i].sel = true }
+            o.marks = p.e.clone()
+        }
+    }
+}
+
+const ASK_SIDES: [str; 6] = ["front", "back", "right", "left", "top", "bottom"]
+fn ask_way(i: u64) -> V3 { [v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0), v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0)][std.num.min(i, 5)] }
+/// The side a direction looks to, with "about" before it if it is slanted.
+fn ask_side(n: V3) -> str {
+    let best: u64 = 0
+    for i in 1..6u64 { if n.dot(ask_way(i)) > n.dot(ask_way(best)) + 1e-4 { best = i } }
+    if n.dot(ask_way(best)) > 0.995 { ASK_SIDES[best].clone() } else { "about ${ASK_SIDES[best]}" }
+}
+/// The names that say what is meant.
+const ASK_PICK: [str; 6] = ["part", "faces", "edges", "points", "near", "within"]
+
+/// Which objects are meant: those named in "part", or all that can be seen and changed.
+pub fn App.ask_parts(a: App, v: std.json.Value) -> Vec<bool> fails { AskError } {
+    let r: Vec<bool> = Vec.filled(a.m.objs.len(), false)
+    let names: Vec<str> = []
+    if v.get_view("part") is .Some(x) {
+        if x.as_str() is .Some(s) {
+            // What the person picked, whole or in part.
+            if (ask_low(s) == "picked" || ask_low(s) == "last") && ask_find(a.m.ask_part_names(), s).is_none() {
+                let h: view Hand = if ask_low(s) == "picked" { a.theirs } else { a.hand }
+                let any: bool = false
+                for i in 0..r.len() { for p in h.all { if p.id == a.m.objs[i].id && !a.m.objs[i].locked && (if h.kind == OBJECTS { p.sel } else { p.f.len() + p.v.len() + p.e.len() > 0 }) { r[i] = true; any = true } } }
+                if !any { fail AskError { why: "Nothing is picked." } }
+                return r
+            }
+            names.push(s)
+        }
+        else { for i in 0..x.len() { if x.at_view(i) is .Some(q) { if q.as_str() is .Some(s) { names.push(s) } } }; if !x.is_null() && names.len() == 0 { fail AskError { why: "\"part\" has to be a name or a list of names." } } }
+    }
+    if names.len() == 0 { for i in 0..r.len() { r[i] = !a.m.objs[i].hidden && !a.m.objs[i].locked }; return r }
+    let all: Vec<str> = []
+    for o in a.m.objs { all.push(o.name.clone()) }
+    for s in names {
+        let .Some(i) = ask_find(all, s) else { fail AskError { why: if all.len() == 0 { "There are no parts yet." } else { "There is no part \"$s\". There are: ${ask_names(all)}." } } }
+        if a.m.objs[i].locked { fail AskError { why: "\"$s\" is locked. Only the person can unlock it, with the lock in the list of objects." } }
+        r[i] = true
+    }
+    r
+}
+/// Picks what is meant and sets the kind that goes with it: whole parts, or faces, edges or points if they are named.
+pub fn App.ask_pick(mut a: App, v: std.json.Value) fails { AskError } {
+    let on: Vec<bool> = a.ask_parts(v)?
+    let given: u64 = 0
+    let kind: u8 = OBJECTS
+    let key: str = ""
+    for k in 1..4u64 { let n: str = ["", "faces", "edges", "points"][k].clone(); if ask_has(v, n) { given += 1; kind = k.to_u8(); key = n } }
+    if given > 1 { fail AskError { why: "Name faces, edges or points, not several of them." } }
+    let near: Vec<V3> = ask_points(v, "near", 3)?
+    let box: Vec<V3> = ask_points(v, "within", 3)?
+    if box.len() != 0 && box.len() != 2 { fail AskError { why: "\"within\" has to be two corners of a box: [[x, y, z], [x, y, z]]." } }
+    if kind == OBJECTS && near.len() + box.len() > 0 { fail AskError { why: "\"near\" and \"within\" need \"faces\", \"edges\" or \"points\" beside them." } }
+    a.pick_none()
+    a.kind = kind
+    if kind == OBJECTS { for i in 0..on.len() { a.m.objs[i].sel = on[i] }; if !a.any_picked() { fail AskError { why: "There is nothing to work on." } }; return }
+    let .Some(x) = v.get_view(key) else { return }
+    let w: str = ask_low(x.as_str() ?? "")
+    if w == "picked" || w == "last" {
+        let h: Hand = if w == "picked" { a.theirs.clone() } else { a.hand.clone() }
+        a.m.give_hand(h)
+        for i in 0..on.len() {
+            let whole: bool = a.m.objs[i].sel
+            a.m.objs[i].sel = false
+            if !on[i] { a.m.objs[i].select_none() } else if h.kind == OBJECTS { if whole { a.m.objs[i].select_all(kind) } } else if h.kind != kind { a.m.objs[i].convert(h.kind, kind) }
+        }
+    } else if x.is_array() && x.len() > 0 {
+        let n: u64 = 0
+        let at: u64 = 0
+        for i in 0..on.len() { if on[i] { n += 1; at = i } }
+        if n != 1 { fail AskError { why: "Numbers of $key need one \"part\"." } }
+        if kind == EDGES { fail AskError { why: "Edges have no numbers. Use \"sharp\", \"x\", \"y\", \"z\", \"all\" or \"picked\", with \"near\" or \"within\"." } }
+        for i in 0..x.len() {
+            let .Some(q) = x.at_view(i) else { continue }
+            let k: u64 = q.as_u64() ?? std.u64.MAX
+            let most: u64 = if kind == FACES { a.m.objs[at].f.len() } else { a.m.objs[at].v.len() }
+            if k >= most { fail AskError { why: "\"${a.m.objs[at].name}\" has $key 0 to ${std.num.max(most, 1) - 1}." } }
+            if kind == FACES { a.m.objs[at].f[k].sel = true } else { a.m.objs[at].v[k].sel = true }
+        }
+    } else if kind == FACES {
+        let side: Option<u64> = ask_find(ASK_SIDES, w)
+        if side.is_none() && w != "all" && w != "around" { fail AskError { why: "\"faces\" has to be front, back, left, right, top, bottom, around, all, picked, last, or numbers." } }
+        for i in 0..on.len() { if !on[i] { continue }; for f in 0..a.m.objs[i].f.len() { let n: V3 = a.m.objs[i].normal(f); if if side is .Some(s) { n.dot(ask_way(s)) > 0.75 } else { w == "all" || std.f32.abs(n.y) < 0.5 } { a.m.objs[i].f[f].sel = true } } }
+    } else if kind == EDGES {
+        let line: Option<u64> = ask_find(["x", "y", "z"], w)
+        if line.is_none() && w != "all" && w != "sharp" { fail AskError { why: "\"edges\" has to be sharp, x, y, z, all, picked or last." } }
+        for i in 0..on.len() {
+            if !on[i] { continue }
+            if w == "sharp" { a.m.objs[i].pick_sharp(30.0) } else { a.m.objs[i].select_all(EDGES) }
+            if line is .Some(k) { let keep: Vec<u64> = []; for e in a.m.objs[i].marks { let (p, q): (u32, u32) = edge_ends(e); if std.f32.abs(a.m.objs[i].pos(q).sub(a.m.objs[i].pos(p)).unit().at(k)) > 0.95 { keep.push(e) } }; a.m.objs[i].marks = keep }
+        }
+    } else {
+        if w != "all" { fail AskError { why: "\"points\" has to be all, picked, last, or numbers." } }
+        for i in 0..on.len() { if on[i] { a.m.objs[i].select_all(POINTS) } }
+    }
+    a.ask_narrow(near, box)
+    if !a.any_picked() { fail AskError { why: "No $key fit that. Look at the part to see what it has." } }
+}
+/// The middle of each picked face, edge or point: object, number, place. Edges go by their place in `marks`.
+priv fn App.ask_spots(a: App) -> Vec<(u64, u64, V3)> {
+    let r: Vec<(u64, u64, V3)> = []
+    for i in 0..a.m.objs.len() {
+        let o: view Obj = a.m.objs[i]
+        if a.kind == FACES { for f in 0..o.f.len() { if o.f[f].sel { r.push((i, f, o.middle(f))) } } }
+        else if a.kind == EDGES { for k in 0..o.marks.len() { let (p, q): (u32, u32) = edge_ends(o.marks[k]); r.push((i, k, o.pos(p).lerp(o.pos(q), 0.5))) } }
+        else { for k in 0..o.v.len() { if o.v[k].sel { r.push((i, k, o.v[k].p)) } } }
+    }
+    r
+}
+/// Keeps of what is picked what has its middle in a box, and of that the nearest to each point.
+priv fn App.ask_narrow(mut a: App, near: [V3], box: [V3]) {
+    if near.len() + box.len() == 0 { return }
+    let all: Vec<(u64, u64, V3)> = a.ask_spots()
+    if box.len() == 2 {
+        let (lo, hi): (V3, V3) = (box[0].min(box[1]), box[0].max(box[1]))
+        all.retain { q => q.2.x >= lo.x - 1e-4 && q.2.y >= lo.y - 1e-4 && q.2.z >= lo.z - 1e-4 && q.2.x <= hi.x + 1e-4 && q.2.y <= hi.y + 1e-4 && q.2.z <= hi.z + 1e-4 }
+    }
+    if near.len() > 0 {
+        let keep: Vec<(u64, u64, V3)> = []
+        for p in near { let best: f32 = 1e30; let at: u64 = std.u64.MAX; for i in 0..all.len() { let d: f32 = all[i].2.dist(p); if d < best { best = d; at = i } }; if at < all.len() { keep.push(all[at]) } }
+        all = keep
+    }
+    for i in 0..a.m.objs.len() {
+        let marks: Vec<u64> = []
+        if a.kind == EDGES { for q in all { if q.0 == i && !marks.contains(a.m.objs[i].marks[q.1]) { marks.push(a.m.objs[i].marks[q.1]) } } }
+        a.m.objs[i].select_none()
+        a.m.objs[i].marks = marks
+    }
+    for q in all { if a.kind == FACES { a.m.objs[q.0].f[q.1].sel = true } else if a.kind == POINTS { a.m.objs[q.0].v[q.1].sel = true } }
+}
+
+// ---------- A face seen straight on ----------
+
+/// Picked faces as one flat picture: to the right, up, their corners along those, and dots for each meter.
+@derive(Copy) pub struct AskFrame { pub r: V3 = V3 {}, pub u: V3 = V3 {}, pub n: V3 = V3 {}, pub lo: V2 = V2 {}, pub hi: V2 = V2 {}, pub fine: f32 = 0.0 }
+pub fn AskFrame.at(k: AskFrame, p: V3) -> V2 { v2((p.dot(k.r) - k.lo.x) * k.fine, (k.hi.y - p.dot(k.u)) * k.fine) }
+pub fn AskFrame.size(k: AskFrame) -> V2 { v2((k.hi.x - k.lo.x) * k.fine, (k.hi.y - k.lo.y) * k.fine) }
+/// `all`: objects and their faces. Up stays up. From above the back is up, from below the front.
+pub fn App.ask_frame(a: App, all: [(u64, u64)]) -> AskFrame {
+    let k: AskFrame = AskFrame { lo: v2(1e30, 1e30), hi: v2(-1e30, -1e30) }
+    let sum: V3 = V3 {}
+    let (wide, dots): (f32, f32) = (0.0, 0.0)
+    for q in all {
+        sum = sum.add(a.m.objs[q.0].area2(q.1))
+        let (from, to): (u64, u64) = a.s.chart.of(q.0, q.1)
+        for t in from..to { let c: Tri = a.s.chart.tris[t]; wide += c.p[1].sub(c.p[0]).cross(c.p[2].sub(c.p[0])).len(); dots += std.f32.abs(c.uv[1].sub(c.uv[0]).cross(c.uv[2].sub(c.uv[0]))) }
+    }
+    let n: V3 = sum.unit()
+    if n.len() < 0.5 { n = if all.len() > 0 { a.m.objs[all[0].0].normal(all[0].1) } else { ask_way(0) } }
+    let up: V3 = if n.y > 0.9 { v3(0.0, 0.0, -1.0) } else if n.y < -0.9 { v3(0.0, 0.0, 1.0) } else { v3(0.0, 1.0, 0.0) }
+    k.n = n
+    k.r = up.cross(n).unit()
+    k.u = n.cross(k.r).unit()
+    for q in all { for c in a.m.objs[q.0].f[q.1].c { let p: V3 = a.m.objs[q.0].pos(c.v); let s: V2 = v2(p.dot(k.r), p.dot(k.u)); k.lo = v2(std.f32.min(k.lo.x, s.x), std.f32.min(k.lo.y, s.y)); k.hi = v2(std.f32.max(k.hi.x, s.x), std.f32.max(k.hi.y, s.y)) } }
+    if k.lo.x > k.hi.x { k.lo = V2 {}; k.hi = V2 {} }
+    k.fine = if wide > 1e-12 { std.f32.sqrt(dots / wide) * a.s.side.to_f32() } else { 0.0 }
+    k
+}
+pub fn App.ask_faces(a: App) -> Vec<(u64, u64)> { let r: Vec<(u64, u64)> = []; for i in 0..a.m.objs.len() { if a.m.objs[i].hidden { continue }; for f in 0..a.m.objs[i].f.len() { if a.m.objs[i].f[f].sel { r.push((i, f)) } } }; r }
