@@ -20,6 +20,7 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 | Script | Does |
 |---|---|
 | `phone.mjs`, `tv.mjs [folder]` | model, paint and export a flip phone and a television, with what `hands.mjs` can do |
+| `flow.mjs [folder]` | slides a loop, picks a ring, moves softly, smooths |
 | `photos.mjs` | photos on a TV and a wall |
 | `plate.mjs` | a thin plate on a slab stays whole in the console styles |
 | `colors.mjs`, `pictures.mjs [folder]` | the palette editor and LUTs, and loose pictures and GIFs |
@@ -46,7 +47,7 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 
 ## Adding things
 
-- **A modeling step:** the work in `form.blood` or `edit.blood` as a method of `Obj` that leaves a closed shape closed, a test with odd selections, an `ACT_` number and a button in `app_model.blood`, and `Fresh.run` in `app_form.blood` if it has numbers.
+- **A modeling step:** the work in `form.blood`, `flow.blood` or `edit.blood` as a method of `Obj` that leaves a closed shape closed, a test with odd selections, an `ACT_` number and a button in `app_model.blood`, and `Fresh.run` in `app_form.blood` if it has numbers.
 - **A material:** `stuffs.blood`. **A light:** `light.blood`. **An icon:** `icons.blood`, drawn with lines in a 20 by 20 square.
 - **A palette:** `palettes.blood` and the files beside it, at the end of its group, with its source in `docs/palettes.md`. **A ready-made LUT:** `look_at` in `lut.blood`.
 - **A file format:** read it into `Loaded` and give that to `App.take_in`.

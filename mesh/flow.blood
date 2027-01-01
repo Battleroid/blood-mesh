@@ -239,7 +239,7 @@ pub fn Obj.turn_soft(mut o: Obj, k: V3, t: f32, at: V3, reach: f32) {
 // ---- Smoothing ----
 
 /// Smoothing stops before an object has more faces than this.
-pub const SMOOTH_MOST: u64 = 20000
+pub const SMOOTH_MOST: u64 = 10000
 pub const SMOOTH_STEPS: u32 = 4
 /// How often the selected faces can be smoothed.
 pub fn Obj.smooth_room(o: Obj) -> u32 {

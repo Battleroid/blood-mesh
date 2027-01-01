@@ -86,7 +86,8 @@ pub fn App.step_panel(mut a: App) {
         c = a.u.slider("Way", mut k.a, lo: -SLIDE_MOST, hi: SLIDE_MOST, reset: 0.0, mul: 100.0, unit: "%")
     } else if k.op == OP_SMOOTH {
         let s: f32 = k.n.to_f32()
-        c = a.u.slider("Steps", mut s, lo: 1.0, hi: std.num.max(a.undo[n - 1].shape[0].smooth_room(k.b != 0.0), 2).to_f32(), step: 1.0, reset: 1.0)
+        let most: u32 = a.undo[n - 1].shape[0].smooth_room(k.b != 0.0)
+        if most > 1 { c = a.u.slider("Steps", mut s, lo: 1.0, hi: most.to_f32(), step: 1.0, reset: 1.0) }
         k.n = std.f32.round(s).to_u32()
         c = c.or(a.u.slider("Roundness", mut k.a, lo: 0.0, hi: 1.0, reset: 1.0, mul: 100.0, unit: "%"))
     } else if k.op == OP_REPEAT {
