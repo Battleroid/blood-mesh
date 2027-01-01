@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 /// Bricks in light that falls off to the right.
 priv fn photo_wall(w: u32, h: u32) -> Picture {
     let p: Picture = Picture { w, h }

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The shape: objects made of flat faces with any number of corners. 1 unit is 1 meter, y is up, corners run counterclockwise seen from outside.
 
 @derive(Copy) pub struct Corner { pub v: u32, pub uv: V2 = V2 {} }

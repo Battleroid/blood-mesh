@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn lut_near(a: V3, b: V3, e: f32) -> bool { a.sub(b).len() < e }
 priv fn lut_same(l: Lut, e: f32) -> bool {

@@ -16,7 +16,7 @@ function build() {
   const to = mkdtempSync(join(tmpdir(), 'bm-scene-')); try {
     mkdirSync(join(to, 'mesh')); for (const f of readdirSync(join(ROOT, 'mesh'))) if (!f.endsWith('_tests.blood')) cpSync(join(ROOT, 'mesh', f), join(to, 'mesh', f));
     cpSync(join(ROOT, 'workspace.blood'), join(to, 'workspace.blood')); cpSync(join(ROOT, 'package.lock'), join(to, 'package.lock')); cpSync(join(HERE, 'scene.blood'), join(to, 'mesh/scene.blood'));
-    execFileSync(process.env.BLOOD ?? 'blood', ['build', 'mesh.scene', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', join(to, 'scene.wasm')], { cwd: to, stdio: ['ignore', 'inherit', 'inherit'] });
+    execFileSync(process.env.BLOOD ?? 'blood', ['build', 'blood_mesh.scene', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '-o', join(to, 'scene.wasm')], { cwd: to, stdio: ['ignore', 'inherit', 'inherit'] });
     return readFileSync(join(to, 'scene.wasm'));
   } finally { rmSync(to, { recursive: true, force: true }); }
 }

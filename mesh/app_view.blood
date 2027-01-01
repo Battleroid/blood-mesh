@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The 3D views: turning, picking, handles, and the lists that are drawn from.
 
 /// What JavaScript draws. `parts`: seven numbers an object: its place, then where its corners, indexes and ranges start and how many. `shots`: five numbers a view: which, width, height, first line, how many lines.

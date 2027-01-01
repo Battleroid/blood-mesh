@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn brush_t_paint(side: u32) -> (Model, Surface) { let (m, s): (Model, Surface) = surf_t_box(side); let _ = s.add(Layer {}, 0); (move m, move s) }
 priv fn brush_t_count(s: Surface, map: u64) -> u64 { let n: u64 = 0; let w: u64 = PARTS[map]; let p: [u8] = s.layers[0].planes[map].px; for i in 0..p.len() / w { if p[i * w + w - 1] != 0 { n += 1 } }; n }

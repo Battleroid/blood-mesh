@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn wrap_try_obj(id: u32, p: [V3], faces: [[u32; 4]]) -> Obj {
     let o: Obj = Obj { id, name: "t" }
     for a in p { o.v.push(Vert { p: a }) }

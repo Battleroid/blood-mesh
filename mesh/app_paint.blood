@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Painting on the shape and on the flat texture, the layer stack, and their panels.
 
 // Pens while texturing.

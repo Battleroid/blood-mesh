@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Bigger steps that build on `edit.blood`: bulged faces, copies in rows, cables.
 
 /// Fills each selected face with a finer one that bulges out by `height`, or in when it is below 0. Its outline stays where it is.

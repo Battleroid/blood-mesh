@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn assert_sound(o: Obj) { assert (o.check() ?? "") == "" }
 /// Sound and closed, with this many vertices, faces and this volume.
 priv fn assert_solid(o: Obj, verts: u64, faces: u64, volume: f32) {

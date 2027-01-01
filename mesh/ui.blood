@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The interface kit: input, layout, and what is drawn. It is run anew each frame: the program asks for each button where it wants one, and is told whether it was pressed.
 // Places are in CSS pixels. Colors are 0xRRGGBBAA. Widgets are in `ui_widgets`, colors and directions in `ui_picker`.
 

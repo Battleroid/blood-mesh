@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The colors of old machines, worked out from how each one makes color. docs/palettes.md says where the facts come from.
 
 priv const PAL_MACHINES: [str; 32] = [

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Icons: lines on a grid 20 units wide, corners rounded, the part a tool works on filled.
 // L points: line. Z points: closed line. P points: filled, with no hollows. O x y r: circle. D x y r: disc. A x y r from to: arc, in degrees, clockwise from the right.
 // E x y rx ry from to: arc of an ellipse. W: line width, 1.6 to start with. S: what follows is faint. I: no longer.

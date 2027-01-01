@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Palettes and color tables: finding one, changing its colors, files.
 
 /// What a row of the palette list stands for.

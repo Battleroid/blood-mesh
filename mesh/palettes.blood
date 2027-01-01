@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The built-in palettes, and reading and writing palette files. The list: the first 46 here, then PAL_MACHINES, then PAL_OURS.
 // Except for the machines, every palette is a set of ramps from dark to light. A ramp turns its hue as it goes: shadows lean to blue violet, lights to warm yellow.
 

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn fbx_t_why(s: [u8]) -> str { try { let _ = Fbx.read(s)?; "" } catch { FileError { why } => why } }
 priv fn fbx_t_file(name: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("tests/fbx/$name") ?? [] }
 priv fn fbx_t_named(l: Loaded, name: str) -> Option<u64> { for i in 0..l.model.objs.len() { if l.model.objs[i].name == name { return .Some(i) } }; .None }

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // A small window with a column of widgets, pressed and typed at the way a person would.
 struct UiShow { v: f32 = 0.5, n: f32 = 2.0, name: str = "crate", on: bool = false, pick: u64 = 0, at: u64 = 0, rows: Vec<str> = ["a", "b", "c", "d"], c: [u8; 3] = [255, 0, 0], clicks: u64 = 0, below: u64 = 0, starts: u64 = 0, lives: u64 = 0, dones: u64 = 0, moves: u64 = 0, free: bool = false, area: Act = Act {}, held: u64 = 0, menu: Option<u64> = .None, big: u64 = 0, r: Vec<Rect> = [], dialog: bool = false, answer: Option<u64> = .None, x: Vec<f32> = [] }
 const UI_NAMES: [str; 4] = ["Normal", "Multiply", "Screen", "Overlay"]

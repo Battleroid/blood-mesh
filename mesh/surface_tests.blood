@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn surf_t_model() -> Model { let m: Model = Model {}; m.objs.push(Obj.box(v3(1.0, 1.0, 1.0))); m }
 priv fn surf_t_new(m: Model, side: u32) -> Surface { let s: Surface = Surface.new(side); s.fit(m); s }

@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The stack of layers and the finished maps made from it. Work is done in squares of 32 x 32 dots, and only where something changed.
 
 pub const TILE: u64 = 32

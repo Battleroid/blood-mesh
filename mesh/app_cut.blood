@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Cutting one flat side out of a photo: four corners are dragged onto it, and it comes out straight.
 
 /// The photo at hand, small enough to show, and its corners: upper left, upper right, lower right, lower left, 0 to 1.

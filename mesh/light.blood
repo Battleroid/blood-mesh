@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Lighting setups, and the picture of the surroundings that shiny things mirror.
 //
 // How strong: a white surface that faces a light of strength 1 comes out white. Surroundings of brightness 1 all around do the same.

@@ -1,6 +1,6 @@
 # How the parts fit
 
-Everything the tool knows and decides is in Blood (`mesh/`, one namespace `mesh`), including its whole interface. JavaScript (`web/`) passes in what the mouse, keyboard and files do, and puts on the screen what Blood asks for. The same JavaScript drawing code runs in Node for tests (`tests/`), where the npm package `webgpu` stands in for the browser.
+Everything the tool knows and decides is in Blood (`mesh/`, one namespace `blood_mesh`), including its whole interface. JavaScript (`web/`) passes in what the mouse, keyboard and files do, and puts on the screen what Blood asks for. The same JavaScript drawing code runs in Node for tests (`tests/`), where the npm package `webgpu` stands in for the browser.
 
 ## Units
 

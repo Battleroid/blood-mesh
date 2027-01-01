@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Modeling: tools, handles, the panel.
 
 pub const TOOL_SELECT: u64 = 0

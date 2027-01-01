@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // More kinds of palette files, many at once, and writing them.
 
 pub const PALETTE_FILES: str = ".hex,.gpl,.pal,.txt,.ase,.act,.zip,.png,.gif,.jpg,.jpeg,.webp,.bmp"

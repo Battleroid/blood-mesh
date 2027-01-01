@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // The program: what is open, what is being done to it, and undo.
 
 pub const MODEL: u64 = 0

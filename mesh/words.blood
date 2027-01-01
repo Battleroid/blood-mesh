@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Small letters made of dots, three wide and five tall, for labels on textures.
 
 const WORDS_ALL: str = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.,:;!?-+*/#=()<>'\"&%_"

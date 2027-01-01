@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 priv fn objf_t_why(s: [u8]) -> str { try { let _ = ObjFile.read(s)?; "" } catch { FileError { why } => why } }
 priv const OBJF_HAND: str = "# by hand\r\ng default\r\nv 0 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv 0 1 0\r\nv 0 0 1 1\r\nv 0 0 0\r\nvt 0 0\r\nvt 1 0\r\nvt 1 1\r\nvt 0 1 0\r\ng wall\r\nusemtl red brick\r\nf 1/1 2/2 3/3 4/4\r\nusemtl grass\r\nf -6/1 -5/2 \\\r\n -2/3\r\no roof\r\nf 6 2 5\r\n"
 

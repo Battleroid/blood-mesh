@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // What the shape alone says about every dot: how near a sharp edge or a crevice is, and how much light gets there. Also whether a ray hits anything.
 
 /// How a triangle lies on the texture. A dot at `x`, `y` (its middle) shows `o + ax x + ay y`. `sx`, `sy`: the way across and down the texture grows, in dots for each meter.

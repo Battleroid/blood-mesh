@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 
 priv fn light_close(a: f32, b: f32, e: f32) -> bool { std.f32.abs(a - b) <= e }
 /// The brightness of a level of the surroundings in direction `d`, nearest dot.

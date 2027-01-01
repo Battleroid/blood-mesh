@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Reading FBX, packed or written as text. Every number from the file is checked before use, a bad file is refused with a reason.
 
 pub struct Fbx {}

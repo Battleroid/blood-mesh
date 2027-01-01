@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Color lookup tables: a cube of colors that says what every color turns into. Ready-made ones, and reading them from files.
 
 /// `n` colors along each side, three sRGB bytes each. Red runs fastest, then green, then blue.

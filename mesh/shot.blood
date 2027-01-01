@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Cameras, how a view should look, and everything a view's shaders are told.
 //
 // The numbers, in rows of four. The same list is `struct Shot` in web/shade.wgsl.

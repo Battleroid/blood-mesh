@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // OBJ files, read and written, and the maps as a zip of pictures.
 
 pub struct ObjFile {}

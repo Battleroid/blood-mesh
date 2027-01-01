@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Our own palettes after the first 46 and the old machines, made with the same ramps. New ones go at the end: saved projects know a palette by its number.
 
 /// The name, and the group's place in PAL_GROUPS.

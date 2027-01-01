@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Letters, drawn from the font files at their real size in pixels, when they are first needed, into one gray picture.
 
 const FONT_FAST: u64 = 0x250

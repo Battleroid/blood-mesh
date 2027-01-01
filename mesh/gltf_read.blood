@@ -1,4 +1,4 @@
-namespace mesh
+namespace blood_mesh
 // Reading GLB and glTF. Every number from the file is checked before use, a bad file is refused with a reason.
 
 /// Why a file was refused, in words for the person who opened it.
