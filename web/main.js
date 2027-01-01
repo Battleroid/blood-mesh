@@ -4,7 +4,7 @@ import { CURSORS, listen } from './ui.js';
 
 const canvas = document.querySelector('canvas'), note = document.querySelector('#note');
 const say = (text) => { note.textContent = text; note.hidden = false; canvas.hidden = true; };
-const PROJECT = 1, PICTURE = 3, ANYTHING = 7, RESTORE = 8, HABITS = 9, SHELF = 10, COUNT = 11, LOOSE = 13, KEPT = 14, MANY = [3, 5, LOOSE];
+const PROJECT = 1, PICTURE = 3, ANYTHING = 7, RESTORE = 8, HABITS = 9, SHELF = 10, COUNT = 11, LOOSE = 13, KEPT = 14, CHECK = 15, MANY = [3, 5, LOOSE];
 
 // ---------- The kept copy ----------
 let base = null;
@@ -46,10 +46,10 @@ async function start() {
   /** Hands over files one after the other, so that a frame can show in between. */
   const read = async (about, files) => {
     const all = [...files]; if (all.length > 1) desk.file(COUNT, String(all.length), new Uint8Array());
-    for (const f of all) { const b = await f.arrayBuffer().catch(() => new ArrayBuffer(0)); desk.file(about, f.name, new Uint8Array(b)); wake(); if (all.length > 1) await new Promise((ok) => setTimeout(ok)); }
+    for (const f of all) { const b = await f.arrayBuffer().catch(() => new ArrayBuffer(0)); await desk.open(about, f.name, new Uint8Array(b)); wake(); if (all.length > 1) await new Promise((ok) => setTimeout(ok)); }
   };
   desk.errand = (kind, about, name, bytes) => {
-    if (kind === 1 && about !== PROJECT) give(new Blob([bytes]), name);
+    if (kind === 1 && about !== PROJECT) { give(new Blob([bytes]), name); if (about === CHECK) desk.check(bytes).then(wake); }
     else if (kind === 1 || kind === 4) save(name, bytes, kind === 4);
     else if (kind === 2) { const i = document.createElement('input'); i.type = 'file'; i.accept = name; i.multiple = MANY.includes(about); i.onchange = () => { if (i.files.length) { if (about === PROJECT) handle = null; read(about, i.files); } }; i.click(); }
     else if (kind === 3) keep(bytes);

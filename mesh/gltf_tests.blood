@@ -158,8 +158,6 @@ test "a node that mirrors keeps the faces outside out" {
 }
 test "files that can't be used say why" {
     let no: [(str, str, str)] = [
-        ("\"scenes\"", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"scenes\"", "Draco"),
-        ("\"scenes\"", "\"extensionsRequired\":[\"EXT_meshopt_compression\"],\"scenes\"", "meshopt"),
         ("\"scenes\"", "\"extensionsRequired\":[\"ACME_x\"],\"scenes\"", "ACME_x"),
         ("\"type\":\"VEC3\"", "\"type\":\"VEC3\",\"sparse\":{}", "sparse"),
         ("data:application/octet-stream;base64,", "model.bin?", "separate files"),

@@ -38,10 +38,14 @@ JavaScript keeps, in IndexedDB, the project after each change, the loaded and fa
 | `pixel` `palettes*` `palette_files` `lut` `pattern` `from_photo` | the pixelizer, palettes and their files, LUTs, procedural detail, maps out of photos |
 | `light` `shot` | lighting setups, what a view's shaders are told |
 | `form` `hang` | rounding, bulging, cables; parts that hang on others, pivots |
-| `gltf` `gltf_read` `shade_read` `import_sheet` `obj_file` `fbx_read` | model files |
+| `gltf` `gltf_read` `gltf_packed` `shade_read` `import_sheet` `obj_file` `fbx_read` | model files |
 | `font` `icons` `ui` | letters, icons, the interface kit |
 | `words` | letters made of dots, for textures |
 | `app*` | the program itself. `app_colors`: palettes and LUTs, `app_loose`: pictures without a model |
+
+## The second program
+
+`formats/` turns KTX2 pictures into dots and finds errors in GLB files. It is a program of its own, `web/formats.wasm`, and the page loads it the first time it is needed. Before JavaScript hands over a GLB, it hands over each KTX2 picture in it as dots (`FOR_KTX`), named by size and by where in the file it starts. After saving a GLB it hands back the codes of its errors (`FOR_CHECK`), and `fault_words` says them in plain words.
 
 ## Rules
 

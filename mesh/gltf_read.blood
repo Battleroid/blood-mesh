@@ -30,6 +30,8 @@ pub struct Loaded { pub model: Model = Model {}, pub pictures: Vec<Picture> = []
 pub const MOST_FACES: u64 = 500_000
 priv const GLTF_MOST_POINTS: u64 = 30_000_000
 priv const GLTF_MOST_DOTS: u64 = 64_000_000
+/// The most that packed data may grow to.
+priv const GLTF_MOST_BYTES: u64 = 600_000_000
 priv const GLTF_FAR: f32 = 1e9
 
 priv fn gltf_no(why: str) -> FileError { FileError { why: why.clone() } }
@@ -177,7 +179,9 @@ priv fn gltf_round(d: V3, flat: V3, other: V3) -> bool { d.dot(d) > 0.5 && flat.
 
 // Looking things up in the file's description.
 
-priv struct GltfFile { bufs: Vec<Vec<u8>>, left: u64 = GLTF_MOST_POINTS, pics: Vec<Picture> = [], tried: Map<u64, Option<u32>> = Map.new(), dots: u64 = 0, notes: Vec<str> = [] }
+priv struct GltfFile { bufs: Vec<Vec<u8>>, left: u64 = GLTF_MOST_POINTS, pics: Vec<Picture> = [], tried: Map<u64, Option<u32>> = Map.new(), dots: u64 = 0, notes: Vec<str> = [], views: Map<u64, (u64, u64, u64)> = Map.new(), room: u64 = GLTF_MOST_BYTES, packs: Vec<GltfPack> = [], at: Option<u64> = .None, ktx: Vec<Picture> = [], start: u64 = 0 }
+/// An unpacked Draco shape: which view it came from, and where the numbers of each accessor are now.
+priv struct GltfPack { view: u64, runs: Vec<(u64, GltfRun)> = [] }
 
 priv fn gltf_whole(v: std.json.Value, key: str) -> Option<u64> fails { FileError } {
     if v.get_view(key) is .Some(x) {
@@ -223,9 +227,8 @@ priv fn gltf_inline(uri: str) -> Vec<u8> fails { FileError } {
 /// `n` items of `wide` numbers in buffer `buf`, already checked to be inside it. `blank`: all zero.
 @derive(Copy) priv struct GltfRun { buf: u64 = 0, at: u64 = 0, step: u64 = 0, n: u64 = 0, wide: u64 = 1, kind: u64 = 5126, unit: bool = false, blank: bool = false }
 priv fn gltf_bytes(kind: u64) -> u64 { if kind == 5120 || kind == 5121 { 1 } else if kind == 5122 || kind == 5123 { 2 } else if kind == 5125 || kind == 5126 { 4 } else { 0 } }
-/// Buffer, start and length of a view.
-priv fn GltfFile.span(f: GltfFile, doc: std.json.Value, i: u64) -> (u64, u64, u64) fails { FileError } {
-    let v: view std.json.Value = gltf_item(doc, "bufferViews", i)?
+/// Buffer, start and length, as a view or its packed version says.
+priv fn GltfFile.cut(f: GltfFile, v: std.json.Value) -> (u64, u64, u64) fails { FileError } {
     let buf: u64 = gltf_whole(v, "buffer")? ?? 0
     let at: u64 = gltf_whole(v, "byteOffset")? ?? 0
     let n: u64 = gltf_whole(v, "byteLength")? ?? 0
@@ -233,12 +236,83 @@ priv fn GltfFile.span(f: GltfFile, doc: std.json.Value, i: u64) -> (u64, u64, u6
     if at + n > f.bufs[buf].len() { fail gltf_no("The file is cut short") }
     (buf, at, n)
 }
-priv fn GltfFile.run(f: GltfFile, doc: std.json.Value, i: u64, wide: u64) -> GltfRun fails { FileError } {
+/// Takes from the room for unpacked data.
+priv fn GltfFile.grow(mut f: GltfFile, n: u64) fails { FileError } {
+    if n > f.room { fail gltf_no("It is too detailed to edit here") }
+    f.room -= n
+}
+/// Buffer, start and length of a view. Packed ones are unpacked into a buffer of their own, once.
+priv fn GltfFile.span(mut f: GltfFile, doc: std.json.Value, i: u64) -> (u64, u64, u64) fails { FileError } {
+    let v: view std.json.Value = gltf_item(doc, "bufferViews", i)?
+    let .Some(x) = gltf_more(v, if gltf_more(v, "EXT_meshopt_compression").is_some() { "EXT_meshopt_compression" } else { "KHR_meshopt_compression" }) else { return f.cut(v)? }
+    if f.views.lookup(i) is .Some(known) { return known }
+    let (buf, at, n): (u64, u64, u64) = f.cut(x)?
+    let (many, step): (u64, u64) = (gltf_whole(x, "count")? ?? 0, gltf_whole(x, "byteStride")? ?? 0)
+    f.grow(many * step)?
+    let .Some(b) = meshopt_open(f.bufs[buf][at..at + n], gltf_word(x, "mode"), gltf_word(x, "filter"), many, step) else { fail gltf_no("The file is damaged: its packed shapes can't be read") }
+    let o: (u64, u64, u64) = (f.bufs.len(), 0, b.len())
+    f.bufs.push(b)
+    f.views.insert(i, o)
+    o
+}
+/// Unpacks the Draco data of a part of a shape. `run` then finds its numbers there.
+priv fn GltfFile.unpack(mut f: GltfFile, doc: std.json.Value, prim: std.json.Value) fails { FileError } {
+    f.at = .None
+    let .Some(x) = gltf_more(prim, "KHR_draco_mesh_compression") else { return }
+    let bad: str = "The file is damaged: its packed shapes can't be read"
+    let (.Some(vi), .Some(names), .Some(attrs)) = (gltf_whole(x, "bufferView")?, x.get_view("attributes"), prim.get_view("attributes")) else { fail gltf_no(bad) }
+    // Which accessor each number in the Draco data is for.
+    let want: Vec<(u64, u64)> = []
+    for name in GLTF_READS { if gltf_whole(attrs, name)? is .Some(a) { if gltf_whole(names, name)? is .Some(id) { want.push((a, id)) } } }
+    let list: u64 = gltf_whole(prim, "indices")? ?? GLTF_LOOSE
+    for k in 0..f.packs.len() {
+        if f.packs[k].view != vi { continue }
+        let all: bool = true
+        for a in want { let has: bool = false; for q in f.packs[k].runs { if q.0 == a.0 { has = true } }; if !has { all = false } }
+        if list != GLTF_LOOSE { let has: bool = false; for q in f.packs[k].runs { if q.0 == list { has = true } }; if !has { all = false } }
+        if all { f.at = .Some(k); return }
+    }
+    let faces: u64 = if list == GLTF_LOOSE { MOST_FACES } else { (gltf_whole(gltf_item(doc, "accessors", list)?, "count")? ?? 0) / 3 }
+    if faces > MOST_FACES { fail gltf_no("It has more than $MOST_FACES faces, which is too detailed to edit here") }
+    let (buf, at, n): (u64, u64, u64) = f.span(doc, vi)?
+    let .Some(d) = draco_open(f.bufs[buf][at..at + n], faces) else { fail gltf_no(bad) }
+    let pack: GltfPack = GltfPack { view: vi }
+    f.grow(d.indices.len() * 4)?
+    let o: Vec<u8> = Vec.with_capacity(d.indices.len() * 4)
+    for i in d.indices { o.push_u32_le(i) }
+    pack.runs.push((list, GltfRun { buf: f.bufs.len(), step: 4, n: d.indices.len(), kind: 5125 }))
+    f.bufs.push(o)
+    for (a, id) in want {
+        let (kind, wide, unit): (u64, u64, bool) = gltf_shape(gltf_item(doc, "accessors", a)?)?
+        let at: Option<u64> = .None
+        for k in 0..d.fields.len() { if d.fields[k].id == id { at = .Some(k) } }
+        let .Some(k) = at else { fail gltf_no(bad) }
+        let size: u64 = gltf_bytes(kind) * wide
+        if size == 0 || wide > 4 { fail gltf_no(bad) }
+        let step: u64 = (size + 3) / 4 * 4
+        f.grow(d.points * step)?
+        let o: Vec<u8> = Vec.filled(d.points * step, 0)
+        if !d.write(k, kind.to_u32(), wide, step, mut o) { fail gltf_no(bad) }
+        pack.runs.push((a, GltfRun { buf: f.bufs.len(), step, n: d.points, wide, kind, unit }))
+        f.bufs.push(o)
+    }
+    f.at = .Some(f.packs.len())
+    f.packs.push(pack)
+}
+/// What `read` asks for.
+priv const GLTF_READS: [str; 8] = ["POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "TEXCOORD_2", "TEXCOORD_3", "JOINTS_0", "WEIGHTS_0"]
+priv const GLTF_LOOSE: u64 = 0xffffffffffff
+/// Kind of number, how many there are in one thing, and whether whole ones stand for 0 to 1.
+priv fn gltf_shape(a: std.json.Value) -> (u64, u64, bool) fails { FileError } {
+    let shape: str = gltf_word(a, "type")
+    (gltf_whole(a, "componentType")? ?? 0, if shape == "SCALAR" { 1 } else if shape == "VEC2" { 2 } else if shape == "VEC3" { 3 } else if shape == "VEC4" { 4 } else if shape == "MAT4" { 16 } else { 0 }, gltf_yes(a, "normalized"))
+}
+priv fn GltfFile.run(mut f: GltfFile, doc: std.json.Value, i: u64, wide: u64) -> GltfRun fails { FileError } {
     let a: view std.json.Value = gltf_item(doc, "accessors", i)?
     if a.get_view("sparse").is_some() { fail gltf_no("It uses sparse data, which is not supported. Export it again without that option") }
-    let shape: str = gltf_word(a, "type")
-    let has: u64 = if shape == "SCALAR" { 1 } else if shape == "VEC2" { 2 } else if shape == "VEC3" { 3 } else if shape == "VEC4" { 4 } else if shape == "MAT4" { 16 } else { 0 }
-    let r: GltfRun = GltfRun { n: gltf_whole(a, "count")? ?? 0, wide: has, kind: gltf_whole(a, "componentType")? ?? 0, unit: gltf_yes(a, "normalized") }
+    let (kind, has, unit): (u64, u64, bool) = gltf_shape(a)?
+    if f.at is .Some(k) { for q in f.packs[k].runs { if q.0 == i { if q.1.wide != wide { fail gltf_no("The file is damaged: some of its numbers are of the wrong kind") }; return q.1 } } }
+    let r: GltfRun = GltfRun { n: gltf_whole(a, "count")? ?? 0, wide: has, kind, unit }
     let size: u64 = gltf_bytes(r.kind) * has
     if has != wide || size == 0 { fail gltf_no("The file is damaged: some of its numbers are of the wrong kind") }
     if r.n > GLTF_MOST_POINTS { fail gltf_no("It is too detailed to edit here") }
@@ -299,6 +373,7 @@ priv fn GltfFile.wholes(mut f: GltfFile, doc: std.json.Value, i: u64, wide: u64)
 priv fn gltf_open(all: [u8]) -> (std.json.Value, GltfFile) fails { FileError } {
     let text: [u8] = all
     let bin: Option<Vec<u8>> = .None
+    let start: u64 = 0
     if all.len() >= 4 && std.bytes.load_u32_le(all, 0) == 0x46546c67 {
         if all.len() < 20 { fail gltf_no("The file is cut short") }
         if std.bytes.load_u32_le(all, 4) != 2 { fail gltf_no("It is an old kind of GLB. Only version 2 can be opened") }
@@ -311,7 +386,7 @@ priv fn gltf_open(all: [u8]) -> (std.json.Value, GltfFile) fails { FileError } {
         while at + 8 <= end {
             let k: u64 = std.bytes.load_u32_le(all, at).to_u64()
             if at + 8 + k > end { fail gltf_no("The file is cut short") }
-            if std.bytes.load_u32_le(all, at + 4) == 0x004e4942 && bin.is_none() { bin = .Some(all[at + 8..at + 8 + k].to_vec()) }
+            if std.bytes.load_u32_le(all, at + 4) == 0x004e4942 && bin.is_none() { bin = .Some(all[at + 8..at + 8 + k].to_vec()); start = at + 8 }
             at += 8 + k
         }
     } else {
@@ -323,9 +398,7 @@ priv fn gltf_open(all: [u8]) -> (std.json.Value, GltfFile) fails { FileError } {
     if !gltf_word(asset, "version").starts_with("2") { fail gltf_no("It is an old kind of glTF. Only version 2 can be opened") }
     for i in 0..gltf_count(doc, "extensionsRequired") {
         let x: str = gltf_item(doc, "extensionsRequired", i)?.as_str() ?? "?"
-        if x == "KHR_draco_mesh_compression" { fail gltf_no("Its shapes are compressed with Draco. Export it again without compression") }
-        if x == "EXT_meshopt_compression" || x == "KHR_meshopt_compression" { fail gltf_no("Its shapes are compressed with meshopt. Export it again without compression") }
-        if !(x.starts_with("KHR_materials_") || x == "KHR_texture_transform" || x == "KHR_mesh_quantization" || x == "EXT_texture_webp" || x == "KHR_texture_basisu" || x == "KHR_lights_punctual") {
+        if !(x.starts_with("KHR_materials_") || x == "KHR_texture_transform" || x == "KHR_mesh_quantization" || x == "EXT_texture_webp" || x == "KHR_texture_basisu" || x == "KHR_draco_mesh_compression" || x == "EXT_meshopt_compression" || x == "KHR_meshopt_compression" || x == "KHR_lights_punctual") {
             fail gltf_no("It needs \"$x\", which is not supported")
         }
     }
@@ -336,7 +409,7 @@ priv fn gltf_open(all: [u8]) -> (std.json.Value, GltfFile) fails { FileError } {
         else if i == 0 { bufs.push(bin.take() ?? []) }
         else { bufs.push([]) }
     }
-    (doc, GltfFile { bufs: move bufs })
+    (doc, GltfFile { bufs: move bufs, start })
 }
 
 // Materials and pictures.
@@ -347,17 +420,28 @@ priv fn GltfFile.picture(mut f: GltfFile, doc: std.json.Value, of: std.json.Valu
     let t: view std.json.Value = gltf_item(doc, "textures", gltf_whole(info, "index")? ?? 0)?
     let src: Option<u64> = gltf_whole(t, "source")?
     if gltf_more(t, "EXT_texture_webp") is .Some(w) { src = gltf_whole(w, "source")? }
-    let .Some(i) = src else { gltf_note(mut f.notes, "Pictures of a kind that is not supported (such as KTX2) were left out"); return .None }
+    if src.is_none() { if gltf_more(t, "KHR_texture_basisu") is .Some(w) { src = gltf_whole(w, "source")? } }
+    let .Some(i) = src else { gltf_note(mut f.notes, "Pictures of a kind that is not supported were left out"); return .None }
     if f.tried.lookup(i) is .Some(known) { return known }
     let m: view std.json.Value = gltf_item(doc, "images", i)?
     let name: str = gltf_word(m, "name")
     if name.is_empty() { name = "Picture ${i + 1}" }
     let raw: Vec<u8> = []
+    let from: u64 = 0
     if gltf_whole(m, "bufferView")? is .Some(v) {
         let (b, at, n): (u64, u64, u64) = f.span(doc, v)?
         raw = f.bufs[b][at..at + n].to_vec()
+        if b == 0 { from = f.start + at }
     } else { raw = gltf_inline(gltf_word(m, "uri"))? }
     let left: u64 = GLTF_MOST_DOTS - f.dots
+    if is_ktx(raw) {
+        let at: Option<u32> = .None
+        let k: u64 = f.ktx.len()
+        for q in 0..f.ktx.len() { if f.ktx[q].id.to_u64() == from { k = q } }
+        if k < f.ktx.len() && f.ktx[k].px.len() / 4 <= left { let p: Picture = f.ktx[k].clone(); f.dots += p.px.len() / 4; at = .Some(f.pics.len().to_u32()); p.id = f.pics.len().to_u32() + 1; p.name = name; f.pics.push(p) } else { gltf_note(mut f.notes, "The picture \"$name\" can't be read and was left out") }
+        f.tried.insert(i, at)
+        return at
+    }
     let got: Option<image.Image> = try { .Some(image.decode(raw, image.Caps { max_pixels: std.num.min(left, image.DEFAULT_MAX_PIXELS) })?) } catch { _ => .None }
     let at: Option<u32> = .None
     if move got is .Some(img) {
@@ -525,8 +609,10 @@ priv fn GltfFile.threes(mut f: GltfFile, doc: std.json.Value, prim: std.json.Val
 }
 
 /// Every shape of a GLB, or of a glTF with its data inside, placed in the world and ready to edit. Animations are left out.
-pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
+/// `ktx`: KTX2 pictures that were unpacked before. Their `id` says where in the file they start.
+pub fn Glb.read(bytes: [u8], move ktx: Vec<Picture> = []) -> Loaded fails { FileError } {
     let (doc, f): (std.json.Value, GltfFile) = gltf_open(bytes)?
+    f.ktx = ktx
     let out: Loaded = Loaded {}
     let places: Vec<GltfPlace> = []
     for i in 0..gltf_count(doc, "materials") {
@@ -555,6 +641,7 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
             if mode < 4 { gltf_note(mut f.notes, "Loose points and lines were left out"); continue }
             if mode > 6 { fail gltf_no("The file is damaged: it has an unknown kind of face") }
             let .Some(attrs) = prim.get_view("attributes") else { fail gltf_no("The file is damaged: a shape has no points") }
+            f.unpack(doc, prim)?
             let .Some(ai) = gltf_whole(attrs, "POSITION")? else { continue }
             let look: u64 = gltf_whole(prim, "material")? ?? plain
             if look > plain { fail gltf_no("The file is damaged: one of its materials is missing") }
@@ -609,6 +696,8 @@ pub fn Glb.read(bytes: [u8]) -> Loaded fails { FileError } {
         let had: u64 = out.model.objs.len()
         let name: str = gltf_word(node, "name")
         if name.is_empty() { name = gltf_word(mesh, "name") }
+        // Packing tools put the shape in a node of its own under the one with the name.
+        if name.is_empty() && over[ni] < part.len() { let up: view std.json.Value = gltf_item(doc, "nodes", over[ni])?; if gltf_whole(up, "mesh")?.is_none() { name = gltf_word(up, "name") } }
         gltf_add(mut out, soup, name, if skin.is_none() { v3(at.m[12], at.m[13], at.m[14]) } else { V3 {} }, bent)
         let made: u64 = out.model.objs.len()
         if made == had { continue }

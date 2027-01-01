@@ -42,7 +42,7 @@ View > Keys and mouse lists all controls. Work is kept in the browser and comes 
 
 | In | Out |
 |---|---|
-| GLB, glTF, OBJ, FBX | GLB, OBJ with textures, textures alone |
+| GLB and glTF, also packed with Draco or meshopt and with KTX2 pictures; OBJ, FBX | GLB, a smaller GLB, OBJ with textures, textures alone |
 | PNG, JPG, WebP, BMP, GIF, QOI, HDR | PNG, a zip of PNGs, GIF |
 | Palettes: hex, gpl, pal, txt, ase, act, png, a zip of them | hex, gpl, pal, png |
 | LUTs: cube, 3dl, png | |
@@ -57,6 +57,8 @@ sculta eval --scene --out thing.glb thing.sculta
 ```
 
 In Bob, end a part that has a picture with `| unwrap()` before `mat(...)`, otherwise the picture isn't in the GLB.
+
+Preview > Export makes GLBs smaller, often by half. Blender and web pages open them, Unity with its Draco package. Godot doesn't. Every exported GLB is checked for errors.
 
 Where the palettes come from: [docs/palettes.md](docs/palettes.md).
 
@@ -74,3 +76,5 @@ blood test
 ## License
 
 [MIT](LICENSE). The Barlow fonts keep the [SIL Open Font License](web/Barlow-OFL.txt), and the test photos are CC0, see [their sources](tests/photos/README.md).
+
+Packed shapes, KTX2 pictures and the check for errors are done by [blood-3d-formats](https://github.com/needle-tools/blood-3d-formats). [docs/licenses.md](docs/licenses.md) has its licenses.

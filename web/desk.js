@@ -3,12 +3,24 @@ import { Renderer } from './gpu.js';
 import { UiPass, SHAPE } from './ui.js';
 
 const INFO = ['count', 'letters_w', 'letters_h', 'letters_lo', 'letters_hi', 'cursor', 'vert', 'idx', 'range', 'parts', 'line', 'shot', 'shots', 'sky', 'sky_w', 'side', 'x0', 'y0', 'x1', 'y1', 'errands', 'uploads', 'copy', 'saved'];
-const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9, SHELF = 10, KEPT = 14;
+const MAPS = ['color', 'normal', 'orm', 'spec', 'glow', 'bump'], RESTORE = 8, HABITS = 9, SHELF = 10, KEPT = 14, CHECK = 15, KTX = 16;
+
+/** Where KTX2 pictures start in a GLB, and how long they are. */
+function ktx(b) {
+  const o = [], v = new DataView(b.buffer, b.byteOffset, b.length); if (b.length < 20 || v.getUint32(0, true) !== 0x46546c67) return o;
+  for (let i = b.indexOf(0xab, 20); i >= 0; i = b.indexOf(0xab, i + 1)) {
+    if (i + 104 > b.length || v.getUint32(i, true) !== 0x58544bab || v.getUint32(i + 4, true) !== 0xbb303220) continue;
+    const levels = Math.max(v.getUint32(i + 40, true), 1); let end = Math.max(v.getUint32(i + 48, true) + v.getUint32(i + 52, true), v.getUint32(i + 56, true) + v.getUint32(i + 60, true), Number(v.getBigUint64(i + 64, true)) + Number(v.getBigUint64(i + 72, true)));
+    for (let l = 0; l < levels && i + 104 + l * 24 <= b.length; l++) end = Math.max(end, Number(v.getBigUint64(i + 80 + l * 24, true)) + Number(v.getBigUint64(i + 88 + l * 24, true)));
+    o.push([i, Math.min(end, b.length - i)]); if (o.length >= 256) break; i += 103;
+  }
+  return o;
+}
 
 export class Desk {
   /** `load(name)`: the bytes of a file of this folder. `format`: what `frame` draws into. */
   static async make(device, load, format) {
-    const d = new Desk(), text = async (n) => new TextDecoder().decode(await load(n));
+    const d = new Desk(); d.load = load; const text = async (n) => new TextDecoder().decode(await load(n));
     d.device = device; d.module = await WebAssembly.compile(await load('mesh.wasm')); d.fonts = await Promise.all(['Barlow-Medium.ttf', 'Barlow-SemiBold.ttf'].map(load));
     d.gpu = await Renderer.make(device, text); d.ui = new UiPass(device, format, await text('ui.wgsl')); d.pictures = new Map(); d.errand = () => {}; d.copy = () => {}; d.kept = null; d.loose = new Map(); d.start(); return d;
   }
@@ -40,6 +52,27 @@ export class Desk {
 
   event(...e) { this.safe(() => this.x.bm_event(this.h, ...e)); }
   file(about, name, bytes) { this.safe(() => this.pass('bm_file', [this.words(name), bytes], about)); }
+  /** The program for KTX2 pictures and for checking files, loaded the first time it is needed. */
+  async formats() {
+    const m = await (this.more ??= this.load('formats.wasm').then((b) => WebAssembly.compile(b))), x = new WebAssembly.Instance(m, {}).exports; x.__wasm_call_ctors?.();
+    const put = (b) => { const at = x.blood_alloc(b.length || 1, 16) >>> 0; new Uint8Array(x.memory.buffer, at, b.length).set(b); return at; };
+    return { x, put, room: (n) => x.blood_alloc(n || 1, 16) >>> 0, bytes: (at, n) => new Uint8Array(x.memory.buffer, at, n).slice() };
+  }
+  /** Hands over a file like `file`. KTX2 pictures in it are turned into dots first. */
+  async open(about, name, bytes) {
+    for (const [at, n] of ktx(bytes)) {
+      try {
+        const { x, put, room, bytes: take } = await this.formats(), from = put(bytes.subarray(at, at + n)), size = room(12), most = 2048n * 2048n; x.fm_ktx_size(from, n, most, size, 3);
+        const [w, h, m] = new Uint32Array(x.memory.buffer, size, 3); if (!m) continue; const to = room(m); if (x.fm_ktx(from, n, most, to, m)) this.file(KTX, `${w} ${h} ${at}`, take(to, m));
+      } catch (e) { console.warn('a KTX2 picture was left out', e); }
+    }
+    this.file(about, name, bytes);
+  }
+  /** Looks for errors in a GLB and says what it found. */
+  async check(bytes) {
+    let codes = new Uint8Array(); try { const { x, put, room, bytes: take } = await this.formats(), from = put(bytes), to = room(4096); codes = take(to, Math.min(x.fm_errors(from, bytes.length, to, 4096), 4096)); } catch (e) { console.warn('not checked', e); }
+    this.file(CHECK, 'errors', codes);
+  }
   /** One frame of `w` by `h` interface pixels, drawn into `target`, or not at all without one. True if another should follow. */
   frame(w, h, dpr, now, target) {
     return this.safe(() => {

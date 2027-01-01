@@ -1,0 +1,8 @@
+Package {
+    name: "formats"
+    deps: [
+        Dep { name: "gltf_validate", source: .Git { url: "https://github.com/needle-tools/blood-3d-formats.git", tag: "v0.1.0", path: "gltf-validate" } }
+        Dep { name: "blood_ktx2", source: .Git { url: "https://github.com/needle-tools/blood-3d-formats.git", tag: "v0.1.0", path: "ktx2" }, caps: [.Scheduler] }
+    ]
+    ffi: Ffi { symbols: ["fm_*"] }
+}
