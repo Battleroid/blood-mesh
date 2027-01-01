@@ -64,7 +64,7 @@ Where the palettes come from: [docs/palettes.md](docs/palettes.md).
 
 ## Change it
 
-Needs Blood 0.0.28.
+Needs Blood 0.0.29.
 
 ```
 node make.mjs

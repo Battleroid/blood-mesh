@@ -29,15 +29,16 @@ test "a zip of palettes, and the shelf" {
     let p: Palette = pal_t()
     z.put("pack/Four.hex", std.bytes.of_str(p.write_hex()), .Deflated)?
     z.put("pack/more/Other one.gpl", std.bytes.of_str("GIMP Palette\n#\n1 2 3\n4 5 6\n"), .Deflated)?
+    z.put("pack\\Third.hex", std.bytes.of_str("0000ff\n"), .Deflated)?
     z.put("pack/readme.md", std.bytes.of_str("ffffff"), .Deflated)?
     z.put("__MACOSX/pack/._Four.hex", [0, 5, 22, 7], .Stored)?
     let o: Vec<Palette> = palettes_in(zip.Archive.to_bytes(z), "pack", ".zip")
-    assert o.len() == 2 && o[0].name == "Four" && o[1].name == "Other one" && o[1].c.len() == 2
+    assert o.len() == 3 && o[0].name == "Four" && o[1].name == "Other one" && o[1].c.len() == 2 && o[2].c == [[0, 0, 255]]
     let s: Shelf = Shelf {}
-    assert s.add(o) == 2 && s.add(o) == 0
+    assert s.add(o) == 3 && s.add(o) == 0
     s.stars.push("Crypt")
     let t: Shelf = Shelf.read(s.write())
-    assert t.all.len() == 2 && t.all[1].c == o[1].c && t.all[0].name == "Four" && t.stars == ["Crypt"]
+    assert t.all.len() == 3 && t.all[1].c == o[1].c && t.all[0].name == "Four" && t.stars == ["Crypt"]
     let _ = Shelf.read("a\tzz\n\t\nb\t12345\nc\tab152b\n")
     assert palettes_in([80, 75, 3, 4, 0, 0], "x", ".zip").len() == 0
 }
