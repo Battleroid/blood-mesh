@@ -2,6 +2,8 @@
 
 A low-poly modeling, texturing and painting tool in the browser. All logic and the whole interface are in Blood (`mesh/`), JavaScript (`web/`) only passes input in and draws. `docs/contracts.md` says how the parts fit; read it first.
 
+[Blood Bank](https://bloodbank.console.so) lists the package. It finds the repository by the `blood-lang` topic on GitHub and takes the description and version from `mesh/package.blood`. The package and its namespace are both `blood_mesh`, as Blood asks of a package others install.
+
 ## Commands
 
 | Command | Does |
@@ -40,7 +42,7 @@ The scripts in `tests/app` use the program like a person: they press what is on 
 
 - **A modeling step:** the work in `form.blood` or `edit.blood` as a method of `Obj` that leaves a closed shape closed, a test with odd selections, an `ACT_` number and a button in `app_model.blood`, and `Fresh.run` in `app_form.blood` if it has numbers.
 - **A material:** `stuffs.blood`. **A light:** `light.blood`. **An icon:** `icons.blood`, drawn with lines in a 20 by 20 square.
-- **A palette:** `palettes.blood` and the files beside it, at the end of its group, with its source in `docs/palettes.md`. **A ready-made LUT:** `looks` in `lut.blood`.
+- **A palette:** `palettes.blood` and the files beside it, at the end of its group, with its source in `docs/palettes.md`. **A ready-made LUT:** `look_at` in `lut.blood`.
 - **A file format:** read it into `Loaded` and give that to `App.take_in`.
 
 ## Bob and Sculta
