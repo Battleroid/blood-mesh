@@ -15,7 +15,7 @@ pub fn App.file_menu(mut a: App, i: u64) {
         _ => { a.export(2) }
     }
 }
-pub fn App.save(mut a: App, kind: u32) { a.drop_grip(); a.errands.push(Errand { kind, about: FOR_PROJECT, name: "${file_name(a.title)}.bmesh", bytes: a.project() }); a.saved = true }
+pub fn App.save(mut a: App, kind: u32) { a.drop_grip(); a.errands.push(Errand { kind, about: FOR_PROJECT, name: "${file_name(a.title)}.bmesh", bytes: a.project(true) }); a.saved = true }
 /// The title without what file systems don't take.
 fn file_name(s: str) -> str {
     let b: Vec<u8> = []
@@ -32,6 +32,7 @@ pub fn App.finish(mut a: App) {
 /// 0 GLB, 1 OBJ, 2 the maps.
 pub fn App.export(mut a: App, kind: u8) {
     a.drop_grip()
+    if a.mode == PICTURING && kind == 0 { a.loose_start(1, a.loose_ids(0)); return }
     a.finish()
     let parts: Vec<Part> = []
     for o in a.m.objs { if !o.hidden && o.f.len() > 0 { parts.push(o.part()) } }
@@ -76,7 +77,8 @@ pub fn App.habit(mut a: App, mut b: Bag) {
 }
 pub fn App.habit_text(mut a: App) -> str { let b: Bag = Bag {}; a.habit(mut b); b.text.clone() }
 /// Everything, as a file.
-pub fn App.project(mut a: App) -> Vec<u8> {
+/// `files`: with the loose pictures themselves.
+pub fn App.project(mut a: App, files: bool) -> Vec<u8> {
     let o: Vec<u8> = std.bytes.of_str(PROJECT)
     a.m.write(mut o)
     a.s.write(mut o)
@@ -87,9 +89,11 @@ pub fn App.project(mut a: App) -> Vec<u8> {
     o.push_bytes(t)
     if a.sky.len() > 0 && a.stand.l.picture != 0 { let s: Vec<u8> = a.sky[0].bytes(); file_int(mut o, a.sky[0].w); file_int(mut o, a.sky[0].h); file_int(mut o, s.len().to_u32()); o.push_bytes(s) }
     else { for _ in 0..3u64 { file_int(mut o, 0) } }
+    a.write_loose(mut o, files)
     o
 }
-pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
+/// `kept`: the browser handed over the loose pictures before.
+pub fn App.load(mut a: App, bytes: [u8], kept: bool = false) fails { FileError } {
     let head: Vec<u8> = std.bytes.of_str(PROJECT)
     if bytes.len() < head.len() || bytes[..head.len()].to_vec() != head { fail FileError { why: "This is not a blood-mesh project." } }
     let at: u64 = head.len()
@@ -99,7 +103,9 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
     let text: str = std.text.from_utf8_lossy(bytes[at..std.num.min(at + n, bytes.len())])
     at = std.num.min(at + n, bytes.len())
     let (w, h, z): (u32, u32, u64) = (file_get(bytes, mut at), file_get(bytes, mut at), file_get(bytes, mut at).to_u64())
+    let files: Vec<LooseFile> = if kept { std.mem.take(mut a.loose_files) } else { [] }
     a.start()
+    a.loose_files = files
     a.m = m
     a.s = s
     let b: Bag = Bag.of(text)
@@ -107,6 +113,8 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
     a.bag(mut b)
     if z > 0 && at + z <= bytes.len() { if Sphere.from_bytes(w, h, bytes[at..at + z]) is .Some(q) { a.sky = [q] } }
     if a.sky.len() == 0 { a.stand.l.picture = 0 }
+    if z <= bytes.len() && at + z <= bytes.len() { a.read_loose(bytes, at + z) }
+    a.loose_stay()
     a.renew()
     // Places on the texture came with the shape.
     a.old_places = false
@@ -121,6 +129,7 @@ pub fn App.load(mut a: App, bytes: [u8]) fails { FileError } {
 pub fn App.file(mut a: App, about: u32, name: str, bytes: [u8]) {
     if about == FOR_SHELF { a.shelf = Shelf.read(std.text.from_utf8_lossy(bytes)); return }
     if about == FOR_COUNT { a.coming = std.num.clamp(std.num.parse_i64_bytes(std.bytes.of_str(name)) catch { _ => 0 }, 0, 100000).to_u64(); a.came = a.coming; a.got = 0; return }
+    if about == FOR_KEPT { let id: i64 = std.num.parse_i64_bytes(std.bytes.of_str(name)) catch { _ => 0 }; if id > 0 && id < 4_000_000_000 { a.loose_files.push(LooseFile { id: id.to_u32(), bytes: bytes.to_vec() }) }; return }
     a.coming = std.num.max(a.coming, 1) - 1
     a.take_file(about, name, bytes)
     if a.coming == 0 { if a.got > 0 { a.u.toast("${a.got} palettes are in the list under \"Loaded\".") }; a.came = 0; a.got = 0 }
@@ -134,8 +143,8 @@ priv fn App.take_file(mut a: App, about: u32, name: str, bytes: [u8]) {
     if about == FOR_ANYTHING { what = if end == ".bmesh" { FOR_PROJECT } else if end == ".glb" || end == ".gltf" || end == ".obj" || end == ".fbx" || script_of(end) { FOR_IMPORT } else if end == ".hdr" { FOR_SKY } else if end == ".hex" || end == ".gpl" || end == ".pal" || end == ".ase" || end == ".act" || end == ".zip" { FOR_PALETTE } else if end == ".cube" || end == ".3dl" { FOR_LUT } else { FOR_PICTURE } }
     if what == FOR_HABITS { let b: Bag = Bag.of(std.text.from_utf8_lossy(bytes)); a.habit(mut b); a.side_w = std.f32.clamp(a.side_w, 240.0, 460.0); a.apart = std.f32.clamp(a.apart, 0.0, 8000.0); a.habits = a.habit_text(); return }
     if what == FOR_PROJECT || what == FOR_RESTORE {
-        a.load(bytes) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
-        if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project() }) } else { a.saved = false }
+        a.load(bytes, what == FOR_RESTORE) catch { FileError { why } => { a.u.toast("$name: $why"); return } }
+        if what == FOR_PROJECT { a.saved = true; a.kept_at = a.changes; if base.len() > 0 { a.title = base }; a.errands.push(Errand { kind: 3, bytes: a.project(false) }) } else { a.saved = false }
         return
     }
     if what == FOR_IMPORT && script_of(end) {
@@ -153,9 +162,11 @@ priv fn App.take_file(mut a: App, about: u32, name: str, bytes: [u8]) {
         if hdr_read(bytes) is .Some(s) { a.set_sky(s) } else { a.u.toast("$name can't be read.") }
         return
     }
+    if what == FOR_LOOSE || (what == FOR_PICTURE && a.mode == PICTURING) { a.add_loose(base, bytes); return }
     let caps: image.Caps = image.Caps { max_pixels: 40_000_000 }
     let got: image.Image = image.decode(bytes, caps) catch { _ => { a.u.toast("$name can't be read."); return } }
     if got.w == 0 || got.h == 0 { a.u.toast("$name is empty."); return }
+    if gif_frames(bytes) > 1 { a.u.toast("$name moves. Its first frame is used here. Pictures has them all.") }
     let p: Picture = Picture { name: base, w: got.w, h: got.h, px: move got.pixels }
     // More dots than a texture has are of no use.
     while p.w > 2048 || p.h > 2048 { p = halved(p) }

@@ -218,6 +218,25 @@ priv fn sfile_material(b: [u8], mut c: SfileCut) -> Stuff {
     a.clear = x[13]
     a
 }
+priv fn sfile_tune_read(b: [u8], mut c: SfileCut) -> Tune {
+    let t: Tune = Tune { size: sfile_get(b, mut c, 0) }
+    t.palette = sfile_get(b, mut c, 0)
+    t.colors = sfile_get(b, mut c, 0)
+    t.dither = sfile_byte(b, mut c, 0)
+    t.strength = sfile_num(b, mut c, 1.0)
+    t.spread = sfile_num(b, mut c, 0.5)
+    t.exposure = sfile_num(b, mut c, 0.0)
+    t.bright = sfile_num(b, mut c, 0.0)
+    t.contrast = sfile_num(b, mut c, 0.0)
+    t.saturation = sfile_num(b, mut c, 0.0)
+    t.hue = sfile_num(b, mut c, 0.0)
+    t.tinted = sfile_num(b, mut c, 0.0)
+    t.blur = sfile_num(b, mut c, 0.0)
+    t.sharp = sfile_num(b, mut c, 0.0)
+    for i in 0..3u64 { t.tint[i] = sfile_byte(b, mut c, t.tint[i]) }
+    t.seamless = sfile_yes(b, mut c, false)
+    t
+}
 priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     let l: Layer = Layer { id: sfile_get(b, mut c, 0) }
     l.name = sfile_string(b, mut c)?
@@ -248,23 +267,7 @@ priv fn sfile_layer(b: [u8], mut c: SfileCut) -> Layer fails { FileError } {
     p.eye = sfile_point(b, mut c)
     for i in 0..16u64 { p.cam.m[i] = sfile_num(b, mut c, if i % 5 == 0 { 1.0 } else { 0.0 }) }
     l.place = p
-    let t: Tune = Tune { size: sfile_get(b, mut c, 0) }
-    t.palette = sfile_get(b, mut c, 0)
-    t.colors = sfile_get(b, mut c, 0)
-    t.dither = sfile_byte(b, mut c, 0)
-    t.strength = sfile_num(b, mut c, 1.0)
-    t.spread = sfile_num(b, mut c, 0.5)
-    t.exposure = sfile_num(b, mut c, 0.0)
-    t.bright = sfile_num(b, mut c, 0.0)
-    t.contrast = sfile_num(b, mut c, 0.0)
-    t.saturation = sfile_num(b, mut c, 0.0)
-    t.hue = sfile_num(b, mut c, 0.0)
-    t.tinted = sfile_num(b, mut c, 0.0)
-    t.blur = sfile_num(b, mut c, 0.0)
-    t.sharp = sfile_num(b, mut c, 0.0)
-    for i in 0..3u64 { t.tint[i] = sfile_byte(b, mut c, t.tint[i]) }
-    t.seamless = sfile_yes(b, mut c, false)
-    l.tune = t
+    l.tune = sfile_tune_read(b, mut c)
     let a: Auto = Auto { kind: sfile_byte(b, mut c, 0) }
     a.pattern = sfile_byte(b, mut c, 0)
     a.flip = sfile_yes(b, mut c, false)

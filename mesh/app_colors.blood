@@ -14,7 +14,7 @@ pub fn App.palette_free(a: App, name: str) -> str {
     t
 }
 /// Keeps how things were, before the project's palettes or tables change. The answer then has no `start`, or this would be lost.
-pub fn App.hold_own(mut a: App) { if a.held.len() == 0 { a.held = [a.s.head()] } }
+pub fn App.hold_own(mut a: App) { if a.held.len() == 0 { a.held = [a.s.head()] }; if a.mode == PICTURING && a.held_loose.len() == 0 { a.held_loose = [a.loose.clone()] } }
 const OWN_DONE: Change = Change { live: true, done: true }
 
 /// The palette in use, a list to choose from, and under it the colors to change. `k`: as `Tune.palette`. `all`: also none, and the ones without a list of colors. `id`: tells rows apart.
@@ -201,9 +201,10 @@ pub fn App.palette_use(mut a: App, move p: Palette) -> (u32, bool) {
     (a.palette_new(p), true)
 }
 /// The picture at hand picks its own colors, so there are some to take over.
-priv fn App.palette_waits(a: App) -> bool { if a.s.find(a.layer) is .Some(i) { a.s.layers[i].kind == PICTURE && a.s.layers[i].tune.palette == 0 && a.s.layers[i].tune.colors >= 2 } else { false } }
+priv fn App.palette_waits(a: App) -> bool { if a.mode == PICTURING { let t: Tune = a.loose_tune(a.loose_index() ?? 0); return t.colors >= 2 && a.seen.out.w > 0 && a.loose_index().is_some() }; if a.s.find(a.layer) is .Some(i) { a.s.layers[i].kind == PICTURE && a.s.layers[i].tune.palette == 0 && a.s.layers[i].tune.colors >= 2 } else { false } }
 /// The colors that it comes out with.
 priv fn App.palette_ahead(a: App) -> Option<Palette> {
+    if a.mode == PICTURING { let .Some(i) = a.loose_index() else { return .None }; let q: Palette = pick_colors(a.seen.out, 256); q.name = a.loose.all[i].name.clone(); return .Some(q) }
     let .Some(i) = a.s.find(a.layer) else { return .None }
     let t: Tune = a.s.layers[i].tune
     let n: u32 = t.colors
@@ -232,7 +233,7 @@ priv fn App.palette_editor(mut a: App, mut k: u32) -> Change {
     let (e, to): (Change, Option<u64>) = a.u.chips("chips", p.c, mut at, mut color)
     a.pal_at = std.num.min(at, p.c.len() - 1)
     // One drag in the picker is one step back.
-    if e.start { a.held = [a.s.head()] }
+    if e.start { a.held = []; a.held_loose = []; a.hold_own() }
     if e.live { next[a.pal_at] = color }
     c = Change { live: e.live, done: e.done }
     if to is .Some(j) { let q: [u8; 3] = next.remove(a.pal_at) catch { _ => return c }; let j1: u64 = std.num.min(j, next.len()); next.insert(j1, q) catch { _ => () }; a.pal_at = j1; c = OWN_DONE }
@@ -268,6 +269,8 @@ priv fn App.palette_drop(mut a: App, i: u64) {
     let _ = try a.s.own.remove(i)
     let k: u32 = PAL_OWN + i.to_u32()
     for l in mut a.s.layers { l.tune.palette = pal_after(l.tune.palette, k) }
+    for l in mut a.loose.all { l.tune.palette = pal_after(l.tune.palette, k) }
+    a.loose.tune.palette = pal_after(a.loose.tune.palette, k)
     a.palette = if a.palette == k { PAL_FIRST } else { pal_after(a.palette, k) }
 }
 fn pal_after(now: u32, gone: u32) -> u32 { if now == gone { 0 } else if now > gone { now - 1 } else { now }  }
@@ -281,6 +284,16 @@ pub fn App.got_palettes(mut a: App, move p: Vec<Palette>) {
     let new: u64 = a.shelf.add(p)
     if new > 0 { a.keep_shelf() }
     if n > 1 || a.coming > 0 || a.came > 1 { a.got += n; return }
+    if a.mode == PICTURING {
+        a.hold_loose(DONE)
+        let (k, _): (u32, bool) = a.palette_use(p[0].clone())
+        let i: u64 = a.loose_index() ?? 0
+        let t: Tune = a.loose_tune(i)
+        t.palette = k
+        a.loose_put(i, t)
+        a.done_loose(DONE, "Add palette")
+        return
+    }
     let was: Head = a.s.head()
     a.held = []
     let (k, _): (u32, bool) = a.palette_use(p[0].clone())
@@ -295,7 +308,7 @@ pub fn App.got_palettes(mut a: App, move p: Vec<Palette>) {
 /// The color table of a tune, and how much of it.
 pub fn App.lut_rows(mut a: App, mut t: Tune) -> Change {
     let c: Change = Change {}
-    let v: Vec<Item> = [Item { name: "None", image: 25, u0: 0.0, v0: 0.0, u1: 0.0625, v1: 0.0625 }]
+    let v: Vec<Item> = [Item { name: "None", image: 26, u0: 0.0, v0: 0.0, u1: 0.0625, v1: 0.0625 }]
     let at: u64 = 0
     for i in 0..look_count() { let n: u64 = i + 1; v.push(lut_item(look_name(i), n)); if t.lut == n.to_u32() { at = n } }
     let own: Vec<u32> = []
@@ -304,7 +317,7 @@ pub fn App.lut_rows(mut a: App, mut t: Tune) -> Change {
     v.push(Item { name: "Open LUT…", icon: ICON_OPEN, line: true })
     let mine: bool = t.lut >= LUT_OWN && at > 0
     let r: Rect = a.u.row(24.0)
-    if mine { let q: Rect = r.cut_right(24.0); let _ = r.cut_right(4.0); a.u.at(q); if a.u.icon_button(ICON_DELETE, "Remove this LUT") { a.hold_own(); let gone: u32 = t.lut - LUT_OWN; a.s.shown.retain { x => x != gone }; for l in mut a.s.layers { if l.tune.lut == LUT_OWN + gone { l.tune.lut = 0 } }; t.lut = 0; a.thumbs = std.num.min(a.thumbs, THUMB_LUTS); return OWN_DONE } }
+    if mine { let q: Rect = r.cut_right(24.0); let _ = r.cut_right(4.0); a.u.at(q); if a.u.icon_button(ICON_DELETE, "Remove this LUT") { a.hold_own(); let gone: u32 = t.lut - LUT_OWN; a.s.shown.retain { x => x != gone }; for l in mut a.s.layers { if l.tune.lut == LUT_OWN + gone { l.tune.lut = 0 } }; for l in mut a.loose.all { if l.tune.lut == LUT_OWN + gone { l.tune.lut = 0 } }; if a.loose.tune.lut == LUT_OWN + gone { a.loose.tune.lut = 0 }; t.lut = 0; a.thumbs = std.num.min(a.thumbs, THUMB_LUTS); return OWN_DONE } }
     a.u.at(r)
     if a.u.dropdown("LUT", v, mut at) {
         if at == add { a.errands.push(Errand { kind: 2, about: FOR_LUT, name: LUT_FILES.clone() }) }
@@ -313,15 +326,25 @@ pub fn App.lut_rows(mut a: App, mut t: Tune) -> Change {
     if t.lut > 0 { c = c.or(a.u.slider("LUT strength", mut t.lut_mix, reset: 1.0, mul: 100.0, unit: "%")) }
     c
 }
-priv fn lut_item(name: str, i: u64) -> Item { let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 16.0); Item { name: name.clone(), image: if i < 256 { 25 } else { 0 }, u0: x, v0: y, u1: x + 0.0625, v1: y + 0.0625 } }
+priv fn lut_item(name: str, i: u64) -> Item { let (x, y): (f32, f32) = ((i % 16).to_f32() / 16.0, (i / 16).to_f32() / 16.0); Item { name: name.clone(), image: if i < 256 { 26 } else { 0 }, u0: x, v0: y, u1: x + 0.0625, v1: y + 0.0625 } }
 /// A table out of a file, used at once on the layer at hand.
 pub fn App.got_lut(mut a: App, move l: Lut) {
     let was: Head = a.s.head()
     l.id = 1
     for q in a.s.luts { l.id = std.num.max(l.id, q.id + 1) }
     let id: u32 = l.id
+    if a.mode == PICTURING { a.hold_loose(DONE) }
     a.s.shown.push(id)
     a.s.luts.push(l)
+    if a.mode == PICTURING {
+        let i: u64 = a.loose_index() ?? 0
+        let t: Tune = a.loose_tune(i)
+        t.lut = LUT_OWN + id
+        a.loose_put(i, t)
+        a.done_loose(DONE, "Add LUT")
+        a.thumbs = std.num.min(a.thumbs, THUMB_LUTS)
+        return
+    }
     let used: bool = false
     if a.s.find(a.layer) is .Some(i) { if a.s.layers[i].kind == PIXELIZE || a.s.layers[i].kind == PICTURE { a.s.layers[i].tune.lut = LUT_OWN + id; used = true } }
     if !used {
@@ -346,5 +369,5 @@ pub fn App.lut_thumbs(mut a: App) {
             put_dot(mut o, 512, (i % 16) * 32 + x, (i / 16) * 32 + y, pix_bytes(if all[i].whole() { all[i].color(c) } else { c }), 1.0)
         } }
     }
-    a.uploads.push(Upload { id: 25, w: 512, h: 512, px: o })
+    a.uploads.push(Upload { id: 26, w: 512, h: 512, px: o })
 }

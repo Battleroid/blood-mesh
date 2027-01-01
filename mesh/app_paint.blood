@@ -910,9 +910,11 @@ pub fn App.tune_rows(mut a: App, mut t: Tune, live: bool) -> Change {
         if a.u.choice("Dot size", ["1", "2", "4", "8", "16"], mut k) { t.size = [0u32, 2, 4, 8, 16][std.num.min(k, 4)]; c = c.or(DONE) }
     } else {
         let sizes: [u32; 9] = [0, 16, 32, 48, 64, 96, 128, 256, 512]
-        let k: u64 = 0
+        let k: u64 = 9
         for i in 0..9u64 { if sizes[i] == t.size { k = i } }
-        if a.u.choice("Size", ["Like the texture", "16", "32", "48", "64", "96", "128", "256", "512"], mut k) { t.size = sizes[std.num.min(k, 8)]; c = c.or(DONE) }
+        let other: bool = k == 9
+        if a.u.choice("Size", [if a.mode == PICTURING { "As it is" } else { "Like the texture" }, "16", "32", "48", "64", "96", "128", "256", "512", "Other"], mut k) { t.size = if k < 9 { sizes[k] } else { std.num.max(t.size, 15) + 1 }; c = c.or(DONE) }
+        if other { let n: f32 = t.size.to_f32(); let e: Change = a.u.slider("Dots", mut n, lo: 1.0, hi: 2048.0, step: 1.0, curve: 3.0); if e.live { t.size = n.to_u32() }; c = c.or(e) }
     }
     c = c.or(a.palette_row("tune", mut t.palette, true))
     if t.palette == 0 {
