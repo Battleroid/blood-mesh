@@ -353,10 +353,10 @@ fn App.loose_view_(mut a: App, r: Rect) {
     let at: V2 = a.u.pointer.pos
     let box: Rect = loose_box(m, a.seen.at, v2(w, h).scale(a.seen.zoom))
     // The line in the middle first, then the picture under it.
-    let x: f32 = std.f32.clamp(box.x + box.w * a.seen.split, std.f32.max(box.x, r.x + 2.0), std.f32.min(box.x + box.w, r.x + r.w - 2.0))
+    let x: f32 = loose_line(box, r, a.seen.split)
     let hold: Act = a.u.act(a.u.id("split"), rect(x - 8.0, std.f32.max(box.y, r.y), 16.0, std.f32.min(box.h, r.h)))
     if hold.over || hold.held { a.u.cursor = CURSOR_EW }
-    if hold.held { a.seen.split = std.f32.clamp((at.x - box.x) / std.f32.max(box.w, 1.0), 0.0, 1.0); x = box.x + box.w * a.seen.split }
+    if hold.held { a.seen.split = std.f32.clamp((at.x - box.x) / std.f32.max(box.w, 1.0), 0.0, 1.0) }
     let act: Act = a.u.area("loose view", r)
     if act.over && a.u.pointer.wheel.y != 0.0 {
         let z: f32 = std.f32.clamp(a.seen.zoom * std.f32.exp(-std.f32.clamp(a.u.pointer.wheel.y, -400.0, 400.0) * 0.0015), fit * 0.1, std.f32.max(64.0, fit))
@@ -367,16 +367,22 @@ fn App.loose_view_(mut a: App, r: Rect) {
     }
     if act.held { a.u.cursor = CURSOR_MOVE; let d: V2 = a.u.pointer.delta; a.seen.at = v2(std.f32.clamp(a.seen.at.x - d.x / (w * a.seen.zoom), -0.5, 1.5), std.f32.clamp(a.seen.at.y - d.y / (h * a.seen.zoom), -0.5, 1.5)) }
     box = loose_box(m, a.seen.at, v2(w, h).scale(a.seen.zoom))
-    x = box.x + box.w * a.seen.split
+    x = loose_line(box, r, a.seen.split)
+    let part: f32 = std.f32.clamp((x - box.x) / std.f32.max(box.w, 1.0), 0.0, 1.0)
     let (l, k): (Rect, Rect) = (rect(box.x, box.y, x - box.x, box.h), rect(x, box.y, box.x + box.w - x, box.h))
-    if l.w > 0.5 { a.u.image(l, LOOSE_BEFORE, u1: a.seen.split, check: true, smooth: a.seen.zoom < 1.0) }
-    if k.w > 0.5 { a.u.image(k, LOOSE_AFTER, u0: a.seen.split, check: true, smooth: a.seen.zoom * w / std.num.max(a.seen.out.w, 1).to_f32() < 1.0) }
+    if l.w > 0.5 { a.u.image(l, LOOSE_BEFORE, u1: part, check: true, smooth: a.seen.zoom < 1.0) }
+    if k.w > 0.5 { a.u.image(k, LOOSE_AFTER, u0: part, check: true, smooth: a.seen.zoom * w / std.num.max(a.seen.out.w, 1).to_f32() < 1.0) }
     a.u.fill(rect(x - 1.5, box.y, 3.0, box.h), 0x15171aff)
     a.u.fill(rect(x - 0.5, box.y, 1.0, box.h), 0xffffffff)
-    let y: f32 = std.f32.clamp(box.y + box.h * 0.5, r.y + 24.0, r.y + r.h - 24.0)
+    let y: f32 = std.f32.max(std.f32.min(box.y + box.h * 0.5, r.y + r.h - 24.0), r.y + 24.0)
     a.u.fill(rect(x - 7.0, y - 14.0, 14.0, 28.0), if hold.over || hold.held { a.u.t.accent_over } else { a.u.t.accent }, round: 3.0, edge: 0x15171aff)
     a.u.icon(rect(x - 7.0, y - 14.0, 14.0, 28.0), ICON_DRAG, color: a.u.t.on_accent, size: 12.0)
     a.u.unclip()
+}
+/// Where the line stands: on the part of the picture that can be seen, if there is one.
+fn loose_line(box: Rect, r: Rect, split: f32) -> f32 {
+    let x: f32 = std.f32.min(std.f32.max(box.x + box.w * split, r.x + 2.0), r.x + r.w - 2.0)
+    std.f32.min(std.f32.max(x, box.x), box.x + box.w)
 }
 fn loose_box(m: V2, at: V2, size: V2) -> Rect { rect(m.x - at.x * size.x, m.y - at.y * size.y, size.x, size.y) }
 /// Makes what is shown, if anything about it changed.

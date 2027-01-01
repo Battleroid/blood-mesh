@@ -20,6 +20,8 @@ undo(); ok('one step back takes all three', !has('brick-wall')); p.key('y', 2); 
 let f = all('Export all 3'); ok('with their names', Object.keys(f).join() === 'brick-wall.png,old-plaster.png,television.png', Object.keys(f).join()); let l = Object.values(f).map(look); ok('small, with few colors', l.every((q) => Math.max(q.w, q.h) === 128 && q.colors.size <= 32), l.map((q) => `${q.w}x${q.h} ${q.colors.size}`).join(', '));
 // One palette out of all.
 p.press('One palette from all pictures', -1); p.rest(2000); l = Object.values(all('Export all 3')).map(look); const every = new Set(l.flatMap((q) => [...q.colors])); ok('one palette for all', every.size <= 32 && every.size > 8, `${every.size}`); await shoot('pictures-one-palette'); undo();
+// Dragged out of sight, very close, and in a tiny window.
+for (const [x, y] of [[1290, 980], [260, 60]]) for (let i = 0; i < 4; i++) p.drag(780, 500, x, y); for (let i = 0; i < 20; i++) p.wheel(780, 500, -300); p.drag(780, 500, 300, 900); p.resize(520, 90); p.rest(); p.resize(1600, 1000); p.key('h'); p.rest(); ok('any place and size', !p.desk.fault, p.desk.fault?.stack ?? ''); p.drag(780, 300, 400, 300); await shoot('pictures-line'); p.drag(400, 300, 780, 300);
 // Each its own.
 p.press('Same for all pictures', -1); p.press('brick-wall', 0); p.put('Colors', 4); f = all('Export all 3'); l = Object.values(f).map(look); ok('each its own settings', l[0].colors.size <= 4 && l[1].colors.size > 4, l.map((q) => q.colors.size).join()); p.press('Use these on all pictures', -1); l = Object.values(all('Export all 3')).map(look); ok('or the same on all', l.every((q) => q.colors.size <= 4)); undo(3); ok('undone', has('brick-wall'));
 // The project keeps them.
