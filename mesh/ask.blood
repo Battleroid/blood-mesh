@@ -191,7 +191,7 @@ pub fn App.ask_pick(mut a: App, v: std.json.Value) fails { AskError } {
     } else if kind == FACES {
         let side: Option<u64> = ask_find(ASK_SIDES, w)
         if side.is_none() && w != "all" && w != "around" { fail AskError { why: "\"faces\" has to be front, back, left, right, top, bottom, around, all, picked, last, or numbers." } }
-        for i in 0..on.len() { if !on[i] { continue }; for f in 0..a.m.objs[i].f.len() { let n: V3 = a.m.objs[i].normal(f); if if side is .Some(s) { n.dot(ask_way(s)) > 0.7 } else { w == "all" || std.f32.abs(n.y) < 0.5 } { a.m.objs[i].f[f].sel = true } } }
+        for i in 0..on.len() { if !on[i] { continue }; for f in 0..a.m.objs[i].f.len() { let n: V3 = a.m.objs[i].normal(f); if if side is .Some(s) { n.dot(ask_way(s)) > 0.75 } else { w == "all" || std.f32.abs(n.y) < 0.5 } { a.m.objs[i].f[f].sel = true } } }
     } else if kind == EDGES {
         let line: Option<u64> = ask_find(["x", "y", "z"], w)
         if line.is_none() && w != "all" && w != "sharp" { fail AskError { why: "\"edges\" has to be sharp, x, y, z, all, picked or last." } }

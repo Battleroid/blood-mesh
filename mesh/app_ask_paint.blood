@@ -36,8 +36,8 @@ priv fn ask_stuff(v: std.json.Value, mut s: Stuff) fails { AskError } {
 }
 /// Said, and not just switched off.
 priv fn ask_say(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { !x.is_null() && x.as_bool() != .Some(false) } else { false } }
-/// Everything that is said about a layer. `wear`: "use" names a layer of wear and not a material.
-priv fn App.ask_settings(mut a: App, v: std.json.Value, mut l: Layer, wear: bool = false) fails { AskError } {
+/// Everything that is said about a layer. `at`: its place in the stack. `wear`: "use" names a layer of wear and not a material.
+priv fn App.ask_settings(mut a: App, v: std.json.Value, mut l: Layer, at: u64, wear: bool = false) fails { AskError } {
     if ask_word(v, "name") is .Some(s) && s.trim().len() > 0 && s.trim() != l.name { l.name = a.layer_name(s.trim()) }
     l.opacity = ask_num(v, "opacity", 0.0, 1.0)? ?? l.opacity
     if ask_choice(v, "blend", blend_names())? is .Some(i) { l.blend = i.to_u8() }
@@ -77,12 +77,17 @@ priv fn App.ask_settings(mut a: App, v: std.json.Value, mut l: Layer, wear: bool
         l.shine = ask_num(v, "photo_glow", 0.0, 1.0)? ?? l.shine
         l.even = ask_num(v, "even_light", 0.0, 1.0)? ?? l.even
     }
-    if l.kind == PICTURE || l.kind == PIXELIZE { a.ask_tune(v, mut l.tune, l.kind == PIXELIZE)? }
+    if l.kind == PICTURE || l.kind == PIXELIZE { a.ask_tune(v, mut l.tune, if l.kind == PIXELIZE { .Some(at) } else { .None })? }
 }
-/// The pixelizer. A palette can be a name or a list of colors, which becomes one of the project's own.
-priv fn App.ask_tune(mut a: App, v: std.json.Value, mut t: Tune, live: bool) fails { AskError } {
-    if ask_num(v, "dots", 0.0, 2048.0)? is .Some(n) { t.size = n.to_u32(); if live { let k: u32 = 1; while k * 2 <= t.size && k < 16 { k *= 2 }; t.size = k } }
-    if ask_num(v, "colors", 0.0, 256.0)? is .Some(n) { t.colors = n.to_u32(); t.palette = 0 }
+/// The pixelizer. A palette can be a name or a list of colors, which becomes one of the project's own. `over`: for a pixelize layer its place in the stack.
+priv fn App.ask_tune(mut a: App, v: std.json.Value, mut t: Tune, over: Option<u64>) fails { AskError } {
+    if ask_num(v, "dots", 0.0, 2048.0)? is .Some(n) { t.size = n.to_u32(); if over.is_some() { let k: u32 = 1; while k * 2 <= t.size && k < 16 { k *= 2 }; t.size = k } }
+    if ask_num(v, "colors", 0.0, 256.0)? is .Some(n) {
+        t.colors = n.to_u32()
+        t.palette = 0
+        // A layer over everything takes its colors from what is below.
+        if over is .Some(at) { t.colors = 0; if n >= 2.0 { a.finish(); let p: Palette = pick_colors(a.s.below(at), n.to_u32()); p.name = a.palette_free("Texture colors"); a.s.own.push(p); t.palette = PAL_OWN + (a.s.own.len() - 1).to_u32() } }
+    }
     if v.get_view("palette") is .Some(x) && !x.is_null() {
         if x.as_str() is .Some(s) {
             let found: u32 = 0
@@ -205,7 +210,7 @@ priv fn App.ask_coat(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskErro
             let some: bool = a.ask_cover(v)?
             let l: Layer = Layer { kind: FILL, a: Stuff { on: 1 | 2 | 4, rough: 180 }, b: Stuff { on: 1 | 2 | 4, rough: 180 } }
             let was: Head = a.s.head()
-            a.ask_settings(v, mut l)?
+            a.ask_settings(v, mut l, 0)?
             if l.name.len() == 0 { l.name = a.layer_name(ask_word(v, "use") ?? "Material") }
             a.ask_lay(l, v, was, "Material", some)?
         }
@@ -216,15 +221,16 @@ priv fn App.ask_coat(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskErro
             let l: Layer = wear_at(i)
             l.name = a.layer_name(l.name)
             let was: Head = a.s.head()
-            a.ask_settings(v, mut l, true)?
+            a.ask_settings(v, mut l, 0, true)?
             a.ask_lay(l, v, was, "Wear", some)?
         }
         "pixelize" => {
             ask_known(v, ask_keys([KEYS_ALL, KEYS_TUNE]))?
             a.pick_none()
-            let l: Layer = Layer { name: a.layer_name("Pixelize"), kind: PIXELIZE, tune: Tune { colors: 32, dither: 2 } }
+            let l: Layer = Layer { name: a.layer_name("Pixelize"), kind: PIXELIZE, tune: Tune { dither: 2, spread: 0.3 } }
+            if !ask_has(v, "palette") && !ask_has(v, "colors") { fail AskError { why: "\"pixelize\" needs \"colors\", how many, or a \"palette\"." } }
             let was: Head = a.s.head()
-            a.ask_settings(v, mut l)?
+            a.ask_settings(v, mut l, a.ask_place(v)?)?
             a.ask_lay(l, v, was, "Pixelize", false)?
         }
         "picture" => { ask_known(v, ask_keys([ASK_PICK, KEYS_ALL, KEYS_STUFF, KEYS_AUTO, KEYS_PLACE, KEYS_PHOTO, KEYS_TUNE, ["file", "bytes"]]))?; a.ask_photo(v, bytes)? }
@@ -234,7 +240,7 @@ priv fn App.ask_coat(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskErro
             let i: u64 = a.ask_layer(v, "layer")?
             let was: Head = a.s.head()
             let l: Layer = a.s.layers[i].settings()
-            a.ask_settings(v, mut l)?
+            a.ask_settings(v, mut l, i)?
             if ask_choice(v, "place", ["box", "straight", "texture", "faces"])? is .Some(m) { l.place.mode = m.to_u8() }
             put_settings(mut a.s.layers[i], move l)
             a.did_layers("Layer", was)
@@ -303,7 +309,7 @@ priv fn App.ask_photo(mut a: App, v: std.json.Value, bytes: [u8]) fails { AskErr
     if want is .Some(m) { l.place.mode = m.to_u8(); if m >= 2 { l.place.size = 1.0 }; if m == 1 { let _ = a.aim_picked(mut l.place) } }
     else if some { l.place.mode = 3; l.place.size = 1.0; if a.one_side() && a.aim_picked(mut l.place) { l.place.mode = 1 } }
     let was: Head = a.s.head()
-    a.ask_settings(v, mut l)?
+    a.ask_settings(v, mut l, 0)?
     p.id = 1
     for q in a.s.pictures { p.id = std.num.max(p.id, q.id + 1) }
     l.picture = p.id
@@ -343,27 +349,55 @@ priv fn App.ask_marks(mut a: App, v: std.json.Value) fails { AskError } {
     a.s.touch_all()
     a.new_layers = true
 }
-/// Every dot of the picked faces, and where it lies in the frame, counted in whole dots.
+/// One piece of the texture that holds picked faces, and how its dots lie in the frame.
+@derive(Copy) priv struct AskPiece { island: u32, n: f32 = 0.0, at: V2 = V2 {}, uv: V2 = V2 {}, xx: f32 = 0.0, xy: f32 = 0.0, yx: f32 = 0.0, yy: f32 = 0.0, all: f32 = 0.0, ok: bool = false }
+/// Every dot of the picked faces, and where it lies in the frame, counted in whole dots. Lines stay straight on the texture, also where the faces bend a little.
 priv fn App.ask_cells(a: App, k: AskFrame) -> Vec<(u32, i32, i32)> {
     let r: Vec<(u32, i32, i32)> = []
     let z: V2 = k.size()
     let (w, h): (i32, i32) = (std.num.max(std.f32.round(z.x).to_i32(), 1), std.num.max(std.f32.round(z.y).to_i32(), 1))
-    // How far the dots of each face lie from whole numbers.
-    let off: Map<u64, (f32, f32)> = Map.new()
+    let side: u64 = a.s.chart.side.to_u64()
+    // The dots, with their place on the texture and in the frame.
+    let dots: Vec<(u32, u64, u64, V2, V2)> = []
+    let parts: Vec<AskPiece> = []
     for i in 0..a.s.chart.face.len() {
         let t: u32 = a.s.chart.face[i]
         if t == 0 { continue }
         let q: Tri = a.s.chart.tris[t.to_u64() - 1]
         let (o, f): (u64, u64) = (q.obj.to_u64(), q.face.to_u64())
         if o >= a.m.objs.len() || a.m.objs[o].hidden || f >= a.m.objs[o].f.len() || !a.m.objs[o].f[f].sel { continue }
-        let p: V2 = k.at(a.s.chart.point(i))
-        let key: u64 = (o << 32) | f
-        if off.lookup(key).is_none() { off.insert(key, (p.x - 0.5 - std.f32.round(p.x - 0.5), p.y - 0.5 - std.f32.round(p.y - 0.5))) }
-        let d: (f32, f32) = off.lookup(key) ?? (0.0, 0.0)
-        r.push((i.to_u32(), std.num.clamp(std.f32.round(p.x - 0.5 - d.0).to_i32(), 0, w - 1), std.num.clamp(std.f32.round(p.y - 0.5 - d.1).to_i32(), 0, h - 1)))
+        let (p, uv): (V2, V2) = (k.at(a.s.chart.point(i)), v2((i % side).to_f32() + 0.5, (i / side).to_f32() + 0.5))
+        let at: u64 = parts.len()
+        for j in 0..parts.len() { if parts[j].island == q.island { at = j } }
+        if at == parts.len() { parts.push(AskPiece { island: q.island }) }
+        parts[at].n += 1.0; parts[at].at = parts[at].at.add(p); parts[at].uv = parts[at].uv.add(uv)
+        dots.push((i.to_u32(), at, (o << 32) | f, uv, p))
+    }
+    for q in mut parts { q.at = q.at.scale(1.0 / q.n); q.uv = q.uv.scale(1.0 / q.n) }
+    for d in dots { let (p, u): (V2, V2) = (d.4.sub(parts[d.1].at), d.3.sub(parts[d.1].uv)); parts[d.1].xx += p.x * u.x; parts[d.1].xy += p.x * u.y; parts[d.1].yx += p.y * u.x; parts[d.1].yy += p.y * u.y; parts[d.1].all += u.dot(u) }
+    // Each piece lies in one of eight ways, turned by quarters and maybe flipped.
+    for q in mut parts {
+        let along: bool = std.f32.abs(q.xx) + std.f32.abs(q.yy) >= std.f32.abs(q.xy) + std.f32.abs(q.yx)
+        let big: f32 = (if along { std.f32.abs(q.xx) + std.f32.abs(q.yy) } else { std.f32.abs(q.xy) + std.f32.abs(q.yx) }) / std.f32.max(q.all, 1e-6)
+        q.ok = big > 0.9 && big < 1.1
+        if along { q.xx = ask_sign(q.xx); q.yy = ask_sign(q.yy); q.xy = 0.0; q.yx = 0.0 } else { q.xy = ask_sign(q.xy); q.yx = ask_sign(q.yx); q.xx = 0.0; q.yy = 0.0 }
+    }
+    for d in dots { let q: AskPiece = parts[d.1]; let p: V2 = ask_cell(q, d.3); if std.f32.max(std.f32.abs(p.x - d.4.x), std.f32.abs(p.y - d.4.y)) > 2.0 + 0.03 * std.f32.max(z.x, z.y) { parts[d.1].ok = false } }
+    // How far the dots of all pieces lie from whole numbers, and of each face where a piece is turned some other way.
+    let off: Map<u64, V2> = Map.new()
+    for d in dots {
+        let q: AskPiece = parts[d.1]
+        let p: V2 = if q.ok { ask_cell(q, d.3) } else { d.4 }
+        let key: u64 = if q.ok { (1u64 << 63) | d.1 } else { d.2 }
+        if off.lookup(key).is_none() { off.insert(key, v2(p.x - 0.5 - std.f32.round(p.x - 0.5), p.y - 0.5 - std.f32.round(p.y - 0.5))) }
+        let e: V2 = off.lookup(key) ?? V2 {}
+        r.push((d.0, std.num.clamp(std.f32.round(p.x - 0.5 - e.x).to_i32(), 0, w - 1), std.num.clamp(std.f32.round(p.y - 0.5 - e.y).to_i32(), 0, h - 1)))
     }
     r
 }
+fn ask_sign(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+/// Where a dot of the texture lies in the frame.
+priv fn ask_cell(q: AskPiece, uv: V2) -> V2 { let u: V2 = uv.sub(q.uv); v2(q.at.x + q.xx * u.x + q.xy * u.y, q.at.y + q.yx * u.x + q.yy * u.y) }
 /// The dots of one mark, and what goes on them.
 priv fn ask_mark(v: std.json.Value, mut b: Brush, cells: [(u32, i32, i32)], k: AskFrame) -> Vec<u32> fails { AskError } {
     ask_known(v, ask_keys([KEYS_MARK, KEYS_STUFF, ["center", "letter", "outline"]]))?

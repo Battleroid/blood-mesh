@@ -230,7 +230,7 @@ pub fn App.set_sky(mut a: App, move s: Sphere) {
 // ---------- Models from other programs ----------
 
 /// Nothing was made yet.
-pub fn App.untouched(a: App) -> bool { a.blank && a.undo.len() == 0 && a.redo.len() == 0 && a.s.layers.len() == 0 }
+pub fn App.untouched(a: App) -> bool { a.blank && a.undo.len() == 0 && a.s.layers.len() == 0 }
 /// Puts the shapes of a file into the project, and what they look like onto a layer.
 pub fn App.take_in(mut a: App, move got: Loaded, name: str) {
     let was: Model = a.m.clone()

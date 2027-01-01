@@ -45,7 +45,7 @@ pub fn App.ask(mut a: App, text: [u8], bytes: [u8]) -> str {
     }
     a.asked = false
     // What the program said along the way belongs into the answer.
-    for n in a.u.notes { if !bad.contains(n.0) && !said.contains(n.0) { said = if said.len() > 0 { "$said\n${n.0}" } else { n.0.clone() } } }
+    for n in a.u.notes { if !n.0.starts_with("Claude ") && !bad.contains(n.0) && !said.contains(n.0) { said = if said.len() > 0 { "$said\n${n.0}" } else { n.0.clone() } } }
     a.u.notes = notes
     if what == "show" { if bad.len() > 0 { return "-$bad" }; return "+$said" }
     a.ask_end(mine, what)

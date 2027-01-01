@@ -97,7 +97,7 @@ export class Desk {
   async ask(want, bytes = new Uint8Array()) {
     if (want.do === 'import') await this.unpack(bytes);
     const files = [], said = this.safe(() => {
-      const n = this.pass('bm_ask', [this.words(JSON.stringify(want)), bytes]), text = new TextDecoder().decode(this.take(Uint8Array, 'bm_ask_take', n)), errand = this.errand; this.look();
+      const n = this.pass('bm_ask', [this.words(JSON.stringify(want)), bytes]), text = new TextDecoder().decode(this.take(Uint8Array, 'bm_ask_take', n)), errand = this.errand; this.look(); this.maps();
       // What would be downloaded goes to Claude.
       this.errand = (kind, about, name, b) => { if (kind === 1 || kind === 4) files.push({ name, bytes: b }); else errand(kind, about, name, b); };
       try { for (let k = this.info.errands; k > 0; k--) this.run(); } finally { this.errand = errand; } return text;
